@@ -288,7 +288,7 @@ func (s *Service) handleGroupMembers(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, listResponse[User]{Items: members})
+	httpx.JSON(w, http.StatusOK, listResponse[User]{Items: members, Total: len(members)})
 }
 
 func (s *Service) handleAddGroupMembers(w http.ResponseWriter, r *http.Request) {
