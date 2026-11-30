@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
@@ -125,6 +126,16 @@ func TestAdminGlobalConfigHTTP(t *testing.T) {
 	res := c.do(http.MethodGet, "/v1/admin/config", nil, platformHeaders())
 	if res.status != http.StatusOK {
 		t.Fatalf("GET status = %d body = %v", res.status, res.body)
+	}
+	items, _ := res.body["items"].([]any)
+	if len(items) == 0 {
+		t.Fatal("config response is empty")
+	}
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		if item["source"] != configsvc.SourceDefault {
+			t.Fatalf("key %v source = %v, want default", item["key"], item["source"])
+		}
 	}
 	entry := findEntry(t, res.body, configsvc.KeyAppCount)
 	if entry["value"] != float64(200) || entry["source"] != configsvc.SourceDefault {
@@ -372,5 +383,46 @@ func TestTenantPatchLimitsMapping(t *testing.T) {
 
 	if _, err := h.svc.SetTenantLimits(ctx, tenantAdminActor(h.tenant), h.tenant, map[string]int{"collab.message_bytes": 1}); err == nil {
 		t.Fatal("non limit key accepted by the limits mapping")
+	}
+}
+
+// Concurrent admin PUTs against one tenant are serialized by the database lock:
+// no batch is half applied and every success gets a strictly higher version.
+func TestConcurrentAdminPutHTTP(t *testing.T) {
+	h := newHarness(t)
+	c := newAPIClient(t, h.svc, nil)
+	path := "/v1/admin/tenants/" + h.tenant + "/config"
+
+	const writers = 6
+	var wg sync.WaitGroup
+	statuses := make(chan int, writers)
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			res := c.do(http.MethodPut, path, map[string]any{
+				"items": []map[string]any{
+					{"key": configsvc.KeyAppCount, "value": 10 + idx},
+					{"key": configsvc.KeyTableCount, "value": 10 + idx},
+					{"key": configsvc.KeyViewCount, "value": 10 + idx},
+				},
+			}, adminHeaders(h.tenant))
+			statuses <- res.status
+		}(i)
+	}
+	wg.Wait()
+	close(statuses)
+	for status := range statuses {
+		if status != http.StatusOK {
+			t.Fatalf("concurrent PUT status = %d", status)
+		}
+	}
+	snap := h.svc.Snapshot(h.tenant)
+	app, table, views := snap.Int(configsvc.KeyAppCount), snap.Int(configsvc.KeyTableCount), snap.Int(configsvc.KeyViewCount)
+	if app != table || table != views {
+		t.Fatalf("half-applied HTTP batch: app=%d table=%d views=%d", app, table, views)
+	}
+	if got := h.countVersions(configsvc.ScopeTenant, h.tenant); got != writers {
+		t.Fatalf("versions = %d, want %d", got, writers)
 	}
 }
