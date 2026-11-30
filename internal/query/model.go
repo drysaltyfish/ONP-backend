@@ -1,0 +1,153 @@
+// Package query owns the record read path: the filter DSL compiler, the sort
+// and pagination pipeline, the permission-aware field projection, the opaque
+// keyset cursor and the read-only snapshot entry the collaboration slice (10)
+// reuses. It never writes to the database.
+//
+// See .scratch/m1-core/issues/08-query-pagination.md and spec.md §6.
+package query
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/records"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// ReadSeam is the narrow seam the query pipeline needs from the record write
+// slice: the resolved read scope of a table and the single-record read. The
+// *records.Service implementation already authorizes, hides out-of-predicate
+// rows and trims unreadable fields.
+type ReadSeam interface {
+	ReadScope(ctx context.Context, tableID string) (records.ReadScope, error)
+	GetRecordInScope(ctx context.Context, scope records.ReadScope, recordID string) (records.Record, error)
+}
+
+// LimitProvider returns the effective page size cap of a tenant. It can only
+// lower the protocol maximum of 1000.
+type LimitProvider interface {
+	PageLimit(tenantID string) int
+}
+
+// Deps is the composition input of the query service.
+type Deps struct {
+	Pool    *pgxpool.Pool
+	Log     *slog.Logger
+	Records ReadSeam
+	// Config supplies limit.page_size.
+	Config LimitProvider
+	// Registry is the field type registry; it defaults to fieldtype.Default.
+	Registry *fieldtype.Registry
+	// CursorSecret signs the opaque cursors. Startup fails without it.
+	CursorSecret []byte
+}
+
+// Service is the record read service.
+type Service struct {
+	pool     *pgxpool.Pool
+	log      *slog.Logger
+	records  ReadSeam
+	config   LimitProvider
+	registry *fieldtype.Registry
+	secret   []byte
+}
+
+// MinCursorSecretBytes is the minimum signing key length accepted at startup.
+const MinCursorSecretBytes = 32
+
+// New builds the read service. A missing or too short cursor secret is a
+// configuration error: an unsigned cursor would let a caller forge a sort
+// position or move across tables.
+func New(d Deps) (*Service, error) {
+	if len(d.CursorSecret) < MinCursorSecretBytes {
+		return nil, errors.New("query: CURSOR_SECRET must be at least 32 bytes")
+	}
+	if d.Records == nil {
+		return nil, errors.New("query: the record read seam is required")
+	}
+	if d.Pool == nil {
+		return nil, errors.New("query: a database pool is required")
+	}
+	log := d.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	registry := d.Registry
+	if registry == nil {
+		registry = fieldtype.Default()
+	}
+	return &Service{
+		pool: d.Pool, log: log, records: d.Records, config: d.Config,
+		registry: registry, secret: d.CursorSecret,
+	}, nil
+}
+
+// Request is one read request. Fields is the strict caller selection: an
+// unsupported or unreadable field is a 403. Mask is the lenient visible-field
+// restriction views (09) pass: it can only narrow what the caller may read.
+type Request struct {
+	Filter map[string]any
+	Sort   []SortKey
+	// Limit is the requested page size; zero means the default of 100.
+	Limit  int
+	Offset *int
+	Cursor string
+	Fields []string
+	Mask   []string
+}
+
+// Page is one page of records plus the pagination metadata of the mode it was
+// read in.
+type Page struct {
+	Items      []records.Record
+	Total      *int
+	NextCursor string
+}
+
+// Snapshot is one page read inside the caller's transaction together with the
+// table sequence observed in that snapshot.
+type Snapshot struct {
+	TableID    string
+	Seq        int64
+	Items      []records.Record
+	Total      *int
+	NextCursor string
+}
+
+// errPredicateUnevaluable reports a stored row predicate this compiler cannot
+// evaluate. The read still succeeds, but no row is inside the scope: the
+// predicate is a filter like any other, and an unevaluable filter must deny
+// rather than widen (the write path takes the same position).
+var errPredicateUnevaluable = errors.New("query: the row predicate cannot be evaluated")
+
+// Page reads one page of the table the caller may read.
+func (s *Service) Page(ctx context.Context, tableID string, req Request) (Page, error) {
+	scope, err := s.records.ReadScope(ctx, tableID)
+	if err != nil {
+		return Page{}, err
+	}
+	return s.pageScope(ctx, s.pool, scope, req)
+}
+
+// catalog builds the field catalogue of one read scope and narrows it to the
+// fields the caller may read.
+func (s *Service) catalog(scope records.ReadScope) *catalog {
+	cat := newCatalog(scope.Fields)
+	cat.registry = s.registry
+	cat.restrict(scope.Desc.ReadableFields)
+	return cat
+}
+
+// pageLimit is the effective page cap of the tenant.
+func (s *Service) pageLimit(tenantID string) int {
+	if s.config == nil {
+		return protocolMax
+	}
+	value := s.config.PageLimit(tenantID)
+	if value <= 0 || value > protocolMax {
+		return protocolMax
+	}
+	return value
+}

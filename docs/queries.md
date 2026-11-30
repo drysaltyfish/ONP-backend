@@ -1,0 +1,137 @@
+# 查询、筛选与分页（08）
+
+本文说明 `internal/query` 的接口、编译规则与已知取舍，对应工单
+`.scratch/m1-core/issues/08-query-pagination.md`（F-REC-002/006/007）。
+
+## 端点
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/v1/tables/{id}/records` | `record:read` | 无筛选列表；`limit`/`offset`/`cursor`；offset 模式返回 `total` |
+| POST | `/v1/tables/{id}/records:query` | `record:read` | 筛选 DSL + 排序 + 分页 + `fields` |
+| GET | `/v1/tables/{id}/records/{rid}` | `record:read` | 单条读取；`fields` 显式选字段 |
+
+响应外壳：
+
+```json
+{ "items": [Record...], "total": 123, "next_cursor": "v1...." }
+```
+
+- offset 模式（请求不带 `cursor`）返回 `total`；cursor 模式（带 `cursor`）不返回 `total`。
+- `next_cursor` 在还有下一页时返回，两种模式都有；客户端据此从 offset 切到键集翻页。
+- 数字字段在 `data` 中是 JSON 字符串（07 的传输约定不变）。
+
+## 错误码
+
+- `validation.invalid`（422）：AST 形状/深度/节点数、`fields` 格式非法、排序方向非法、`offset`/`cursor` 同时出现、参数同时出现在查询串与请求体。
+- `validation.operator_not_supported`（422）：算子不在该字段类型的白名单。
+- `validation.sort_not_supported`（422）：多选、复选框排序。
+- `field.forbidden`（403）：字段不存在或不可读（筛选、排序、`fields` 一律同码，避免探测）。
+- `limit.page_size_exceeded`（422）：超过 `limit.page_size` 或协议上限 1000。
+- `resource.not_found`（404）：跨租户、已删除的表/记录、行谓词之外的记录。
+
+## 筛选 DSL
+
+AST 为 `and`/`or`/`not` 组合，叶子是 `{field, op, value}`；深度 ≤ 5、节点 ≤ 100；`and`/`or` 至少一个子节点，`not` 恰好一个；节点只允许声明一个逻辑键。
+
+算子矩阵来自 `fieldtype` 注册表（`OperatorsByType`），另对创建人/更新人系统字段补 `has_member`（工单把人员系统字段归为人员算子）。
+
+语义要点：
+
+- 文本 `eq` 区分大小写；`contains`/`starts_with`/`ends_with` 不区分大小写，用 `position`/`left`/`right` 实现，`%` 与 `_` 天然是字面量。
+- 数字按 `numeric` 比较，接受数字或数字字符串（请求体用 `json.Number` 解码，不经 float64）。
+- 日期按规范文本比较；`between` 闭区间；date-time 字段上的纯日期边界按当天 00:00:00–23:59:59 展开。
+- 单选/多选接受选项 ID 或名称，统一为 ID。
+- 人员 `has_member` 同时覆盖单值字符串与数组两种存储形态。
+- `is_empty` 覆盖键缺失、`null`、空串、空数组；`is_not_empty` 是补集。
+- 比较算子对“键缺失/`null`”不匹配（SQL NULL 语义，与 07 的进程内解释器一致）。`NOT` 的子表达式在编译时 `COALESCE(..., false)`，使否定是真正的补集；`AND`/`OR` 不加包裹，从而保留索引可用的列表达式。
+
+编译输出是参数化 SQL 片段 + 参数数组：值永远走占位符；字段 ID 经 ULID 格式校验后作为 `data->'<id>'` 的 JSON 路径字面量出现（标识符只来自已校验的字段定义）。
+
+行谓词来自 03 的 `Description.RowPredicate`，以 AND 叠加在调用方筛选之上；谓词引用不可读字段仍参与编译（否则范围会被放宽），谓词无法求值时按“无行命中”处理并记一条 warning（与写路径一致，宁可拒绝不放宽）。
+
+## 排序与分页
+
+- 白名单：文本、电话、超链接、数字、日期、自动编号、创建/更新时间、单选、人员（多值取首个 ID）。多选与复选框返回 422 `validation.sort_not_supported`。
+- 最多 3 键；未指定时 `created_at asc, id asc`；始终追加 `id asc` 作为稳定 tiebreak。
+- `NULLS LAST` 恒定（与方向无关）；`asc`/`desc` 只影响主键值方向。
+- 数字排序/比较使用 `(data->>'<id>')::numeric`，多值人员使用 `(data->'<id>'->>0)`。
+- 排序字段无表达式索引时记 `record query sorts an unindexed field` warning（不静默慢查）。
+
+游标：`v1.<base64url(payload)>.<base64url(HMAC-SHA256)>`，payload 为
+`{v, t: 表ID, s: 表序号, o: 排序签名, k: 排序元组, i: 记录ID}`。
+
+- 篡改、跨表、跨排序、版本不符一律 422 `validation.invalid`（绝不当 500）。
+- 游标不是快照：已提交的更新/删除可能让后续页少行，新写入可能出现在后续页；同一仍存在的记录不会重复。
+- 密钥来自 `CURSOR_SECRET`，经 `Deps.CursorSecret` 注入；缺失或短于 32 字节时 `query.New` 返回错误，进程启动失败。
+
+## 字段裁剪
+
+字段集合 = 表活跃字段 ∩ 权限可读（09 再与视图可见集合取交集）。
+
+- 响应构造层删除不可读字段，并把“确实有值才被删掉”的字段列入 `fields_omitted`（按字段 ID 排序）。
+- `fields` 显式选择：格式非法 422；不存在或不可读统一 403 `field.forbidden`，且不返回任何部分数据。
+- 09 传视图可见集合用 `Request.Mask`（宽松交集，不报错，也不放宽可读集合）。
+
+## 供 09/10 的接口
+
+```go
+// 09 视图取数：Mask 是视图可见字段集，Filter/Sort 来自视图配置。
+Page(ctx, tableID string, req Request) (Page, error)
+
+// 10 只读快照：在调用方 REPEATABLE READ 事务内读同一快照的表序号与一页行。
+SnapshotPage(ctx, tx pgx.Tx, table data.Table, req Request) (Snapshot, error)
+Snapshot(ctx, tx pgx.Tx, table data.Table) (int64, error)
+
+type Request struct {
+    Filter map[string]any; Sort []SortKey; Limit int; Offset *int; Cursor string
+    Fields []string // 严格调用方选择（403 语义）
+    Mask   []string // 宽松视图可见集合
+}
+type Page struct { Items []records.Record; Total *int; NextCursor string }
+type Snapshot struct { TableID string; Seq int64; Items []records.Record; Total *int; NextCursor string }
+```
+
+`SnapshotPage` 只读：不写 `tables.seq`、不追加 `operations`、不改 `record_count`；分块与并发由 10 负责。
+
+单条读取复用 07 的 `records.GetRecordInScope`（授权 + 行谓词 + 裁剪），08 只在其上应用 `fields` 选择。
+
+## 索引策略
+
+- `records_list_idx (table_id, created_at, id) WHERE deleted_at IS NULL`：默认列表顺序与游标顺序（迁移 0008）。
+- 字段表达式索引（06 维护）现为 `(table_id, <表达式>) WHERE deleted_at IS NULL`，GIN 索引同样 partial：读取路径永远按表过滤活跃行，前缀列让筛选与排序直接走索引。
+- 数字/日期之外的文本包含/前缀/后缀匹配在 M1 无索引，属预期。
+
+## 性能
+
+嵌入式 PostgreSQL、10 万行单表（`internal/query/bench_test.go` 的 helper 直接批量写入）：
+
+| 场景 | p95 |
+|---|---|
+| 列表（无筛选，含 total） | ~24 ms |
+| 3 层筛选 + 数字排序（含 total） | ~22 ms |
+| 游标页（无 total） | ~2 ms |
+
+`go test ./internal/query -run TestRecordQuery100kP95 -v` 输出实测值；`-bench` 可跑 `BenchmarkRecordList100k`、`BenchmarkRecordQueryNested`、`BenchmarkCursorPage`。
+
+已知边界：筛选命中全表绝大多数行（例如数字区间覆盖 89%）时，`total` 与排序都退化为顺序扫描（实测 ~230 ms）；这类查询没有可用的选择性子集索引。需要时可按具体业务组合补复合索引，性能在工单 12 复测。
+
+## 接线（root 负责）
+
+```go
+querySvc, err := query.New(query.Deps{
+    Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc,
+    CursorSecret: cfg.CursorSecret,
+})
+if err != nil { return err }
+// mount: querySvc.Mount(v1)（GET /tables/{id}/records、POST :query、GET /records/{rid}）
+```
+
+`Records` 只需要 `ReadScope`、`GetRecordInScope`，`*records.Service` 已实现。
+
+## 已知限制
+
+- 游标不提供快照隔离（按规格）。
+- 自动编号排序按数值，但其索引是文本形态，排序不会命中索引（索引由 06 的类型策略决定）。
+- 值以 `json.Number` 解码；超过 15 位有效数字的十进制输入仍由 `CanonicalDecimal` 精确处理，但客户端若先转 float64 会失真。
+- 行谓词引用已删除字段时视为不可求值 → 返回空页并记 warning。

@@ -36,11 +36,15 @@ func ensureFieldIndex(ctx context.Context, q Querier, field Field) error {
 	var statement string
 	switch fieldtype.Default().IndexKind(field.Type) {
 	case fieldtype.IndexBTreeNumber:
-		statement = "CREATE INDEX " + quotedName + " ON records (((data->>" + key + ")::numeric))"
+		// The query path always scopes a table and skips deleted rows, so the
+		// btree index leads with the table and is partial on the active rows: a
+		// filtered or ordered scan of one table can then use it directly
+		// (ticket 08 reads, ticket 06 owns the index lifecycle).
+		statement = "CREATE INDEX " + quotedName + " ON records (table_id, ((data->>" + key + ")::numeric)) WHERE deleted_at IS NULL"
 	case fieldtype.IndexBTreeDate, fieldtype.IndexBTreeText:
-		statement = "CREATE INDEX " + quotedName + " ON records ((data->>" + key + "))"
+		statement = "CREATE INDEX " + quotedName + " ON records (table_id, (data->>" + key + ")) WHERE deleted_at IS NULL"
 	case fieldtype.IndexGIN:
-		statement = "CREATE INDEX " + quotedName + " ON records USING gin ((data->" + key + ") jsonb_path_ops)"
+		statement = "CREATE INDEX " + quotedName + " ON records USING gin ((data->" + key + ") jsonb_path_ops) WHERE deleted_at IS NULL"
 	default:
 		return nil
 	}
