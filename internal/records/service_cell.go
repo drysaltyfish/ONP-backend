@@ -117,6 +117,14 @@ func (sess *writeSession) applyCell(ctx context.Context, req ApplyCellRequest, m
 	if !had {
 		previous = nil
 	}
+	// Rewriting the current value writes nothing new, so it is validated like an
+	// unchanged update is: not at all. A changed value is checked in the
+	// transaction and rejects the cell write on failure.
+	if !valuesEqual(sess.s.registry, field, previous, value) {
+		if err := sess.validateFieldValues(ctx, map[string]any{req.FieldID: value}); err != nil {
+			return ApplyCellResult{}, err
+		}
+	}
 	if value == nil {
 		delete(merged, req.FieldID)
 	} else {
