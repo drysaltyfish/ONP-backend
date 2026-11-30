@@ -15,21 +15,17 @@ import (
 // Mount registers the platform configuration, limits, feature and usage
 // administration endpoints on the versioned router.
 func (s *Service) Mount(r chi.Router) {
-	r.Route("/admin", func(r chi.Router) {
-		r.Get("/config", s.handleReadGlobal)
-		r.Put("/config", s.handleWriteGlobal)
-		r.Get("/config/versions", s.handleVersions)
-		r.Post("/config:rollback", s.handleRollback)
-		r.Route("/tenants/{tenant_id}", func(r chi.Router) {
-			r.Get("/config", s.handleReadTenant)
-			r.Put("/config", s.handleWriteTenant)
-		})
-		r.Get("/features", s.handleFeatures)
-		r.Put("/features", s.handleSetFeature)
-		r.Get("/limits", s.handleReadLimits)
-		r.Put("/limits", s.handleWriteLimits)
-		r.Get("/usage", s.handleUsage)
-	})
+	r.Get("/admin/config", s.handleReadGlobal)
+	r.Put("/admin/config", s.handleWriteGlobal)
+	r.Get("/admin/config/versions", s.handleVersions)
+	r.Post("/admin/config:rollback", s.handleRollback)
+	r.Get("/admin/tenants/{tenant_id}/config", s.handleReadTenant)
+	r.Put("/admin/tenants/{tenant_id}/config", s.handleWriteTenant)
+	r.Get("/admin/features", s.handleFeatures)
+	r.Put("/admin/features", s.handleSetFeature)
+	r.Get("/admin/limits", s.handleReadLimits)
+	r.Put("/admin/limits", s.handleWriteLimits)
+	r.Get("/admin/usage", s.handleUsage)
 }
 
 type writeRequest struct {

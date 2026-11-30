@@ -1,0 +1,110 @@
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/bitnp/onp-backend/internal/audit"
+	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/identity"
+	"github.com/bitnp/onp-backend/internal/platform/config"
+	"github.com/bitnp/onp-backend/internal/platform/events"
+	"github.com/bitnp/onp-backend/internal/platform/server"
+	"github.com/bitnp/onp-backend/internal/policy"
+	"github.com/bitnp/onp-backend/internal/testutil"
+	"github.com/go-chi/chi/v5"
+)
+
+func TestMain(m *testing.M) { testutil.Main(m) }
+
+func TestAuthTenantWiring(t *testing.T) {
+	pool := testutil.Pool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	auditSvc := audit.New(audit.Deps{Pool: pool, Log: log, Retention: audit.StaticRetention(180)})
+	auditSvc.Start(ctx)
+	defer auditSvc.Close()
+	cfgSvc := configsvc.New(configsvc.Deps{Pool: pool, Audit: auditSvc, Log: log})
+	cfgSvc.Start(ctx)
+	defer cfgSvc.Close()
+	signer, err := identity.NewSigner([]byte("01234567890123456789012345678901"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log})
+	pol := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, CacheTTL: 5 * time.Second})
+	bus := events.NewBus(pool, log)
+	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
+	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
+	bus.Subscribe(policy.EventAuthChanged, pol.OnEvent)
+	bus.Subscribe(policy.EventAuthzChanged, pol.OnEvent)
+	bus.Subscribe(configsvc.EventConfigChanged, cfgSvc.OnEvent)
+	bus.Start(ctx)
+	defer bus.Close()
+	if _, err := ident.Bootstrap(ctx, "admin", "admin@example.com", "password-12345"); err != nil {
+		t.Fatal(err)
+	}
+	mount := func(v1 chi.Router) { ident.Mount(v1); pol.Mount(v1); cfgSvc.Mount(v1); auditSvc.Mount(v1) }
+	srv := server.New(server.Deps{
+		Config: config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20}, Log: log, Pool: pool,
+		Authenticator: ident.Authenticator(), PublicPaths: ident.PublicPaths(), Mount: mount,
+		ExtraMiddleware: []func(http.Handler) http.Handler{cfgSvc.RateLimit()},
+	})
+	ts := httptest.NewServer(srv.Handler)
+	defer ts.Close()
+
+	login := func(user, pass string) (int, string) {
+		body, _ := json.Marshal(map[string]string{"username": user, "password": pass})
+		res, err := http.Post(ts.URL+"/v1/auth/login", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out struct {
+			AccessToken string `json:"access_token"`
+		}
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return res.StatusCode, out.AccessToken
+	}
+	code, token := login("admin", "password-12345")
+	if code != 200 || token == "" {
+		t.Fatalf("admin login: %d %q", code, token)
+	}
+	reqBody := `{"name":"acme","admin_username":"owner","admin_password":"password-12345","admin_email":"owner@example.com"}`
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/tenants", bytes.NewReader([]byte(reqBody)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create tenant: %d %s", res.StatusCode, body)
+	}
+	code, ownerToken := login("owner", "password-12345")
+	if code != 200 || ownerToken == "" {
+		t.Fatalf("owner login: %d", code)
+	}
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 200 || !bytes.Contains(body, []byte("tenant_id")) {
+		t.Fatalf("me: %d %s", res.StatusCode, body)
+	}
+}
