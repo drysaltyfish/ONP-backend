@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/config"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/events"
@@ -46,9 +47,24 @@ func Run() error {
 		log.ErrorContext(ctx, "migration failed", "error", err)
 		alert.Emit(ctx, ports.AlertEvent{Level: "critical", Source: "migration", Summary: err.Error()})
 	}
+	signer, err := identity.NewSigner(cfg.JWTSecret)
+	if err != nil {
+		return err
+	}
+	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: audit, Log: log})
 	bus := events.NewBus(pool, log)
+	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
+	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
 	bus.Start(ctx)
 	defer bus.Close()
+
+	// Bootstrap is only meaningful once the schema exists; a failed migration
+	// already keeps the process alive but not ready.
+	if migrationErr == nil {
+		if _, berr := ident.Bootstrap(ctx, cfg.BootstrapUsername, cfg.BootstrapEmail, cfg.BootstrapPassword); berr != nil {
+			return berr
+		}
+	}
 
 	ready := func(ctx context.Context) error {
 		if migrationErr != nil {
@@ -58,6 +74,7 @@ func Run() error {
 	}
 	srv := server.New(server.Deps{
 		Config: cfg, Log: log, Pool: pool, Bus: bus, Audit: audit, Alert: alert, Ready: ready,
+		Authenticator: ident.Authenticator(), Mount: ident.Mount, PublicPaths: ident.PublicPaths(),
 	})
 	errCh := make(chan error, 1)
 	go func() {

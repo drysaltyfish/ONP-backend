@@ -87,6 +87,7 @@ paths:
                   refresh_token: { type: string }
                   expires_in: { type: integer, example: 900 }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '423': { $ref: '#/components/responses/Locked' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
   /auth/refresh:
     post:
@@ -142,13 +143,17 @@ paths:
                 type: object
                 properties:
                   user: { $ref: '#/components/schemas/User' }
-                  tenant_id: { type: string }
+                  tenant_id: { type: string, nullable: true, description: '平台管理员为 null' }
                   groups:
                     type: array
                     items: { $ref: '#/components/schemas/Group' }
                   apps:
                     type: array
                     items: { $ref: '#/components/schemas/App' }
+                  scopes:
+                    type: array
+                    items: { type: string, enum: [platform_admin, tenant_admin, member] }
+                    description: '生效作用域，与后续接口判定一致'
         '401': { $ref: '#/components/responses/Unauthorized' }
   /auth/oidc/authorize:
     get:
@@ -270,6 +275,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Tenant' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /users:
     get:
       tags: [users]
@@ -312,6 +320,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/User' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Unprocessable' }
   /users/{user_id}:
@@ -345,12 +354,20 @@ paths:
                 group_ids:
                   type: array
                   items: { type: string }
+                scopes:
+                  type: array
+                  items: { type: string, enum: [tenant_admin, member] }
+                  description: '仅租户管理员可授予；platform_admin 不可由租户管理员授予'
       responses:
         '200':
           description: 更新后用户
           content:
             application/json:
               schema: { $ref: '#/components/schemas/User' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /users/{user_id}/password-reset:
     post:
       tags: [users]
@@ -2892,6 +2909,14 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Locked:
+      description: 账号因连续登录失败被临时锁定
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
     TooManyRequests:
       description: 触发限流或限额
       headers:
@@ -2936,7 +2961,7 @@ components:
       type: object
       properties:
         id: { type: string }
-        tenant_id: { type: string }
+        tenant_id: { type: string, nullable: true, description: '平台管理员不属于任何租户，为 null' }
         username: { type: string }
         email: { type: string, format: email }
         status: { type: string, enum: [active, disabled] }

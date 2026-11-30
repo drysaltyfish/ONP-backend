@@ -42,6 +42,9 @@ type Deps struct {
 	Alert         ports.AlertSink
 	Ready         func(context.Context) error
 	Mount         func(chi.Router)
+	// PublicPaths reports requests that must skip bearer authentication
+	// (login and refresh authenticate by credential instead).
+	PublicPaths func(*http.Request) bool
 }
 
 // New builds the HTTP server with the canonical middleware order.
@@ -86,7 +89,7 @@ func New(d Deps) *http.Server {
 		v1.Use(httpx.BodyLimit(d.Config.MaxBodyBytes))
 		v1.Use(httpx.RequireJSON)
 		if d.Authenticator != nil {
-			v1.Use(authMiddleware(d.Authenticator))
+			v1.Use(authMiddleware(d.Authenticator, d.PublicPaths))
 		}
 		if store != nil {
 			v1.Use(idempotency.Middleware(store))
@@ -105,9 +108,13 @@ func New(d Deps) *http.Server {
 	}
 }
 
-func authMiddleware(a Authenticator) func(http.Handler) http.Handler {
+func authMiddleware(a Authenticator, public func(*http.Request) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if public != nil && public(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			header := r.Header.Get("Authorization")
 			if !strings.HasPrefix(header, "Bearer ") || strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")) == "" {
 				w.Header().Set("WWW-Authenticate", "Bearer")
