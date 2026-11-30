@@ -25,6 +25,13 @@ import (
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
+type limitsAdapter struct{ svc *configsvc.Service }
+
+func (a limitsAdapter) SetTenantLimits(ctx context.Context, actor identity.Actor, tenantID string, limits map[string]int) error {
+	_, err := a.svc.SetTenantLimits(ctx, configsvc.Actor{UserID: actor.UserID, TenantID: actor.TenantID, Scopes: actor.Scopes}, tenantID, limits)
+	return err
+}
+
 func TestAuthTenantWiring(t *testing.T) {
 	pool := testutil.Pool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -44,7 +51,7 @@ func TestAuthTenantWiring(t *testing.T) {
 	checkers := data.NewCheckers(pool)
 	pol := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, CacheTTL: 5 * time.Second, Fields: checkers, Resources: checkers})
 	dataSvc := data.New(data.Deps{Pool: pool, Audit: auditSvc, Log: log, Policy: pol, Config: cfgSvc})
-	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log, Apps: dataSvc})
+	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log, Apps: dataSvc, Limits: limitsAdapter{svc: cfgSvc}})
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
@@ -100,6 +107,28 @@ func TestAuthTenantWiring(t *testing.T) {
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("create tenant: %d %s", res.StatusCode, body)
+	}
+	var createdTenant struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &createdTenant); err != nil || createdTenant.ID == "" {
+		t.Fatalf("decode tenant: %v %s", err, body)
+	}
+	// Tenant limit overrides are mapped onto the config slice.
+	var patched struct {
+		ID string `json:"id"`
+	}
+	doJSON(t, http.MethodPatch, ts.URL+"/v1/tenants/"+createdTenant.ID, token, `{"limits":{"limit.table_count":5}}`, http.StatusOK, &patched)
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/v1/admin/limits?tenant_id="+createdTenant.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limitBody, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || !bytes.Contains(limitBody, []byte("limit.table_count")) || !bytes.Contains(limitBody, []byte(":5")) {
+		t.Fatalf("tenant limits: %d %s", res.StatusCode, limitBody)
 	}
 	code, ownerToken := login("owner", "password-12345")
 	if code != 200 || ownerToken == "" {

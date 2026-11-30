@@ -119,9 +119,6 @@ func (s *Service) GetTenant(ctx context.Context, actor Actor, tenantID string) (
 
 // UpdateTenant changes name, status or (not yet) limit overrides.
 func (s *Service) UpdateTenant(ctx context.Context, actor Actor, tenantID string, req PatchTenantRequest) (Tenant, error) {
-	if len(req.Limits) > 0 {
-		return Tenant{}, errs.New("validation.limits_not_supported", 422, "tenant limit overrides are not supported yet")
-	}
 	if !s.canReadTenant(actor, tenantID) {
 		return Tenant{}, errNotFound("tenant")
 	}
@@ -130,6 +127,14 @@ func (s *Service) UpdateTenant(ctx context.Context, actor Actor, tenantID string
 	}
 	if req.Status != nil && !actor.IsPlatformAdmin() {
 		return Tenant{}, errScopeInsufficient()
+	}
+	if len(req.Limits) > 0 {
+		if s.limits == nil {
+			return Tenant{}, errs.New("validation.limits_not_supported", 422, "tenant limit overrides are not supported yet")
+		}
+		if err := s.limits.SetTenantLimits(ctx, actor, tenantID, req.Limits); err != nil {
+			return Tenant{}, err
+		}
 	}
 	if req.Name != nil {
 		if err := ValidateTenantName(*req.Name); err != nil {
