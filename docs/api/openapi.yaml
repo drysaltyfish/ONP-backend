@@ -2454,12 +2454,23 @@ paths:
     get:
       tags: [admin]
       summary: 审计查询
+      description: |
+        按操作者、资源类型、动作与时间范围过滤。租户管理员只能读取本租户，
+        平台管理员可跨租户。传 offset 走偏移分页并返回 total；省略 offset
+        走游标分页并返回 next_cursor（offset 与 cursor 互斥）。
       parameters:
         - name: actor_id
           in: query
           schema: { type: string }
         - name: resource_type
           in: query
+          schema: { type: string }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: tenant_id
+          in: query
+          description: 仅平台管理员可跨租户过滤
           schema: { type: string }
         - name: from
           in: query
@@ -2468,6 +2479,8 @@ paths:
           in: query
           schema: { type: string, format: date-time }
         - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: 审计列表
@@ -2475,14 +2488,64 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [items]
                 properties:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/AuditEntry' }
+                  total:
+                    type: integer
+                    description: offset 模式返回
+                  next_cursor:
+                    type: string
+                    description: cursor 模式返回
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /admin/audit/export:
+    get:
+      tags: [admin]
+      summary: 审计同步导出（CSV）
+      description: |
+        与查询相同的过滤条件，同步返回 UTF-8 CSV（首行表头，RFC 4180 转义，
+        以 = + - @ 开头的单元格加单引号前缀防止公式注入）。上限 10 万行或
+        64 MB，超出返回 422 limit.export_too_large；导出本身写一条审计。
+        异步导出 POST /admin/audit/exports 在 M1 不挂载，返回 404。
+      parameters:
+        - name: actor_id
+          in: query
+          schema: { type: string }
+        - name: resource_type
+          in: query
+          schema: { type: string }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: tenant_id
+          in: query
+          description: 仅平台管理员可跨租户过滤
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: CSV 导出
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            text/csv:
+              schema: { type: string }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /admin/audit/exports:
     post:
       tags: [admin]
-      summary: 导出审计（异步任务）
+      summary: 导出审计（异步任务，M1 未挂载）
+      description: M1 不挂载该端点，路由返回 404；异步版随 M2 任务框架回归。
       requestBody:
         required: true
         content:
@@ -2506,7 +2569,25 @@ paths:
         - name: level
           in: query
           schema: { type: string, enum: [warning, error, critical] }
+        - name: source
+          in: query
+          schema: { type: string }
+        - name: acknowledged
+          in: query
+          schema: { type: boolean }
+        - name: tenant_id
+          in: query
+          description: 仅平台管理员可跨租户过滤
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
         - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: 告警列表
@@ -2514,10 +2595,19 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [items]
                 properties:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/Alert' }
+                  total:
+                    type: integer
+                    description: offset 模式返回
+                  next_cursor:
+                    type: string
+                    description: cursor 模式返回
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /admin/alerts/{alert_id}:ack:
     parameters:
       - name: alert_id
@@ -2527,8 +2617,11 @@ paths:
     post:
       tags: [admin]
       summary: 确认告警
+      description: 记录确认人与时间；重复确认幂等，保留首次确认人。
       responses:
         '204': { description: 已确认 }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /admin/diagnostics:
     get:
       tags: [admin]
@@ -3329,16 +3422,23 @@ components:
       type: object
       properties:
         id: { type: string }
+        tenant_id: { type: string, nullable: true }
         level: { type: string, enum: [warning, error, critical] }
         source: { type: string }
         summary: { type: string }
+        context: { type: object, nullable: true, additionalProperties: true }
         count: { type: integer }
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
         acknowledged: { type: boolean }
+        acknowledged_at: { type: string, format: date-time, nullable: true }
+        acknowledged_by: { type: string }
         created_at: { type: string, format: date-time }
     AuditEntry:
       type: object
       properties:
         id: { type: string }
+        tenant_id: { type: string, nullable: true }
         actor_id: { type: string }
         action: { type: string }
         resource_type: { type: string }
