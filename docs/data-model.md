@@ -116,5 +116,20 @@ dataSvc := data.New(data.Deps{
   数字精度提高、人员单选→多选，datetime 不可降级为 date。转换在单事务内全量校验，失败返回
   409 `field.type_mismatch` 与 `details.record_ids`（≤10），整次回滚。
 - 所有结构性写入在同一事务内写审计（`app.*`、`table.*`、`field.*`，含 `field.convert`、
-  `field.reorder`）；回滚时审计一并消失。
+  `field.reorder`）；回滚时审计一并消失。审计写入失败同样回滚业务事务（与 05 的全局规则一致）。
+
+## 基准与资源上限
+
+`internal/data/benchmark_test.go` 提供 `BenchmarkCreateTable`、`BenchmarkCreateField` 与
+`BenchmarkConvertFieldType`（默认播种 10k 行，`conversionRows` 常量可提到工单要求的 10 万行）：
+
+```
+go test ./internal/data/ -run '^
+
+ -bench . -benchtime 10x
+```
+
+参考值（Windows/16 核，embedded PostgreSQL）：建表约 4.7 ms、建字段约 3.2 ms、10k 行数字→文本转换约
+180 ms（≈55k 行/秒，100k 行约 1.8 s）。转换把单个字段的全部取值读入内存后再一次写回，内存上界约为
+“该字段值文本总量 + record ID 列表”，没有跨表累积；10 万行短文本字段在数十 MB 量级。
 
