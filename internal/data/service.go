@@ -82,6 +82,10 @@ func New(d Deps) *Service {
 	}
 }
 
+// SetHooks installs the late-bound seams (default views, link validation).
+// It is called once during composition before serving.
+func (s *Service) SetHooks(h Hooks) { s.hooks = h }
+
 // Registry exposes the field type registry the service normalizes values
 // with; ticket 07 reads it to validate record writes.
 func (s *Service) Registry() *fieldtype.Registry { return s.registry }

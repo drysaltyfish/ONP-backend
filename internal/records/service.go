@@ -68,6 +68,14 @@ type Service struct {
 	publisher Publisher
 }
 
+// SetPublisher installs the collaboration fan-out after composition. The
+// default discards events.
+func (s *Service) SetPublisher(p Publisher) {
+	if p != nil {
+		s.publisher = p
+	}
+}
+
 // New builds the service with production defaults for anything omitted.
 func New(d Deps) *Service {
 	clk := d.Clock
