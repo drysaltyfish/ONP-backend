@@ -17,7 +17,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
@@ -520,5 +519,3 @@ func (h *harness) mustCreate(tableID string, cellData map[string]any, tenant, us
 	}
 	return res
 }
-
-var _ = fieldtype.Default

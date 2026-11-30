@@ -9,7 +9,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
-	"github.com/jackc/pgx/v5"
 )
 
 // fieldSet indexes the active fields of a table by ID.
@@ -223,5 +222,3 @@ func itoa64(n int64) string {
 	}
 	return string(digits[pos:])
 }
-
-var _ = pgx.ErrNoRows

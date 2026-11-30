@@ -94,9 +94,3 @@ func errBatchItem(index int, cause error) *errs.Error {
 	out.Details = map[string]any{"index": index, "errors": errors}
 	return out
 }
-
-// errHistoryUnavailable reports that the operations log cannot answer a
-// FieldValueAtVersion question. Ticket 10 degrades to last-write-wins.
-func errHistoryUnavailable() *errs.Error {
-	return errs.New("resource.not_found", http.StatusNotFound, "field value history is not available")
-}

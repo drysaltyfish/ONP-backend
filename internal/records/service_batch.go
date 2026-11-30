@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/policy"
 )
 
@@ -137,5 +136,3 @@ func dedupeIDs(ids []string) []string {
 	}
 	return out
 }
-
-var _ = errs.As
