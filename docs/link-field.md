@@ -75,7 +75,7 @@
 | 关联类型转换 | `field.type_mismatch` | 409 |
 | 算子不在白名单 | `validation.operator_not_supported` | 422 |
 
-## 接线（root 负责）
+## 接线（`internal/app` 已接线，见下）
 
 ```go
 // 1) 注册类型：必须在 data.New / records.New / query.New 之前（它们默认取 fieldtype.Default()）。
@@ -84,9 +84,9 @@ if err := link.Install(); err != nil {
 }
 
 // 2) 定义阶段 hook：与 09 的 hooks 组合，不要整体覆盖。
-hooks := data.Hooks{ /* 09: TableCreated, FieldsReordered */ }
-linkField := link.NewFieldValidator()
-hooks.ValidateField = linkField.ValidateField   // 等价于 linkField.Hooks().ValidateField
+linkValidator := link.NewFieldValidator()
+hooks := viewsSvc.Hooks()                 // 09 的 TableCreated / FieldsReordered
+hooks.ValidateField = linkValidator.ValidateField
 dataSvc.SetHooks(hooks)
 
 // 3) 写入阶段校验：Prepare 在写事务外解析目标表授权，Validate 在事务内查目标记录。
@@ -102,6 +102,9 @@ querySvc, err := query.New(query.Deps{
     }),
 })
 ```
+
+`internal/app/app.go` 已按上述顺序接线（视图服务在 `data` 之后构造，hooks 在 `SetHooks` 前合并）；
+`link.Install()` 只在组合期调用一次——重复注册会返回错误，启动失败。
 
 `records.SetFieldValidator` 与 `query.SetDecorator` 是后置接缝：也可以在 `records.Deps.FieldValidator`
 与 `query.Deps.Decorator` 里直接给出。`Targets` 只要求 `ReadScope(ctx, tableID)`，`*records.Service` 已实现。

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/link"
+	"github.com/bitnp/onp-backend/internal/query"
 )
 
 // summaryOf returns the link summary of one record read through the API.
@@ -167,6 +168,32 @@ func TestSummaryTrimsTheLabelToTheCallersPermissions(t *testing.T) {
 	}
 	if linkDangling(summary) {
 		t.Fatalf("the row exists, so it must not be dangling: %v", summary)
+	}
+}
+
+// TestViewMaskedLinkFieldIsNotExpanded covers the ticket 09 path: a view whose
+// visible field list hides the relation field must not read the target table.
+func TestViewMaskedLinkFieldIsNotExpanded(t *testing.T) {
+	h, f := newLinkFixture(t)
+	created := h.mustCreate(f.sourceTable, f.tenant, f.admin, map[string]any{f.linkField: f.targetRecord})
+	recordID, _ := created["id"].(string)
+	primary := h.primaryField(f.tenant, f.admin, f.sourceTable)
+
+	h.counter.reset()
+	page, err := h.query.Page(h.ctx(f.tenant, f.admin), f.sourceTable, query.Request{
+		Mask: []string{primary.ID},
+	})
+	if err != nil {
+		t.Fatalf("masked page: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != recordID {
+		t.Fatalf("masked page items = %d", len(page.Items))
+	}
+	if _, present := page.Items[0].Data[f.linkField]; present {
+		t.Fatalf("a masked link field must not be returned: %v", page.Items[0].Data)
+	}
+	if got := len(h.counter.statements()); got != 0 {
+		t.Fatalf("a masked relation field must not read the target table, %d statements: %v", got, h.counter.statements())
 	}
 }
 
