@@ -3205,13 +3205,13 @@ components:
         color: { type: string }
     Filter:
       type: object
-      description: '筛选 DSL：逻辑节点 and/or/not，叶子节点 field/op/value'
+      description: '筛选 DSL：逻辑节点 and/or/not（顶层同样允许 or/not），叶子节点 field/op/value；字段不存在或不可读统一 403 field.forbidden，算子不在类型白名单返回 422 validation.operator_not_supported'
       oneOf:
         - $ref: '#/components/schemas/FilterGroup'
         - $ref: '#/components/schemas/FilterLeaf'
     FilterGroup:
       type: object
-      required: [and]
+      description: '逻辑节点：and/or/not 至少且恰好出现一个；and/or 至少一个子节点，not 恰好一个；深度 ≤ 5、节点总数 ≤ 100，否则 422 validation.invalid'
       properties:
         and:
           type: array
