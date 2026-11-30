@@ -1,0 +1,254 @@
+package records
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
+	"github.com/bitnp/onp-backend/internal/policy"
+	"github.com/jackc/pgx/v5"
+)
+
+// writeSession is one write transaction. It owns the locked table, the field
+// definitions, the caller's effective authorization and the operations and
+// audit entries accumulated so far. Every public write method goes through it,
+// which is what makes "one write path" true by construction.
+//
+// Transaction order (spec.md §5): lock the table row → limits → field
+// validation and normalization → unique values → row predicate → change data
+// and version → adjust the active record count → allocate the sequence block
+// once → append per-cell operations → append audit → complete idempotency →
+// commit → broadcast.
+type writeSession struct {
+	s     *Service
+	tx    pgx.Tx
+	table data.Table
+	set   fieldSet
+	sub   policy.Subject
+	desc  policy.Description
+	now   time.Time
+
+	requestID string
+	// status and payload are the response snapshot stored in the idempotency
+	// record inside the transaction.
+	status  int
+	payload any
+
+	ops    []Operation
+	audits []ports.AuditEvent
+	// records is the active record count delta applied by the single counter
+	// update at commit time.
+	records int64
+	// autoPool holds the auto numbers reserved for the current batch.
+	autoPool []int64
+
+	writable map[string]struct{}
+}
+
+// runWrite executes fn inside one write transaction and commits it. Any error
+// rolls the whole transaction back, including the audit entries.
+//
+// Authorization, the field permissions and the row predicate are resolved
+// before the transaction opens: a transaction holds one pool connection while
+// it waits for the table row lock, so issuing a second pool query from inside
+// it would deadlock the pool under concurrent writes.
+func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Permission, fn func(*writeSession) error) error {
+	sub, _, _, desc, err := s.writeContext(ctx, tableID, perm)
+	if err != nil {
+		return err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return errs.Internal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	locked, err := s.tables.LockTable(ctx, tx, sub.TenantID, tableID)
+	if err != nil {
+		return err
+	}
+	fields, err := s.tables.FieldsForTable(ctx, tx, locked.ID)
+	if err != nil {
+		return err
+	}
+	set := newFieldSet(fields)
+	writable := make(map[string]struct{}, len(desc.WritableFields))
+	for _, fieldID := range desc.WritableFields {
+		writable[fieldID] = struct{}{}
+	}
+	sess := &writeSession{
+		s: s, tx: tx, table: locked, set: set, sub: sub, desc: desc, now: s.now(),
+		requestID: reqctx.RequestID(ctx), writable: writable,
+	}
+	if err := fn(sess); err != nil {
+		return err
+	}
+	return sess.commit(ctx)
+}
+
+// writeContext resolves everything the write path needs before the
+// transaction opens: the caller, the active table (whose application is also
+// active), the effective authorization and the field permission list.
+func (s *Service) writeContext(ctx context.Context, tableID string, perm policy.Permission) (policy.Subject, data.Table, fieldSet, policy.Description, error) {
+	sub, err := s.subject(ctx)
+	if err != nil {
+		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, err
+	}
+	if s.tables == nil {
+		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{},
+			errs.Internal(errors.New("records: table store is not configured"))
+	}
+	table, err := tableForRead(ctx, s.pool, sub.TenantID, tableID)
+	if err != nil {
+		if isNoRows(err) {
+			return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, errNotFound("table")
+		}
+		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, errs.Internal(err)
+	}
+	if err := s.authorize(ctx, sub, table, perm); err != nil {
+		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, err
+	}
+	fields, err := s.tables.FieldsForTable(ctx, s.pool, table.ID)
+	if err != nil {
+		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, err
+	}
+	set := newFieldSet(fields)
+	desc, err := s.policy.Describe(ctx, sub, recordResource(table), set.IDs())
+	if err != nil {
+		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, err
+	}
+	return sub, table, set, desc, nil
+}
+
+// normalizer builds the value normalizer of this session.
+func (sess *writeSession) normalizer() *normalizer {
+	return &normalizer{
+		registry:  sess.s.registry,
+		set:       sess.set,
+		writable:  sess.writable,
+		textLimit: sess.s.textLimit(sess.sub.TenantID),
+	}
+}
+
+// matchesRow reports whether the record falls inside the caller's writable row
+// scope. A role without a row predicate grants every row.
+func (sess *writeSession) matchesRow(cellData map[string]any) bool {
+	return matchesPredicate(sess.s.registry, sess.set.byID, cellData, sess.desc.RowPredicate)
+}
+
+// addOp appends one operation with the session defaults filled in.
+func (sess *writeSession) addOp(op Operation) {
+	op.TenantID = sess.table.TenantID
+	op.TableID = sess.table.ID
+	op.ActorID = sess.sub.UserID
+	op.RequestID = sess.requestID
+	op.Broadcast = BroadcastPending
+	op.At = sess.now
+	sess.ops = append(sess.ops, op)
+}
+
+// addAudit appends one audit entry to be written inside the transaction.
+func (sess *writeSession) addAudit(action string, before, after any, recordID string) {
+	sess.audits = append(sess.audits, ports.AuditEvent{
+		TenantID:     sess.table.TenantID,
+		ActorID:      sess.sub.UserID,
+		Action:       action,
+		ResourceType: "record",
+		ResourceID:   recordID,
+		Before:       before,
+		After:        after,
+		RequestID:    sess.requestID,
+	})
+}
+
+// respond records the response snapshot the idempotency key replays.
+func (sess *writeSession) respond(status int, payload any) {
+	sess.status = status
+	sess.payload = payload
+}
+
+// commit allocates the sequence block, writes the operations and the audit
+// entries, completes the idempotency record and commits. The broadcast runs
+// after the commit and never changes the write result.
+func (sess *writeSession) commit(ctx context.Context) error {
+	s := sess.s
+	count := int64(len(sess.ops))
+	if count > 0 || sess.records != 0 {
+		seq, _, err := adjustTableCounters(ctx, sess.tx, sess.table.ID, count, sess.records)
+		if err != nil {
+			return errs.Internal(err)
+		}
+		if count > 0 {
+			start := seq - count + 1
+			for i := range sess.ops {
+				sess.ops[i].Seq = start + int64(i)
+			}
+		}
+	}
+	if err := insertOperations(ctx, sess.tx, sess.ops); err != nil {
+		return errs.Internal(err)
+	}
+	for _, ev := range sess.audits {
+		if err := s.auditEvent(ctx, sess.tx, ev); err != nil {
+			return err
+		}
+	}
+	if err := s.completeIdempotency(ctx, sess.tx, sess.status, sess.payload); err != nil {
+		return err
+	}
+	if err := sess.tx.Commit(ctx); err != nil {
+		return errs.Internal(err)
+	}
+	sess.broadcast(ctx)
+	return nil
+}
+
+// broadcast delivers the committed operations to the collaboration centre.
+// A publisher failure marks the operations failed and raises an alert; it
+// never rolls the committed write back (the client catches up through "since").
+func (sess *writeSession) broadcast(ctx context.Context) {
+	if len(sess.ops) == 0 {
+		return
+	}
+	// The write is committed; recording the broadcast outcome must not depend
+	// on the request still being alive.
+	bctx := context.WithoutCancel(ctx)
+	events := make([]Event, 0, len(sess.ops))
+	seqs := make([]int64, 0, len(sess.ops))
+	for _, op := range sess.ops {
+		events = append(events, eventOf(op))
+		seqs = append(seqs, op.Seq)
+	}
+	status := BroadcastBroadcast
+	if err := sess.s.publisher.Publish(bctx, events); err != nil {
+		status = BroadcastFailed
+		sess.s.log.ErrorContext(bctx, "record broadcast failed",
+			"table_id", sess.table.ID, "first_seq", seqs[0], "count", len(seqs), "error", err)
+		sess.s.alert.Emit(bctx, ports.AlertEvent{
+			TenantID: sess.table.TenantID,
+			Level:    "error",
+			Source:   "records.broadcast",
+			Summary:  "record operations were committed but not broadcast",
+			Context: map[string]any{
+				"table_id": sess.table.ID, "first_seq": seqs[0], "count": len(seqs),
+			},
+		})
+	}
+	if err := markBroadcast(bctx, sess.s.pool, sess.table.ID, seqs, status); err != nil {
+		sess.s.log.ErrorContext(bctx, "record broadcast state could not be stored",
+			"table_id", sess.table.ID, "status", status, "error", err)
+	}
+}
+
+// eventOf renders one operation as the in-process broadcast payload.
+func eventOf(op Operation) Event {
+	return Event{
+		TableID: op.TableID, Seq: op.Seq, Kind: op.Kind, RecordID: op.RecordID,
+		FieldID: op.FieldID, Value: op.After, Before: op.Before,
+		Version: op.ResultVersion, ActorID: op.ActorID, ClientOpID: op.ClientOpID,
+		Overwritten: op.Overwritten, At: op.At,
+	}
+}
