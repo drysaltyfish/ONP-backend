@@ -13,6 +13,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/config"
 	"github.com/bitnp/onp-backend/internal/platform/events"
@@ -40,8 +41,10 @@ func TestAuthTenantWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log})
-	pol := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, CacheTTL: 5 * time.Second})
+	checkers := data.NewCheckers(pool)
+	pol := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, CacheTTL: 5 * time.Second, Fields: checkers, Resources: checkers})
+	dataSvc := data.New(data.Deps{Pool: pool, Audit: auditSvc, Log: log, Policy: pol, Config: cfgSvc})
+	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log, Apps: dataSvc})
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
@@ -53,7 +56,13 @@ func TestAuthTenantWiring(t *testing.T) {
 	if _, err := ident.Bootstrap(ctx, "admin", "admin@example.com", "password-12345"); err != nil {
 		t.Fatal(err)
 	}
-	mount := func(v1 chi.Router) { ident.Mount(v1); pol.Mount(v1); cfgSvc.Mount(v1); auditSvc.Mount(v1) }
+	mount := func(v1 chi.Router) {
+		ident.Mount(v1)
+		pol.Mount(v1)
+		dataSvc.Mount(v1)
+		cfgSvc.Mount(v1)
+		auditSvc.Mount(v1)
+	}
 	srv := server.New(server.Deps{
 		Config: config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20}, Log: log, Pool: pool,
 		Authenticator: ident.Authenticator(), PublicPaths: ident.PublicPaths(), Mount: mount,
@@ -144,6 +153,57 @@ func TestAuthTenantWiring(t *testing.T) {
 		_ = res.Body.Close()
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("%s as tenant admin: %d", path, res.StatusCode)
+		}
+	}
+	// Data-model surfaces are reachable and /me reflects app visibility.
+	var app struct {
+		ID string `json:"id"`
+	}
+	doJSON(t, http.MethodPost, ts.URL+"/v1/apps", ownerToken, `{"name":"wiring-app"}`, http.StatusCreated, &app)
+	if app.ID == "" {
+		t.Fatal("app id empty")
+	}
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if !bytes.Contains(body, []byte("wiring-app")) {
+		t.Fatalf("me apps missing app: %s", body)
+	}
+	var table struct {
+		ID string `json:"id"`
+	}
+	doJSON(t, http.MethodPost, ts.URL+"/v1/apps/"+app.ID+"/tables", ownerToken, `{"name":"wiring-table"}`, http.StatusCreated, &table)
+	if table.ID == "" {
+		t.Fatal("table id empty")
+	}
+	doJSON(t, http.MethodPost, ts.URL+"/v1/tables/"+table.ID+"/fields", ownerToken, `{"name":"amount","type":"number"}`, http.StatusCreated, nil)
+}
+
+func doJSON(t *testing.T, method, url, token, body string, want int, out any) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, bytes.NewReader([]byte(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != want {
+		t.Fatalf("%s %s = %d want %d: %s", method, url, res.StatusCode, want, b)
+	}
+	if out != nil {
+		if err := json.Unmarshal(b, out); err != nil {
+			t.Fatalf("decode %s: %v (%s)", url, err, b)
 		}
 	}
 }
