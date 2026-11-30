@@ -10,16 +10,25 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/audit"
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/identity"
+	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/config"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/events"
-	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/server"
+	"github.com/bitnp/onp-backend/internal/policy"
+	"github.com/go-chi/chi/v5"
 )
 
-// Run boots the process, serving even when migrations fail so that
-// liveness stays 200 while readiness reports 503.
+type retentionFunc func() int
+
+func (f retentionFunc) AuditRetentionDays() int { return f() }
+
+// Run boots the process, serving even when migrations fail so that liveness
+// stays 200 while readiness reports 503.
 func Run() error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -39,27 +48,53 @@ func Run() error {
 	}
 	defer pool.Close()
 
-	audit := ports.LogAudit{Log: log}
-	alert := ports.LogAlert{Log: log}
+	clk := clock.System{}
+	ids := idgen.NewULID()
+
 	var migrationErr error
 	if err := db.Migrate(ctx, pool); err != nil {
 		migrationErr = err
 		log.ErrorContext(ctx, "migration failed", "error", err)
-		alert.Emit(ctx, ports.AlertEvent{Level: "critical", Source: "migration", Summary: err.Error()})
 	}
+
+	// Audit retention and config reference each other: the audit service needs
+	// the effective retention value, the config service needs the audit sink.
+	// A lazy provider breaks the construction cycle without a second config
+	// store.
+	var cfgSvc *configsvc.Service
+	auditSvc := audit.New(audit.Deps{
+		Pool:  pool,
+		Log:   log,
+		Clock: clk,
+		IDs:   ids,
+		Retention: retentionFunc(func() int {
+			if cfgSvc == nil {
+				return 180
+			}
+			return int(cfgSvc.Limits().Limit("", configsvc.KeyAuditRetentionDays))
+		}),
+	})
+	cfgSvc = configsvc.New(configsvc.Deps{Pool: pool, Audit: auditSvc, Log: log, Clock: clk})
 	signer, err := identity.NewSigner(cfg.JWTSecret)
 	if err != nil {
 		return err
 	}
-	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: audit, Log: log})
+	ident := identity.New(identity.Deps{Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer})
+	policySvc := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, CacheTTL: 5 * time.Second})
+
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
+	bus.Subscribe(policy.EventAuthChanged, policySvc.OnEvent)
+	bus.Subscribe(policy.EventAuthzChanged, policySvc.OnEvent)
+	bus.Subscribe(configsvc.EventConfigChanged, cfgSvc.OnEvent)
 	bus.Start(ctx)
 	defer bus.Close()
+	auditSvc.Start(ctx)
+	defer auditSvc.Close()
+	cfgSvc.Start(ctx)
+	defer cfgSvc.Close()
 
-	// Bootstrap is only meaningful once the schema exists; a failed migration
-	// already keeps the process alive but not ready.
 	if migrationErr == nil {
 		if _, berr := ident.Bootstrap(ctx, cfg.BootstrapUsername, cfg.BootstrapEmail, cfg.BootstrapPassword); berr != nil {
 			return berr
@@ -72,9 +107,16 @@ func Run() error {
 		}
 		return db.Ready(ctx, pool)
 	}
+	mount := func(v1 chi.Router) {
+		ident.Mount(v1)
+		policySvc.Mount(v1)
+		cfgSvc.Mount(v1)
+		auditSvc.Mount(v1)
+	}
 	srv := server.New(server.Deps{
-		Config: cfg, Log: log, Pool: pool, Bus: bus, Audit: audit, Alert: alert, Ready: ready,
-		Authenticator: ident.Authenticator(), Mount: ident.Mount, PublicPaths: ident.PublicPaths(),
+		Config: cfg, Log: log, Pool: pool, Bus: bus, Audit: auditSvc, Alert: auditSvc, Ready: ready,
+		Authenticator: ident.Authenticator(), PublicPaths: ident.PublicPaths(), Mount: mount,
+		ExtraMiddleware: []func(http.Handler) http.Handler{cfgSvc.RateLimit()},
 	})
 	errCh := make(chan error, 1)
 	go func() {

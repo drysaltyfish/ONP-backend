@@ -42,6 +42,9 @@ type Deps struct {
 	Alert         ports.AlertSink
 	Ready         func(context.Context) error
 	Mount         func(chi.Router)
+	// ExtraMiddleware is applied after authentication and before mount, e.g.
+	// tenant/user rate limiting.
+	ExtraMiddleware []func(http.Handler) http.Handler
 	// PublicPaths reports requests that must skip bearer authentication
 	// (login and refresh authenticate by credential instead).
 	PublicPaths func(*http.Request) bool
@@ -90,6 +93,9 @@ func New(d Deps) *http.Server {
 		v1.Use(httpx.RequireJSON)
 		if d.Authenticator != nil {
 			v1.Use(authMiddleware(d.Authenticator, d.PublicPaths))
+		}
+		for _, mw := range d.ExtraMiddleware {
+			v1.Use(mw)
 		}
 		if store != nil {
 			v1.Use(idempotency.Middleware(store))
