@@ -8,6 +8,8 @@ const (
 	requestIDKey key = iota
 	tenantIDKey
 	userIDKey
+	scopesKey
+	authEpochKey
 	idempotencyKey
 )
 
@@ -35,6 +37,33 @@ func WithUserID(ctx context.Context, id string) context.Context {
 
 func UserID(ctx context.Context) string {
 	v, _ := ctx.Value(userIDKey).(string)
+	return v
+}
+
+func WithScopes(ctx context.Context, scopes []string) context.Context {
+	return context.WithValue(ctx, scopesKey, scopes)
+}
+
+func Scopes(ctx context.Context) []string {
+	v, _ := ctx.Value(scopesKey).([]string)
+	return v
+}
+
+func HasScope(ctx context.Context, scope string) bool {
+	for _, s := range Scopes(ctx) {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+func WithAuthEpoch(ctx context.Context, epoch int64) context.Context {
+	return context.WithValue(ctx, authEpochKey, epoch)
+}
+
+func AuthEpoch(ctx context.Context) int64 {
+	v, _ := ctx.Value(authEpochKey).(int64)
 	return v
 }
 
