@@ -4,3 +4,8 @@
 # 操作系统与编辑器噪音
 .DS_Store
 Thumbs.db
+
+# 测试覆盖率产物
+cover.out
+cover.tmp
+coverage.out
