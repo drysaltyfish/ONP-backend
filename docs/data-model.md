@@ -114,7 +114,7 @@ dataSvc := data.New(data.Deps{
 - 必填只能用于可写值字段；唯一只用于文本、数字、日期、单选、电话、超链接，且主字段不可唯一。
 - 类型转换白名单：文本↔单选/多选、单选/多选→文本、数字/日期/复选框→文本；同类型属性变更只允许
   数字精度提高、人员单选→多选，datetime 不可降级为 date。转换在单事务内全量校验，失败返回
-  `09 `field.type_mismatch` 与 `details.record_ids`（≤10），整次回滚。
+  409 `field.type_mismatch` 与 `details.record_ids`（≤10），整次回滚。
 - 所有结构性写入在同一事务内写审计（`app.*`、`table.*`、`field.*`，含 `field.convert`、
   `field.reorder`）；回滚时审计一并消失。
 

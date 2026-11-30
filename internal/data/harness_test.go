@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/testutil"
@@ -31,6 +33,29 @@ func TestMain(m *testing.M) { testutil.Main(m) }
 
 var testIDs = idgen.NewULID()
 
+// switchableAudit forwards to the real sink until a test turns failures on.
+type switchableAudit struct {
+	mu   sync.Mutex
+	sink ports.AuditSink
+	fail bool
+}
+
+func (s *switchableAudit) Record(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
+	s.mu.Lock()
+	failing := s.fail
+	s.mu.Unlock()
+	if failing {
+		return errors.New("audit store unavailable")
+	}
+	return s.sink.Record(ctx, tx, ev)
+}
+
+func (s *switchableAudit) setFail(fail bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail = fail
+}
+
 type harness struct {
 	t      testing.TB
 	pool   *pgxpool.Pool
@@ -40,13 +65,20 @@ type harness struct {
 	policy *policy.Service
 	config *configsvc.Service
 	audit  *audit.Service
+	sink   *switchableAudit
 	ts     *httptest.Server
 
 	mu    sync.Mutex
 	hooks []string
 }
 
-func newHarness(t testing.TB, options ...func(*data.Hooks)) *harness {
+// harnessOptions lets a test replace the audit sink or add hooks.
+type harnessOptions struct {
+	hooks data.Hooks
+	audit ports.AuditSink
+}
+
+func newHarness(t testing.TB, options ...func(*harnessOptions)) *harness {
 	t.Helper()
 	pool := testutil.Pool(t)
 	clk := &clock.Fixed{T: time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)}
@@ -60,27 +92,34 @@ func newHarness(t testing.TB, options ...func(*data.Hooks)) *harness {
 	})
 	cfg := configsvc.New(configsvc.Deps{Pool: pool, Log: log, Clock: clk, Audit: auditSvc})
 	h := &harness{t: t, pool: pool, clock: clk, ids: ids, policy: policySvc, config: cfg, audit: auditSvc}
-	hooks := data.Hooks{
-		TableCreated: func(ctx context.Context, tx pgx.Tx, table data.Table, fields []data.Field) error {
-			h.recordHook("table.created:" + table.ID)
-			return nil
-		},
-		FieldsReordered: func(ctx context.Context, tx pgx.Tx, table data.Table, fields []data.Field) error {
-			h.recordHook("fields.reordered:" + table.ID)
-			return nil
+	opts := harnessOptions{
+		audit: auditSvc,
+		hooks: data.Hooks{
+			TableCreated: func(ctx context.Context, tx pgx.Tx, table data.Table, fields []data.Field) error {
+				h.recordHook("table.created:" + table.ID)
+				return nil
+			},
+			FieldsReordered: func(ctx context.Context, tx pgx.Tx, table data.Table, fields []data.Field) error {
+				h.recordHook("fields.reordered:" + table.ID)
+				return nil
+			},
 		},
 	}
 	for _, option := range options {
-		option(&hooks)
+		option(&opts)
 	}
+	h.sink = &switchableAudit{sink: opts.audit}
 	h.svc = data.New(data.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
-		Policy: policySvc, Config: cfg, Hooks: hooks,
+		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: h.sink,
+		Policy: policySvc, Config: cfg, Hooks: opts.hooks,
 	})
 	h.ts = h.newServer()
 	t.Cleanup(h.ts.Close)
 	return h
 }
+
+// failAudit makes every audit write fail from now on.
+func (h *harness) failAudit(fail bool) { h.sink.setFail(fail) }
 
 func (h *harness) recordHook(event string) {
 	h.mu.Lock()
