@@ -136,6 +136,11 @@ func (s *Service) DeleteGroup(ctx context.Context, actor Actor, groupID string) 
 	if group.TenantID != actor.TenantID {
 		return errNotFound("group")
 	}
+	if s.groupGuard != nil {
+		if err := s.groupGuard(ctx, actor.TenantID, group.ID); err != nil {
+			return err
+		}
+	}
 	if _, err := s.store.DeleteGroup(ctx, tx, group.ID); err != nil {
 		return errs.Internal(err)
 	}
