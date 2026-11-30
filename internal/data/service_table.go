@@ -118,15 +118,19 @@ func (s *Service) createTableTx(ctx context.Context, tx pgx.Tx, app App, in Tabl
 		return Table{}, nil, err
 	}
 	if audit {
-		s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 			TenantID: table.TenantID, Action: "table.create", ResourceType: "table", ResourceID: table.ID,
 			After: map[string]any{"app_id": app.ID, "name": table.Name},
-		})
+		}); err != nil {
+			return Table{}, nil, err
+		}
 		for _, field := range fields {
-			s.auditEvent(ctx, tx, ports.AuditEvent{
+			if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 				TenantID: table.TenantID, Action: "field.create", ResourceType: "field", ResourceID: field.ID,
 				After: map[string]any{"table_id": table.ID, "name": field.Name, "type": string(field.Type)},
-			})
+			}); err != nil {
+				return Table{}, nil, err
+			}
 		}
 	}
 	return table, fields, nil
@@ -241,10 +245,12 @@ func (s *Service) UpdateTable(ctx context.Context, tableID string, patch TablePa
 		}
 		return Table{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "table.update", ResourceType: "table", ResourceID: locked.ID,
 		Before: before, After: map[string]any{"name": locked.Name},
-	})
+	}); err != nil {
+		return Table{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Table{}, errs.Internal(err)
 	}
@@ -267,10 +273,12 @@ func (s *Service) DeleteTable(ctx context.Context, tableID string) error {
 	if err := softDeleteTable(ctx, tx, sub.TenantID, tableID, now); err != nil {
 		return errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "table.delete", ResourceType: "table", ResourceID: tableID,
 		Before: map[string]any{"name": table.Name},
-	})
+	}); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return errs.Internal(err)
 	}
@@ -332,10 +340,12 @@ func (s *Service) RestoreTable(ctx context.Context, tableID string) (Table, erro
 	}
 	table.DeletedAt = nil
 	table.UpdatedAt = now
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "table.restore", ResourceType: "table", ResourceID: tableID,
 		After: map[string]any{"name": table.Name},
-	})
+	}); err != nil {
+		return Table{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Table{}, errs.Internal(err)
 	}

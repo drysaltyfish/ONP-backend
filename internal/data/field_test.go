@@ -260,8 +260,6 @@ func TestReorderFields(t *testing.T) {
 	if ok.status != http.StatusOK {
 		t.Fatalf("reorder: %d %s", ok.status, ok.raw)
 	}
-	raw, _ := ok.body[""].([]any)
-	_ = raw
 	listed := h.get("/v1/tables/"+tableID+"/fields", tenantID, alice)
 	for index, item := range listed.items() {
 		if item["position"] != float64(index) {
@@ -387,8 +385,8 @@ func TestFieldRestoreWindowAndNameConflict(t *testing.T) {
 }
 
 func TestFieldCreateRollsBackWithAuditAndCounter(t *testing.T) {
-	h := newHarness(t, func(hooks *data.Hooks) {
-		hooks.ValidateField = func(_ context.Context, _ pgx.Tx, _ data.Table, input data.FieldInput) error {
+	h := newHarness(t, func(options *harnessOptions) {
+		options.hooks.ValidateField = func(_ context.Context, _ pgx.Tx, _ data.Table, input data.FieldInput) error {
 			if input.Name == "boom" {
 				return errors.New("hook rejected the field")
 			}

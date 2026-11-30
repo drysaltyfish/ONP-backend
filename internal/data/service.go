@@ -172,7 +172,10 @@ func normalizeDescription(raw *string) (*string, error) {
 
 // --- auditing ---
 
-func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) {
+// auditEvent appends the structural audit row inside the caller's transaction.
+// A rejected audit write aborts the business transaction, so a committed
+// schema change always has its audit row (ticket 05 rule).
+func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
 	if ev.TenantID == "" {
 		ev.TenantID = reqctx.TenantID(ctx)
 	}
@@ -187,7 +190,9 @@ func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent
 	}
 	if err := s.audit.Record(ctx, tx, ev); err != nil {
 		s.log.ErrorContext(ctx, "audit sink rejected event", "action", ev.Action, "error", err)
+		return errs.Internal(err)
 	}
+	return nil
 }
 
 // completeIdempotency stores the response snapshot inside the caller's
