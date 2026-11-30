@@ -1,0 +1,151 @@
+package collab
+
+import (
+	"context"
+
+	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/query"
+	"github.com/jackc/pgx/v5"
+)
+
+// handleResume answers a catch-up request: the operations after "since" when
+// the cursor is inside the retention window, otherwise snapshot_required plus a
+// chunked snapshot. Neither path writes anything.
+func (s *session) handleResume(in resumeFrame) {
+	since := int64(0)
+	if in.Since != nil {
+		since = *in.Since
+	}
+	if since < 0 {
+		s.sendError(CodeValidation, "since must not be negative", "", nil)
+		return
+	}
+	table, err := s.svc.data.GetTable(s.ctx, s.tableID)
+	if err != nil {
+		s.sendOpError("", err)
+		return
+	}
+	current := table.Seq
+	if since > current {
+		s.sendError(CodeValidation, "since is ahead of the current table sequence", "",
+			map[string]any{"since": since, "seq": current})
+		return
+	}
+	if since == current {
+		s.enqueue(opsFrame{Type: FrameOps, Ops: []any{}, HasMore: false})
+		return
+	}
+	oldest, err := s.svc.store.oldestRetainedSeq(s.ctx, s.tableID, s.svc.now().Add(-s.limits.Retention))
+	if err != nil {
+		s.sendError("internal.error", "internal server error", "", nil)
+		return
+	}
+	if oldest <= 0 {
+		// Nothing was retained: the only honest answer is a snapshot.
+		oldest = current + 1
+	}
+	if byCount := current - s.limits.ResumeMaxOps + 1; byCount > oldest {
+		oldest = byCount
+	}
+	if since+1 < oldest {
+		s.sendSnapshot(since, oldest)
+		return
+	}
+	s.sendIncremental(since, current)
+}
+
+// sendIncremental delivers the retained operations in chunks of at most 500.
+func (s *session) sendIncremental(since, current int64) {
+	cursor := since
+	for cursor < current {
+		limit := resumeChunkOps
+		if remaining := current - cursor; remaining < int64(limit) {
+			limit = int(remaining)
+		}
+		ops, err := s.svc.store.opsSince(s.ctx, s.tableID, cursor, limit)
+		if err != nil {
+			s.sendError("internal.error", "internal server error", "", nil)
+			return
+		}
+		if len(ops) == 0 {
+			// A gap in the retained log: tell the client the window is gone
+			// instead of claiming the catch-up is complete.
+			s.sendSnapshot(cursor, cursor+1)
+			return
+		}
+		frames := make([]any, 0, len(ops))
+		for _, op := range ops {
+			frames = append(frames, frameOfStored(op))
+		}
+		cursor = ops[len(ops)-1].Seq
+		hasMore := cursor < current
+		s.enqueue(opsFrame{Type: FrameOps, Ops: frames, HasMore: hasMore})
+		if !hasMore {
+			return
+		}
+	}
+}
+
+// sendSnapshot tells the client its cursor left the window and sends the
+// records in chunks read from one REPEATABLE READ snapshot: the sequence and
+// the rows describe the same instant, so a concurrent write can neither leak
+// into the snapshot nor move its baseline.
+func (s *session) sendSnapshot(since, oldest int64) {
+	s.enqueue(snapshotRequiredFrame{Type: FrameSnapshotRequired, Since: since, OldestSeq: oldest})
+	table, err := s.svc.data.GetTable(s.ctx, s.tableID)
+	if err != nil {
+		s.sendOpError("", err)
+		return
+	}
+	tx, err := s.svc.pool.BeginTx(s.ctx, pgx.TxOptions{
+		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		s.sendError("internal.error", "internal server error", "", nil)
+		return
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	chunk := s.limits.SnapshotChunkRecords
+	if chunk < 1 {
+		chunk = DefaultSnapshotChunkRecords
+	}
+	offset := 0
+	total := -1
+	index := 0
+	for {
+		req := query.Request{Limit: chunk, Offset: &offset}
+		page, err := s.svc.query.SnapshotPage(s.ctx, tx, table, req)
+		if err != nil {
+			s.svc.log.ErrorContext(s.ctx, "collab snapshot page failed",
+				"table_id", s.tableID, "offset", offset, "error", err)
+			if typed, ok := errs.As(err); ok {
+				s.sendError(typed.Code, typed.Message, "", typed.Details)
+				return
+			}
+			s.sendError("internal.error", "internal server error", "", nil)
+			return
+		}
+		if total < 0 {
+			if page.Total != nil {
+				total = *page.Total
+			} else {
+				total = len(page.Items)
+			}
+		}
+		index++
+		totalChunks := (total + chunk - 1) / chunk
+		if totalChunks < 1 {
+			totalChunks = 1
+		}
+		s.enqueue(snapshotFrame{
+			Type: FrameSnapshot, Records: page.Items, Seq: page.Seq,
+			Chunk: index, TotalChunks: totalChunks,
+		})
+		offset += len(page.Items)
+		if len(page.Items) < chunk || offset >= total {
+			break
+		}
+	}
+	_ = tx.Commit(context.Background())
+}

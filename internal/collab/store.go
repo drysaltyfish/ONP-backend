@@ -1,0 +1,136 @@
+package collab
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// store is the read-only SQL surface of the collaboration channel. It never
+// writes: the operations log belongs to the record write path, and presence
+// and cursor are never persisted.
+type store struct{ pool *pgxpool.Pool }
+
+// storedOp is one row of the operations log as the channel reads it.
+type storedOp struct {
+	Seq           int64
+	RecordID      string
+	FieldID       string
+	ActorID       string
+	BaseVersion   int64
+	ResultVersion int64
+	Kind          string
+	Before        any
+	After         any
+	ClientOpID    string
+	At            time.Time
+}
+
+// tenantStatus reads the current status of one tenant.
+func (st *store) tenantStatus(ctx context.Context, tenantID string) (string, error) {
+	if st.pool == nil || tenantID == "" {
+		return "", nil
+	}
+	var status string
+	if err := st.pool.QueryRow(ctx, "SELECT status FROM tenants WHERE id=$1", tenantID).Scan(&status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "missing", nil
+		}
+		return "", errs.Internal(err)
+	}
+	return status, nil
+}
+
+// lookupClientOp finds the operation a repeated client operation id already
+// produced. It is the read half of idempotency: the write half lives inside
+// ApplyCell, which allocates neither a version nor a sequence on a replay.
+func (st *store) lookupClientOp(ctx context.Context, tableID, actorID, opID string) (storedOp, bool, error) {
+	if st.pool == nil || opID == "" {
+		return storedOp{}, false, nil
+	}
+	row := st.pool.QueryRow(ctx,
+		"SELECT seq, record_id, COALESCE(field_id,''), actor_id, base_version, result_version, kind, "+
+			"before_value, after_value, COALESCE(client_op_id,''), created_at "+
+			"FROM operations WHERE table_id=$1 AND actor_id=$2 AND client_op_id=$3",
+		tableID, actorID, opID)
+	op, err := scanStoredOp(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return storedOp{}, false, nil
+		}
+		return storedOp{}, false, errs.Internal(err)
+	}
+	return op, true, nil
+}
+
+// opsSince reads the operations after sinceSeq in sequence order.
+func (st *store) opsSince(ctx context.Context, tableID string, sinceSeq int64, limit int) ([]storedOp, error) {
+	if st.pool == nil || limit < 1 {
+		return nil, nil
+	}
+	rows, err := st.pool.Query(ctx,
+		"SELECT seq, record_id, COALESCE(field_id,''), actor_id, base_version, result_version, kind, "+
+			"before_value, after_value, COALESCE(client_op_id,''), created_at "+
+			"FROM operations WHERE table_id=$1 AND seq>$2 ORDER BY seq LIMIT $3",
+		tableID, sinceSeq, limit)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	defer rows.Close()
+	out := make([]storedOp, 0, limit)
+	for rows.Next() {
+		op, err := scanStoredOp(rows)
+		if err != nil {
+			return nil, errs.Internal(err)
+		}
+		out = append(out, op)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errs.Internal(err)
+	}
+	return out, nil
+}
+
+// oldestRetainedSeq is the smallest sequence still inside the retention
+// window. Zero means the table has no operation old enough to keep.
+func (st *store) oldestRetainedSeq(ctx context.Context, tableID string, cutoff time.Time) (int64, error) {
+	if st.pool == nil {
+		return 0, nil
+	}
+	var oldest *int64
+	if err := st.pool.QueryRow(ctx,
+		"SELECT min(seq) FROM operations WHERE table_id=$1 AND created_at >= $2",
+		tableID, cutoff).Scan(&oldest); err != nil {
+		return 0, errs.Internal(err)
+	}
+	if oldest == nil {
+		return 0, nil
+	}
+	return *oldest, nil
+}
+
+// rowScanner is satisfied by pgx.Row and pgx.Rows.
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanStoredOp(row rowScanner) (storedOp, error) {
+	var (
+		op            storedOp
+		before, after []byte
+	)
+	if err := row.Scan(&op.Seq, &op.RecordID, &op.FieldID, &op.ActorID, &op.BaseVersion,
+		&op.ResultVersion, &op.Kind, &before, &after, &op.ClientOpID, &op.At); err != nil {
+		return storedOp{}, err
+	}
+	if len(before) > 0 {
+		_ = json.Unmarshal(before, &op.Before)
+	}
+	if len(after) > 0 {
+		_ = json.Unmarshal(after, &op.After)
+	}
+	return op, nil
+}
