@@ -205,3 +205,54 @@ func TestConcurrentApplyCellLWWKeepsSequenceContiguous(t *testing.T) {
 		t.Fatalf("version = %d, want %d", version, writers+1)
 	}
 }
+
+func TestConcurrentAutoNumbersAreUnique(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	user := h.user(tenant, "alice")
+	_, tableID := h.newApp(tenant, user, "app")
+	autoNumber := h.addField(tenant, user, tableID, data.FieldInput{Name: "编号", Type: fieldtype.AutoNumber})
+
+	const writers = 50
+	var wg sync.WaitGroup
+	numbers := make([]float64, writers)
+	failures := make([]error, writers)
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			res, err := h.send(request{
+				method: http.MethodPost,
+				path:   "/v1/tables/" + tableID + "/records",
+				body:   map[string]any{"data": map[string]any{}},
+				tenant: tenant, user: user,
+			})
+			if err != nil {
+				failures[index] = err
+				return
+			}
+			if res.status != http.StatusCreated {
+				failures[index] = fmt.Errorf("status %d: %s", res.status, res.raw)
+				return
+			}
+			value, _ := res.obj("data")[autoNumber.ID].(float64)
+			numbers[index] = value
+		}(i)
+	}
+	wg.Wait()
+	for index, err := range failures {
+		if err != nil {
+			t.Fatalf("writer %d: %v", index, err)
+		}
+	}
+	seen := make(map[float64]struct{}, writers)
+	for index, number := range numbers {
+		if number < 1 || number > writers {
+			t.Fatalf("writer %d auto number = %v", index, number)
+		}
+		if _, duplicate := seen[number]; duplicate {
+			t.Fatalf("auto number %v assigned twice", number)
+		}
+		seen[number] = struct{}{}
+	}
+}

@@ -1,0 +1,112 @@
+# 记录写入、校验与序号（07）
+
+本文说明 `internal/records` 的接口、写路径与已知取舍，对应工单
+`.scratch/m1-core/issues/07-record-write-path.md`（F-REC-001/003/004/005/010、F-MDL-012）。
+
+## 端点
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| POST | `/v1/tables/{id}/records` | `record:create` | 201，返回 `id`、`data`、`version=1` |
+| PATCH | `/v1/tables/{id}/records/{rid}` | `record:update` | 必须带 `version`；只改提交的字段，`null` 清空 |
+| DELETE | `/v1/tables/{id}/records/{rid}` | `record:delete` | 204；可选 `?version=` 做乐观锁；重复删除幂等 |
+| POST | `/v1/tables/{id}/records/{rid}/restore` | `record:update` | 200；30 天内可恢复，版本连续 |
+| POST | `/v1/tables/{id}/records:batchCreate` | `record:create` | ≤ `limit.batch_size`，单事务全或无 |
+| POST | `/v1/tables/{id}/records:batchUpdate` | `record:update` | 每条独立校验版本 |
+| POST | `/v1/tables/{id}/records:batchDelete` | `record:delete` | 重复 ID 去重 |
+| POST | `/v1/tables/{id}/records:validate` | `record:create` | 干跑，不落库、不占序号、不写操作与审计 |
+
+带 `Idempotency-Key` 的创建、更新、批量与删除在业务事务内调用
+`idempotency.CompleteInTx`，提交后崩溃不会重复执行；回放返回首次响应且不重复分配版本与序号。
+
+读取（列表、详情、查询）属于 08；本工单提供 `Service.GetRecord` 供其复用，已按字段读权限裁剪并返回
+`fields_omitted`。
+
+## 错误码
+
+- `validation.invalid`（422）：`details.fields[]` 逐字段说明；未知字段也走这里。
+- `field.readonly`（422）：客户端写创建/更新时间与人员、自动编号；`details.fields` 为字段 ID。
+- `field.forbidden`（403）：字段写权限拒绝；`details.fields` 为被拒字段。
+- `perm.row_forbidden`（403）：记录落在可写行谓词之外（创建按新值判定，更新按合并后的值判定）。
+- `record.version_conflict`（409）：`details.version`、`details.current_version`、`details.current`
+  （当前 `data`、版本与更新时间）。
+- `validation.duplicate_value`（409）：`details.field` 与 `details.record_ids`。
+- `limit.record_count_exceeded`（409）：`details.current`/`details.limit`。
+- `limit.batch_size_exceeded`（422）：`details.current`/`details.limit`。
+- 批量失败复用上述 code，并附 `details.index`（0 起，指向首条失败）与 `details.errors[]`。
+- 跨租户、已删除的表或记录、超期恢复：`resource.not_found`（404）。
+
+## 写路径
+
+所有写入（REST 与协同）走同一条事务，顺序固定：
+
+1. `data.LockTable` 锁表行，同时校验表与应用活跃、租户匹配；
+2. `limit.record_count` 按表内活跃计数在本事务内判定；
+3. 逐字段校验与归一化（06 的类型注册表 + `limit.text_length` + 人员租户归属）；
+4. 唯一值：删旧行、插新行，冲突由 `record_unique_values` 主键裁决；
+5. 行级写范围；
+6. 改 `data`、版本加一、调整 `record_count`；
+7. 一次 `UPDATE tables SET seq = seq + n, record_count = record_count + d` 分配连续序号；
+8. 逐单元格追加 `operations`（`broadcast_status='pending'`）；
+9. 追加审计（`record.create/update/delete/restore`）；
+10. 事务内完成幂等记录；提交；
+11. 提交后广播，成功标 `broadcast`，失败标 `failed` 并告警——失败不回滚写入。
+
+授权、字段权限与行谓词在事务开启前解析：事务已占用一个连接等待表行锁，再从池里取第二个连接会造成
+并发写入下的连接池死锁。
+
+审计写入失败会回滚整个业务事务（沿用 05/06 规则）。
+
+## 序号与自动编号
+
+- `tables.seq` 与 `operations.seq` 单调递增，事务内一次分配，不逐条更新同一行。
+- 自动编号在插入记录前按批预留连续块；删除记录不回收，**回滚允许产生空洞**（事务回滚会归还计数器，
+  但并发回滚与部分失败仍可能留下未使用的编号），客户端不得把自动编号当作连续计数。
+- 更新只在确有变化时递增版本；提交了相同值不产生操作、不递增版本、不写审计。
+- 单元格写入（`ApplyCell`）总是产生一条操作，便于协同确认按序号对齐。
+
+## 供 08/09/10/11 的接口
+
+```go
+// 10 的唯一写入口；strict 版本不匹配 409，lww 覆盖并返回被覆盖前值、结果版本与新序号。
+ApplyCell(ctx, ApplyCellRequest{TableID, RecordID, FieldID, BaseVersion, Value, ActorID, ClientOpID, Mode}) (ApplyCellResult, error)
+
+// 10 的合并基线；历史不可得时 Found=false（降级为后写胜），不伪造空值。
+FieldValueAtVersion(ctx, tableID, recordID, fieldID string, version int64) (FieldValue, error)
+
+// 10 实现；records 在提交后调用，失败只标 failed + 告警。
+type Publisher interface { Publish(ctx context.Context, events []Event) error }
+
+// 08 的读取入口；已按读权限裁剪并填 fields_omitted。
+GetRecord(ctx, tableID, recordID string) (Record, error)
+```
+
+- `Publisher` 默认 `NopPublisher`（丢弃事件但仍把操作标为 `broadcast`，使 pending 队列只表示
+  “未尝试广播”）。
+- `Event` 携带 `table_id/seq/kind/record_id/field_id/value/before/version/actor_id/client_op_id/overwritten`。
+- 10 在 `ApplyCell` 里传 `ActorID`（连接已认证），records 用它解析该用户的授权与组。
+- `client_op_id` 在 `(table_id, actor_id)` 下唯一；重复投递直接返回首次结果，不分配版本与序号。
+- 11 的关联字段校验钩子：本工单在归一化阶段调用 06 的注册表，11 注册 `link` 类型后自动生效。
+
+## 接线（root 负责）
+
+```go
+recordsSvc := records.New(records.Deps{
+    Pool: pool, Clock: clk, IDs: ids, Audit: auditSvc, Alert: auditSvc, Log: log,
+    Policy: policySvc, Config: cfgSvc, Tables: dataSvc,
+    Publisher: collabSvc, // 10 落地前留空即 NopPublisher
+})
+// mount: recordsSvc.Mount(v1)
+```
+
+`Tables` 只需要 `LockTable`、`FieldsForTable`、`Field` 三个方法，`*data.Service` 已实现。
+
+## 已知限制
+
+- 行谓词在进程内解释执行（08 拥有查询编译器）；无法求值的谓词（未知字段、未知算子）按“不匹配”处理，
+  即拒绝写入而不是放宽范围。
+- 只做写入侧字段权限拒绝；读侧裁剪由 08 完成，本工单的响应已按同一份 `Description` 裁剪。
+- 干跑不模拟自动编号分配与序号占用，因此不报告“编号将是多少”。
+- 批量审计按记录逐条写入（1000 条批量 = 1000 行审计），与“任何已提交写入都必须同时有操作与审计”一致。
+- 恢复记录不重新校验 `limit.record_count`（工单未要求；06 的恢复路径会校验）。
+- 广播标记在提交后的独立语句里完成；若该语句失败只记日志，操作停留在 `pending`，由管理端发现。
