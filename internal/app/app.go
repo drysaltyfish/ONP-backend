@@ -79,8 +79,20 @@ func Run() error {
 	if err != nil {
 		return err
 	}
-	ident := identity.New(identity.Deps{Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer})
 	policySvc := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, CacheTTL: 5 * time.Second})
+	ident := identity.New(identity.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer,
+		GroupGuard: func(ctx context.Context, tenantID, groupID string) error {
+			bound, err := policySvc.GroupBound(ctx, tenantID, groupID)
+			if err != nil {
+				return err
+			}
+			if bound {
+				return policy.GroupBoundError()
+			}
+			return nil
+		},
+	})
 
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)

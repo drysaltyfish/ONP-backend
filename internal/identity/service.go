@@ -38,21 +38,34 @@ type Deps struct {
 	Audit    ports.AuditSink
 	Log      *slog.Logger
 	CacheTTL time.Duration
+	// Apps optionally fills /auth/me with accessible applications. The data
+	// slice installs it after composition; nil keeps the M1 placeholder.
+	Apps AppLister
+	// GroupGuard rejects deleting a group that is still referenced by a role
+	// binding. The policy slice supplies it at composition.
+	GroupGuard func(ctx context.Context, tenantID, groupID string) error
+}
+
+// AppLister lists applications visible to a user.
+type AppLister interface {
+	AppsForUser(ctx context.Context, tenantID, userID string) ([]any, error)
 }
 
 // Service implements tenants, users, groups, local authentication and the
 // current-identity endpoint.
 type Service struct {
-	pool   *pgxpool.Pool
-	store  *Store
-	clock  clock.Clock
-	ids    idgen.Generator
-	signer *Signer
-	hasher *PasswordHasher
-	audit  ports.AuditSink
-	log    *slog.Logger
-	cache  *SessionCache
-	auth   *Authenticator
+	pool       *pgxpool.Pool
+	store      *Store
+	clock      clock.Clock
+	ids        idgen.Generator
+	signer     *Signer
+	hasher     *PasswordHasher
+	audit      ports.AuditSink
+	log        *slog.Logger
+	cache      *SessionCache
+	auth       *Authenticator
+	apps       AppLister
+	groupGuard func(ctx context.Context, tenantID, groupID string) error
 }
 
 // New builds the service.
@@ -88,8 +101,9 @@ func New(d Deps) *Service {
 	}
 	return &Service{
 		pool: d.Pool, store: store, clock: clk, ids: ids, signer: d.Signer,
-		hasher: hasher, audit: audit, log: log, cache: cache,
-		auth: &Authenticator{signer: d.Signer, store: store, pool: d.Pool, cache: cache, clock: clk},
+		hasher: hasher, audit: audit, log: log, cache: cache, apps: d.Apps,
+		auth:       &Authenticator{signer: d.Signer, store: store, pool: d.Pool, cache: cache, clock: clk},
+		groupGuard: d.GroupGuard,
 	}
 }
 
