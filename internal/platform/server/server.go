@@ -132,6 +132,8 @@ func authMiddleware(a Authenticator, public func(*http.Request) bool) func(http.
 			}
 			ctx := reqctx.WithUserID(r.Context(), p.UserID)
 			ctx = reqctx.WithTenantID(ctx, p.TenantID)
+			ctx = reqctx.WithScopes(ctx, p.Scopes)
+			ctx = reqctx.WithAuthEpoch(ctx, p.AuthEpoch)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
