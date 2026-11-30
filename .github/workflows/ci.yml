@@ -1,0 +1,98 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spec:
+    name: OpenAPI spec
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyyaml
+      - run: python scripts/validate_openapi.py
+
+  test:
+    name: Go test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: onp
+          POSTGRES_PASSWORD: onp
+          POSTGRES_DB: onp_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 10s
+          --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+      - name: Skip when module not initialised
+        id: probe
+        run: |
+          if [ ! -f go.mod ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; else echo 'skip=false' >> "$GITHUB_OUTPUT"; fi
+      - name: Vet
+        if: steps.probe.outputs.skip == 'false'
+        run: go vet ./...
+      - name: Test
+        if: steps.probe.outputs.skip == 'false'
+        env:
+          DATABASE_URL: postgres://onp:onp@localhost:5432/onp_test?sslmode=disable
+        run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+      - name: Coverage gate
+        if: steps.probe.outputs.skip == 'false'
+        run: |
+          go tool cover -func=coverage.out | tail -1
+          total=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
+          awk -v t="$total" 'BEGIN { if (t+0 < 70) { print "coverage below 70%: " t; exit 1 } }'
+
+  lint:
+    name: Go lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+      - name: Skip when module not initialised
+        id: probe
+        run: |
+          if [ ! -f go.mod ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; else echo 'skip=false' >> "$GITHUB_OUTPUT"; fi
+      - uses: golangci/golangci-lint-action@v6
+        if: steps.probe.outputs.skip == 'false'
+        with:
+          version: latest
+          args: --timeout=5m
+
+  image:
+    name: Docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip when Dockerfile not present
+        id: probe
+        run: |
+          if [ ! -f Dockerfile ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; else echo 'skip=false' >> "$GITHUB_OUTPUT"; fi
+      - uses: docker/setup-buildx-action@v3
+        if: steps.probe.outputs.skip == 'false'
+      - uses: docker/build-push-action@v6
+        if: steps.probe.outputs.skip == 'false'
+        with:
+          context: .
+          push: false
+          tags: onp-backend:ci

@@ -1,0 +1,32 @@
+PYTHON ?= python3
+
+.PHONY: help spec fmt vet lint test test-race cover ci image
+
+help:
+	@grep -E '^[a-zA-Z_-]+:' $(MAKEFILE_LIST) | awk -F: '{printf "%-14s\n", $$1}'
+
+spec:
+	$(PYTHON) scripts/validate_openapi.py
+
+fmt:
+	go fmt ./...
+
+vet:
+	go vet ./...
+
+lint:
+	golangci-lint run --timeout=5m
+
+test:
+	go test ./...
+
+test-race:
+	go test -race -coverprofile=coverage.out -covermode=atomic ./...
+
+cover:
+	go tool cover -func=coverage.out | tail -1
+
+ci: spec vet test-race
+
+image:
+	docker build -t onp-backend:dev .
