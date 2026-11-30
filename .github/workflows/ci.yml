@@ -24,17 +24,6 @@ jobs:
   test:
     name: Go test
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: onp
-          POSTGRES_PASSWORD: onp
-          POSTGRES_DB: onp_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 10s
-          --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -50,9 +39,7 @@ jobs:
         run: go vet ./...
       - name: Test
         if: steps.probe.outputs.skip == 'false'
-        env:
-          DATABASE_URL: postgres://onp:onp@localhost:5432/onp_test?sslmode=disable
-        run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+        run: go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...
       - name: Coverage gate
         if: steps.probe.outputs.skip == 'false'
         run: |
