@@ -63,6 +63,25 @@ func (a *auditRecorder) has(action string) bool {
 	return false
 }
 
+// logBuffer collects the log lines one harness emits so a test can assert that
+// an outage was reported instead of being swallowed.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type harness struct {
 	t     *testing.T
 	pool  *pgxpool.Pool
@@ -70,34 +89,55 @@ type harness struct {
 	svc   *identity.Service
 	ts    *httptest.Server
 	audit *auditRecorder
+	logs  *logBuffer
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	pool := testutil.Pool(t)
-	clk := &clock.Fixed{T: time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)}
-	audit := &auditRecorder{}
-	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	rec := &auditRecorder{}
+	h := buildHarness(t, testutil.Pool(t), &clock.Fixed{T: time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)}, rec)
+	h.audit = rec
+	return h
+}
+
+// withSink rebuilds the HTTP surface over the same database and clock but with
+// a different audit sink. A test seeds its fixtures through a healthy sink and
+// then exercises one write while the sink is failing, so the fixtures do not
+// have to survive the outage themselves.
+func (h *harness) withSink(sink ports.AuditSink) *harness {
+	h.t.Helper()
+	return buildHarness(h.t, h.pool, h.clock, sink)
+}
+
+func buildHarness(t *testing.T, pool *pgxpool.Pool, clk *clock.Fixed, sink ports.AuditSink) *harness {
+	t.Helper()
+	logs := &logBuffer{}
+	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelError}))
 	signer, err := identity.NewSigner([]byte(strings.Repeat("k", 40)))
 	if err != nil {
 		t.Fatalf("new signer: %v", err)
 	}
 	svc := identity.New(identity.Deps{
 		Pool: pool, Clock: clk, Signer: signer,
-		Hasher: identity.FastPasswordHasher(), Audit: audit, Log: log,
+		Hasher: identity.FastPasswordHasher(), Audit: sink, Log: log,
 	})
 	srv := server.New(server.Deps{
 		Config:        config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20},
 		Log:           log,
 		Pool:          pool,
 		Authenticator: svc.Authenticator(),
-		Audit:         audit,
+		Audit:         sink,
 		Mount:         svc.Mount,
 		PublicPaths:   svc.PublicPaths(),
 	})
-	h := &harness{t: t, pool: pool, clock: clk, svc: svc, audit: audit, ts: httptest.NewServer(srv.Handler)}
+	h := &harness{t: t, pool: pool, clock: clk, svc: svc, logs: logs, ts: httptest.NewServer(srv.Handler)}
 	t.Cleanup(h.ts.Close)
 	return h
+}
+
+// logged reports whether the harness logged a line containing fragment.
+func (h *harness) logged(fragment string) bool {
+	return strings.Contains(h.logs.String(), fragment)
 }
 
 type apiResponse struct {
@@ -114,6 +154,15 @@ func (r apiResponse) code() string {
 	envelope, _ := r.body["error"].(map[string]any)
 	code, _ := envelope["code"].(string)
 	return code
+}
+
+func (r apiResponse) message() string {
+	if r.body == nil {
+		return ""
+	}
+	envelope, _ := r.body["error"].(map[string]any)
+	message, _ := envelope["message"].(string)
+	return message
 }
 
 func (r apiResponse) str(key string) string {
@@ -263,6 +312,15 @@ func (h *harness) tenantIDOf(name string) string {
 	err := h.pool.QueryRow(context.Background(), "SELECT id FROM tenants WHERE name=$1", name).Scan(&id)
 	if err != nil {
 		h.t.Fatalf("tenant %s: %v", name, err)
+	}
+	return id
+}
+
+func (h *harness) userIDOf(username string) string {
+	h.t.Helper()
+	var id string
+	if err := h.pool.QueryRow(context.Background(), "SELECT id FROM users WHERE username=$1", username).Scan(&id); err != nil {
+		h.t.Fatalf("user %s: %v", username, err)
 	}
 	return id
 }

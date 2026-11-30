@@ -67,14 +67,18 @@ func (s *Service) CreateTenant(ctx context.Context, actor Actor, req CreateTenan
 		}
 		return Tenant{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: tenant.ID, Action: "tenant.create", ResourceType: "tenant", ResourceID: tenant.ID,
 		After: map[string]any{"name": tenant.Name},
-	})
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	}); err != nil {
+		return Tenant{}, err
+	}
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: tenant.ID, Action: "user.create", ResourceType: "user", ResourceID: admin.ID,
 		After: map[string]any{"username": admin.Username, "email": admin.Email, "scopes": admin.Scopes},
-	})
+	}); err != nil {
+		return Tenant{}, err
+	}
 	if complete != nil {
 		if err := complete(ctx, tx, tenant); err != nil {
 			return Tenant{}, errs.Internal(err)
@@ -161,10 +165,12 @@ func (s *Service) UpdateTenant(ctx context.Context, actor Actor, tenantID string
 		}
 		return Tenant{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: tenant.ID, Action: "tenant.update", ResourceType: "tenant", ResourceID: tenant.ID,
 		Before: before, After: map[string]any{"name": tenant.Name, "status": tenant.Status},
-	})
+	}); err != nil {
+		return Tenant{}, err
+	}
 	s.publishChange(ctx, tx, tenant.ID)
 	if err := tx.Commit(ctx); err != nil {
 		return Tenant{}, errs.Internal(err)
