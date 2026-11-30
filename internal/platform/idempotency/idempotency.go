@@ -1,0 +1,255 @@
+package idempotency
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Outcome int
+
+const (
+	Proceed Outcome = iota
+	Replay
+	Reused
+	InProgress
+)
+
+type Record struct {
+	TenantID    string
+	Key         string
+	Fingerprint string
+	Status      int
+	Body        []byte
+}
+
+type Store struct {
+	pool *pgxpool.Pool
+	now  func() time.Time
+}
+
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool, now: func() time.Time { return time.Now().UTC() }}
+}
+
+const lease = 30 * time.Second
+const ttl = 24 * time.Hour
+
+func (s *Store) Begin(ctx context.Context, tenantID, key, method, path, fingerprint string) (*Record, Outcome, error) {
+	now := s.now()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `INSERT INTO idempotency_keys
+		(tenant_id, key, method, path, request_hash, state, lease_until, expires_at)
+		VALUES ($1,$2,$3,$4,$5,'pending',$6,$7)
+		ON CONFLICT (tenant_id, key) DO NOTHING`,
+		tenantID, key, method, path, fingerprint, now.Add(lease), now.Add(ttl))
+	if err != nil {
+		return nil, 0, err
+	}
+	if tag.RowsAffected() == 1 {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, 0, err
+		}
+		return &Record{TenantID: tenantID, Key: key, Fingerprint: fingerprint}, Proceed, nil
+	}
+	var (
+		state      string
+		storedHash string
+		status     int
+		body       []byte
+		leaseUntil *time.Time
+		expiresAt  time.Time
+	)
+	err = tx.QueryRow(ctx, `SELECT state, request_hash, status_code, response_body, lease_until, expires_at
+		FROM idempotency_keys WHERE tenant_id=$1 AND key=$2 FOR UPDATE`, tenantID, key).
+		Scan(&state, &storedHash, &status, &body, &leaseUntil, &expiresAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, errs.New("internal.error", http.StatusInternalServerError, "idempotency reservation lost")
+		}
+		return nil, 0, err
+	}
+	if now.After(expiresAt) {
+		if _, err := tx.Exec(ctx, "DELETE FROM idempotency_keys WHERE tenant_id=$1 AND key=$2", tenantID, key); err != nil {
+			return nil, 0, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, 0, err
+		}
+		return s.Begin(ctx, tenantID, key, method, path, fingerprint)
+	}
+	if storedHash != fingerprint {
+		return nil, Reused, nil
+	}
+	if state == "completed" {
+		rec := &Record{TenantID: tenantID, Key: key, Fingerprint: fingerprint, Status: status, Body: body}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, 0, err
+		}
+		return rec, Replay, nil
+	}
+	if leaseUntil != nil && now.Before(*leaseUntil) {
+		return nil, InProgress, nil
+	}
+	if _, err := tx.Exec(ctx, "UPDATE idempotency_keys SET lease_until=$1, updated_at=now() WHERE tenant_id=$2 AND key=$3", now.Add(lease), tenantID, key); err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, err
+	}
+	return &Record{TenantID: tenantID, Key: key, Fingerprint: fingerprint}, Proceed, nil
+}
+
+// CompleteInTx writes the completed state in the caller's transaction.
+func CompleteInTx(ctx context.Context, tx pgx.Tx, status int, body []byte) error {
+	st := reqctx.Idem(ctx)
+	if st == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE idempotency_keys SET state='completed', status_code=$1,
+		response_body=$2, lease_until=NULL, updated_at=now()
+		WHERE tenant_id=$3 AND key=$4 AND state='pending'`, status, body, st.TenantID, st.Key)
+	if err == nil {
+		st.Completed = true
+	}
+	return err
+}
+
+// Complete writes the completed state outside a handler transaction.
+func (s *Store) Complete(ctx context.Context, st *reqctx.IdempotencyState, status int, body []byte) error {
+	_, err := s.pool.Exec(ctx, `UPDATE idempotency_keys SET state='completed', status_code=$1,
+		response_body=$2, lease_until=NULL, updated_at=now()
+		WHERE tenant_id=$3 AND key=$4 AND state='pending'`, status, body, st.TenantID, st.Key)
+	if err == nil {
+		st.Completed = true
+	}
+	return err
+}
+
+func (s *Store) Release(ctx context.Context, st *reqctx.IdempotencyState) {
+	_, _ = s.pool.Exec(ctx, "DELETE FROM idempotency_keys WHERE tenant_id=$1 AND key=$2 AND state='pending'", st.TenantID, st.Key)
+}
+
+type recorder struct {
+	header http.Header
+	status int
+	buf    bytes.Buffer
+	max    int
+}
+
+func (r *recorder) Header() http.Header { return r.header }
+func (r *recorder) WriteHeader(code int) {
+	if r.status == 0 {
+		r.status = code
+	}
+}
+func (r *recorder) Write(p []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	if r.buf.Len() < r.max {
+		remaining := r.max - r.buf.Len()
+		if len(p) > remaining {
+			p = p[:remaining]
+		}
+		_, _ = r.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+// Middleware reserves an idempotency key, replays completed responses and
+// completes successful writes. Handlers with their own transaction must call
+// CompleteInTx before commit.
+func Middleware(store *Store) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := r.Header.Get("Idempotency-Key")
+			if key == "" || r.Method == http.MethodGet || r.Method == http.MethodHead || r.URL.Path == "/v1/collab" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if len(key) > 64 {
+				errs.Write(w, r, errs.Invalid("Idempotency-Key must be at most 64 characters"))
+				return
+			}
+			var body []byte
+			if r.Body != nil {
+				var err error
+				body, err = io.ReadAll(r.Body)
+				if err != nil {
+					errs.Write(w, r, errs.Invalid("unable to read request body"))
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+			}
+			sum := sha256.Sum256(append([]byte(r.Method+"\n"+r.URL.Path+"\n"), body...))
+			fingerprint := hex.EncodeToString(sum[:])
+			tenant := reqctx.TenantID(r.Context())
+			rec, outcome, err := store.Begin(r.Context(), tenant, key, r.Method, r.URL.Path, fingerprint)
+			if err != nil {
+				errs.Write(w, r, err)
+				return
+			}
+			switch outcome {
+			case Reused:
+				errs.Write(w, r, errs.Conflict("idempotency.key_reused", "Idempotency-Key was used with a different request"))
+				return
+			case InProgress:
+				errs.Write(w, r, errs.Conflict("idempotency.in_progress", "request with this Idempotency-Key is in progress"))
+				return
+			case Replay:
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("Idempotent-Replayed", "true")
+				w.WriteHeader(rec.Status)
+				_, _ = w.Write(rec.Body)
+				return
+			}
+			st := &reqctx.IdempotencyState{TenantID: tenant, Key: key, Fingerprint: fingerprint}
+			r = r.WithContext(reqctx.WithIdempotencyState(r.Context(), st))
+			cw := &recorder{header: w.Header().Clone(), max: 1 << 20}
+			next.ServeHTTP(cw, r)
+			if st.Completed {
+				copyHeader(w.Header(), cw.header)
+				w.WriteHeader(cw.status)
+				_, _ = w.Write(cw.buf.Bytes())
+				return
+			}
+			if cw.status >= 400 || cw.status == 0 {
+				store.Release(r.Context(), st)
+				copyHeader(w.Header(), cw.header)
+				w.WriteHeader(cw.status)
+				_, _ = w.Write(cw.buf.Bytes())
+				return
+			}
+			if err := store.Complete(r.Context(), st, cw.status, cw.buf.Bytes()); err != nil {
+				errs.Write(w, r, err)
+				return
+			}
+			copyHeader(w.Header(), cw.header)
+			w.WriteHeader(cw.status)
+			_, _ = w.Write(cw.buf.Bytes())
+		})
+	}
+}
+
+func copyHeader(dst, src http.Header) {
+	for k, vs := range src {
+		for _, v := range vs {
+			dst.Set(k, v)
+		}
+	}
+}
