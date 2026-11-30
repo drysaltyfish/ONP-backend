@@ -1,0 +1,268 @@
+package link
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"time"
+
+	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/records"
+	"github.com/jackc/pgx/v5"
+)
+
+// Summary is the read shape of one link cell: the stored target id, the target
+// record's primary value trimmed to the caller's permissions, and whether the
+// target is gone (deleted record, deleted record table or deleted table).
+type Summary struct {
+	ID       string  `json:"id"`
+	Label    *string `json:"label"`
+	Dangling bool    `json:"dangling"`
+}
+
+// Decorator expands stored link ids into summaries after a page or a single
+// record was projected. It reads the target tables in groups, so one page of
+// many references costs a constant number of statements per target table
+// instead of one per record.
+//
+// Only fields present in a record's data are expanded, which is what makes a
+// hidden relation field free: field permissions and the view mask have already
+// removed it by the time the decorator runs.
+type Decorator struct {
+	registry *fieldtype.Registry
+	targets  TargetResolver
+	q        data.Querier
+}
+
+// NewDecorator builds the read summary decorator.
+func NewDecorator(d Deps) *Decorator {
+	return &Decorator{registry: d.registryOf(), targets: d.Targets, q: d.Querier}
+}
+
+// Decorate rewrites every present link cell of items in place. fields are the
+// active fields of the table the records belong to.
+func (d *Decorator) Decorate(ctx context.Context, table data.Table, fields []data.Field, items []records.Record) error {
+	if d.q == nil || len(items) == 0 {
+		return nil
+	}
+	links := linkFields(fields)
+	if len(links) == 0 {
+		return nil
+	}
+	// ids is grouped by target table so every target is read once. present
+	// records which (record index, field) pairs carry the id.
+	ids := map[string]map[string]struct{}{}
+	for _, item := range items {
+		for _, field := range links {
+			id, ok := storedID(item.Data[field.field.ID])
+			if !ok {
+				continue
+			}
+			byTarget := ids[field.target]
+			if byTarget == nil {
+				byTarget = map[string]struct{}{}
+				ids[field.target] = byTarget
+			}
+			byTarget[id] = struct{}{}
+		}
+	}
+	targets := make([]string, 0, len(ids))
+	for target := range ids {
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+
+	summaries := make(map[string]map[string]Summary, len(targets))
+	for _, target := range targets {
+		byID, err := d.summaries(ctx, table, target, ids[target])
+		if err != nil {
+			return err
+		}
+		summaries[target] = byID
+	}
+
+	for index := range items {
+		for _, field := range links {
+			value, present := items[index].Data[field.field.ID]
+			if !present {
+				continue
+			}
+			id, ok := storedID(value)
+			if !ok {
+				continue
+			}
+			summary, ok := summaries[field.target][id]
+			if !ok {
+				// Unknown target table: report the id as dangling, never as a
+				// resolved value.
+				summary = Summary{ID: id, Dangling: true}
+			}
+			items[index].Data[field.field.ID] = summary
+		}
+	}
+	return nil
+}
+
+// summaries resolves the state of every id of one target table. It issues one
+// query for the target table and (only when the caller may read it) one for the
+// rows.
+func (d *Decorator) summaries(ctx context.Context, source data.Table, target string, ids map[string]struct{}) (map[string]Summary, error) {
+	out := make(map[string]Summary, len(ids))
+	alive, err := d.alive(ctx, source, target)
+	if err != nil {
+		return nil, err
+	}
+	if !alive {
+		for id := range ids {
+			out[id] = Summary{ID: id, Dangling: true}
+		}
+		return out, nil
+	}
+	// A target table the caller cannot read yields no label and is not probed
+	// for existence: the summary only reports what the caller may observe.
+	scope, err := d.targetScope(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	if scope == nil {
+		for id := range ids {
+			out[id] = Summary{ID: id}
+		}
+		return out, nil
+	}
+	primary, primaryReadable := primaryField(scope.Fields, scope.Desc.ReadableFields)
+	rows, err := d.rows(ctx, source.TenantID, target, sortedIDs(ids))
+	if err != nil {
+		return nil, err
+	}
+	for id := range ids {
+		cellData, found := rows[id]
+		if !found {
+			// The record is deleted or was hard-cleaned: the reference stays and
+			// is marked dangling instead of being rewritten.
+			out[id] = Summary{ID: id, Dangling: true}
+			continue
+		}
+		summary := Summary{ID: id}
+		if primaryReadable && records.MatchesPredicate(d.registry, scope.Fields, cellData, scope.Desc.RowPredicate) {
+			if label, ok := labelText(cellData[primary.ID]); ok {
+				summary.Label = &label
+			}
+		}
+		out[id] = summary
+	}
+	return out, nil
+}
+
+// targetScope resolves the caller's read scope of a target table. A nil scope
+// means "no read access": the label stays null and the target rows are not read.
+func (d *Decorator) targetScope(ctx context.Context, target string) (*records.ReadScope, error) {
+	if d.targets == nil {
+		return nil, nil
+	}
+	scope, err := d.targets.ReadScope(ctx, target)
+	if err != nil {
+		if typed, ok := errs.As(err); ok && (typed.Status == http.StatusForbidden || typed.Status == http.StatusNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &scope, nil
+}
+
+// alive reports whether the target table and its application are active. A
+// deleted table (or a deleted application) makes every reference dangling.
+func (d *Decorator) alive(ctx context.Context, source data.Table, target string) (bool, error) {
+	var tableDeleted, appDeleted *time.Time
+	err := d.q.QueryRow(ctx,
+		"SELECT t.deleted_at, a.deleted_at FROM tables t JOIN apps a ON a.id = t.app_id "+
+			"WHERE t.id=$1 AND t.tenant_id=$2",
+		target, source.TenantID).Scan(&tableDeleted, &appDeleted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errs.Internal(err)
+	}
+	return tableDeleted == nil && appDeleted == nil, nil
+}
+
+// rows loads the live target records of one table in one statement.
+func (d *Decorator) rows(ctx context.Context, tenantID, target string, ids []string) (map[string]map[string]any, error) {
+	rows, err := d.q.Query(ctx,
+		"SELECT id, data FROM records WHERE table_id=$1 AND tenant_id=$2 AND deleted_at IS NULL AND id = ANY($3)",
+		target, tenantID, ids)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	defer rows.Close()
+	out := make(map[string]map[string]any, len(ids))
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, errs.Internal(err)
+		}
+		var cellData map[string]any
+		if err := json.Unmarshal(raw, &cellData); err != nil {
+			return nil, errs.Internal(err)
+		}
+		out[id] = cellData
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errs.Internal(err)
+	}
+	return out, nil
+}
+
+// primaryField returns the index column of the target table and whether the
+// caller may read it. An unreadable primary field hides the label, not the
+// reference.
+func primaryField(fields []data.Field, readable []string) (data.Field, bool) {
+	allowed := make(map[string]struct{}, len(readable))
+	for _, fieldID := range readable {
+		allowed[fieldID] = struct{}{}
+	}
+	for _, field := range fields {
+		if !field.IsPrimary {
+			continue
+		}
+		_, ok := allowed[field.ID]
+		return field, ok
+	}
+	return data.Field{}, false
+}
+
+// labelText renders the stored primary value as the summary label. Numbers are
+// stored as JSON strings, so the common case is a plain string.
+func labelText(value any) (string, bool) {
+	switch typed := value.(type) {
+	case nil:
+		return "", false
+	case string:
+		return typed, true
+	case bool:
+		return fmt.Sprint(typed), true
+	case json.Number:
+		return typed.String(), true
+	case float64:
+		return fmt.Sprint(typed), true
+	default:
+		return fmt.Sprint(typed), true
+	}
+}
+
+// sortedIDs lists the ids of a group in a stable order.
+func sortedIDs(ids map[string]struct{}) []string {
+	out := make([]string, 0, len(ids))
+	for id := range ids {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}

@@ -86,7 +86,8 @@ GetRecord(ctx, tableID, recordID string) (Record, error)
 - `Event` 携带 `table_id/seq/kind/record_id/field_id/value/before/version/actor_id/client_op_id/overwritten`。
 - 10 在 `ApplyCell` 里传 `ActorID`（连接已认证），records 用它解析该用户的授权与组。
 - `client_op_id` 在 `(table_id, actor_id)` 下唯一；重复投递直接返回首次结果，不分配版本与序号。
-- 11 的关联字段校验钩子：本工单在归一化阶段调用 06 的注册表，11 注册 `link` 类型后自动生效。
+- 11 的关联字段校验钩子：字段值先经 06 的注册表归一化（11 注册 `link` 后自动生效），再交给可注入的
+  `records.FieldValueValidator` 做数据库校验。见下节。
 
 ## 接线（root 负责）
 
@@ -100,6 +101,27 @@ recordsSvc := records.New(records.Deps{
 ```
 
 `Tables` 只需要 `LockTable`、`FieldsForTable`、`Field` 三个方法，`*data.Service` 已实现。
+
+## 数据库后端字段值校验（11）
+
+字段类型注册表只能做不查库的归一化；需要查库的值校验走一个独立的、可注入的接缝：
+
+```go
+// Prepare 在写事务外运行（解析目标表授权要用连接池）；Validate 在写事务内运行，只拿事务句柄。
+type FieldValueValidator interface {
+    Prepare(ctx, table data.Table, fields []data.Field) (FieldValueCheck, error)
+}
+type FieldValueCheck interface {
+    Validate(ctx, q data.Querier, tenantID, tableID string, values map[string]any) error
+}
+```
+
+- 安装：`recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{Registry: fieldtype.Default(), Targets: recordsSvc}))`，
+  或在 `records.Deps.FieldValidator` 直接给出；零值表示不校验。
+- 调用点：`createOne`（全部提交值）、`updateOne`（只校验真正变化的字段，回传悬空原值不失败）、
+  `applyCell`（协同单元格写入）、`ValidateWrite`（干跑，用连接池）。都在同一事务内，返回错误即整条/整批回滚。
+- 两阶段的原因是 07 的既有约束：写事务持有表行锁，事务内再借连接池会死锁；授权解析必须在事务外完成。
+- 表没有该类型字段时 `Prepare` 返回 `nil`，无关写入零开销。
 
 ## 已知限制
 

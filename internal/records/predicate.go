@@ -14,6 +14,18 @@ import (
 // interprets the filter DSL in process. A predicate that cannot be evaluated
 // (unknown field, unknown operator, malformed value) never matches, which
 // denies the write instead of silently widening the scope.
+// MatchesPredicate evaluates a stored row predicate against one record's data.
+// It is the in-process interpreter the write path uses; ticket 11 reuses it to
+// decide whether a link target row falls inside the caller's read scope, so the
+// read and write paths never disagree about a predicate.
+func MatchesPredicate(registry *fieldtype.Registry, fields []data.Field, cellData map[string]any, predicate map[string]any) bool {
+	byID := make(map[string]data.Field, len(fields))
+	for _, field := range fields {
+		byID[field.ID] = field
+	}
+	return matchesPredicate(registry, byID, cellData, predicate)
+}
+
 func matchesPredicate(registry *fieldtype.Registry, fields map[string]data.Field, cellData map[string]any, predicate map[string]any) bool {
 	if len(predicate) == 0 {
 		return true
