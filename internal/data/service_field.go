@@ -103,10 +103,12 @@ func (s *Service) CreateField(ctx context.Context, tableID string, in FieldInput
 	if _, err := adjustFieldCount(ctx, tx, locked.ID, 1); err != nil {
 		return Field{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "field.create", ResourceType: "field", ResourceID: field.ID,
 		After: map[string]any{"table_id": field.TableID, "name": field.Name, "type": string(field.Type)},
-	})
+	}); err != nil {
+		return Field{}, err
+	}
 	if err := s.completeIdempotency(ctx, tx, 201, field); err != nil {
 		return Field{}, err
 	}
@@ -236,11 +238,13 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 	if target.Type != current.Type {
 		action = "field.convert"
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: action, ResourceType: "field", ResourceID: target.ID,
 		Before: map[string]any{"name": current.Name, "type": string(current.Type)},
 		After:  map[string]any{"table_id": target.TableID, "name": target.Name, "type": string(target.Type)},
-	})
+	}); err != nil {
+		return Field{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Field{}, errs.Internal(err)
 	}
@@ -298,10 +302,12 @@ func (s *Service) DeleteField(ctx context.Context, tableID, fieldID string) erro
 	if _, err := adjustFieldCount(ctx, tx, current.TableID, -1); err != nil {
 		return errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "field.delete", ResourceType: "field", ResourceID: current.ID,
 		Before: map[string]any{"table_id": current.TableID, "name": current.Name},
-	})
+	}); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return errs.Internal(err)
 	}
@@ -373,10 +379,12 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 	if _, err := adjustFieldCount(ctx, tx, tableID, 1); err != nil {
 		return Field{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "field.restore", ResourceType: "field", ResourceID: archived.ID,
 		After: map[string]any{"table_id": tableID, "name": archived.Name},
-	})
+	}); err != nil {
+		return Field{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Field{}, errs.Internal(err)
 	}
@@ -421,10 +429,12 @@ func (s *Service) ReorderFields(ctx context.Context, tableID string, ids []strin
 		return nil, err
 	}
 	idsSnapshot := append([]string(nil), ids...)
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "field.reorder", ResourceType: "field", ResourceID: tableID,
 		After: map[string]any{"table_id": tableID, "field_ids": idsSnapshot},
-	})
+	}); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, errs.Internal(err)
 	}
