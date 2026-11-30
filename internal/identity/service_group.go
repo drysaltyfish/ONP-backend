@@ -29,10 +29,12 @@ func (s *Service) CreateGroup(ctx context.Context, actor Actor, name string) (Gr
 		}
 		return Group{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: actor.TenantID, Action: "group.create", ResourceType: "group", ResourceID: group.ID,
 		After: map[string]any{"name": group.Name},
-	})
+	}); err != nil {
+		return Group{}, err
+	}
 	s.publishAuthzChange(ctx, tx, actor.TenantID)
 	if err := tx.Commit(ctx); err != nil {
 		return Group{}, errs.Internal(err)
@@ -101,10 +103,12 @@ func (s *Service) RenameGroup(ctx context.Context, actor Actor, groupID, name st
 		}
 		return Group{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: actor.TenantID, Action: "group.rename", ResourceType: "group", ResourceID: group.ID,
 		Before: before, After: map[string]any{"name": group.Name},
-	})
+	}); err != nil {
+		return Group{}, err
+	}
 	s.publishAuthzChange(ctx, tx, actor.TenantID)
 	if err := tx.Commit(ctx); err != nil {
 		return Group{}, errs.Internal(err)
@@ -144,10 +148,12 @@ func (s *Service) DeleteGroup(ctx context.Context, actor Actor, groupID string) 
 	if _, err := s.store.DeleteGroup(ctx, tx, group.ID); err != nil {
 		return errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: actor.TenantID, Action: "group.delete", ResourceType: "group", ResourceID: group.ID,
 		Before: map[string]any{"name": group.Name},
-	})
+	}); err != nil {
+		return err
+	}
 	s.publishAuthzChange(ctx, tx, actor.TenantID)
 	if err := tx.Commit(ctx); err != nil {
 		return errs.Internal(err)
@@ -224,10 +230,12 @@ func (s *Service) AddGroupMembers(ctx context.Context, actor Actor, groupID stri
 	if err != nil {
 		return BatchWriteResult{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: actor.TenantID, Action: "group.member_add", ResourceType: "group", ResourceID: group.ID,
 		After: map[string]any{"user_ids": ids, "applied": applied},
-	})
+	}); err != nil {
+		return BatchWriteResult{}, err
+	}
 	s.publishAuthzChange(ctx, tx, actor.TenantID, ids...)
 	if err := tx.Commit(ctx); err != nil {
 		return BatchWriteResult{}, errs.Internal(err)
@@ -266,10 +274,12 @@ func (s *Service) RemoveGroupMembers(ctx context.Context, actor Actor, groupID s
 	if err != nil {
 		return errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: actor.TenantID, Action: "group.member_remove", ResourceType: "group", ResourceID: group.ID,
 		After: map[string]any{"user_ids": ids, "removed": removed},
-	})
+	}); err != nil {
+		return err
+	}
 	s.publishAuthzChange(ctx, tx, actor.TenantID, ids...)
 	return tx.Commit(ctx)
 }

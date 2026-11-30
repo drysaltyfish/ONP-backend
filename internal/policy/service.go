@@ -307,10 +307,12 @@ func (s *Service) CreateRole(ctx context.Context, appID string, in RoleInput) (R
 		}
 		return Role{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.create", ResourceType: "role", ResourceID: role.ID,
 		After: map[string]any{"app_id": appID, "name": role.Name, "permissions": role.Permissions},
-	})
+	}); err != nil {
+		return Role{}, err
+	}
 	s.publishAuthzChanged(ctx, tx, sub.TenantID)
 	if err := tx.Commit(ctx); err != nil {
 		return Role{}, errs.Internal(err)
@@ -412,12 +414,14 @@ func (s *Service) UpdateRole(ctx context.Context, appID, roleID string, patch Ro
 		}
 		return Role{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.update", ResourceType: "role", ResourceID: role.ID,
 		Before: before,
 		After: map[string]any{"name": role.Name, "permissions": role.Permissions,
 			"row_predicate": role.RowPredicate, "field_perms": role.FieldPerms},
-	})
+	}); err != nil {
+		return Role{}, err
+	}
 	s.publishAuthzChanged(ctx, tx, sub.TenantID)
 	if err := tx.Commit(ctx); err != nil {
 		return Role{}, errs.Internal(err)
@@ -458,10 +462,12 @@ func (s *Service) DeleteRole(ctx context.Context, appID, roleID string) error {
 	if _, err := s.store.DeleteRole(ctx, tx, sub.TenantID, appID, role.ID); err != nil {
 		return errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.delete", ResourceType: "role", ResourceID: role.ID,
 		Before: map[string]any{"name": role.Name, "permissions": role.Permissions},
-	})
+	}); err != nil {
+		return err
+	}
 	s.publishAuthzChanged(ctx, tx, sub.TenantID)
 	if err := tx.Commit(ctx); err != nil {
 		return errs.Internal(err)
@@ -540,14 +546,16 @@ func (s *Service) CreateBinding(ctx context.Context, appID string, req RoleBindi
 		}
 		return existing, nil
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.binding.create", ResourceType: "role_binding", ResourceID: binding.ID,
 		After: map[string]any{
 			"app_id": appID, "role_id": role.ID, "principal_type": binding.PrincipalType,
 			"principal_id": binding.PrincipalID, "resource_type": binding.ResourceType,
 			"resource_id": binding.ResourceID,
 		},
-	})
+	}); err != nil {
+		return RoleBinding{}, err
+	}
 	s.publishAuthzChanged(ctx, tx, sub.TenantID)
 	if err := tx.Commit(ctx); err != nil {
 		return RoleBinding{}, errs.Internal(err)
@@ -577,12 +585,14 @@ func (s *Service) DeleteBinding(ctx context.Context, appID, bindingID string) er
 	if _, err := s.store.DeleteBinding(ctx, tx, sub.TenantID, appID, binding.ID); err != nil {
 		return errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.binding.delete", ResourceType: "role_binding", ResourceID: binding.ID,
 		Before: map[string]any{"role_id": binding.RoleID, "principal_type": binding.PrincipalType,
 			"principal_id": binding.PrincipalID, "resource_type": binding.ResourceType,
 			"resource_id": binding.ResourceID},
-	})
+	}); err != nil {
+		return err
+	}
 	s.publishAuthzChanged(ctx, tx, sub.TenantID)
 	if err := tx.Commit(ctx); err != nil {
 		return errs.Internal(err)
@@ -738,7 +748,10 @@ func GroupBoundError() error { return errGroupBound() }
 
 // --- internals ---
 
-func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) {
+// auditEvent appends one entry inside the caller's transaction. A non-nil
+// return must abort the business write: an audit append failure rolls the
+// change back instead of letting it commit unexplained.
+func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
 	if ev.TenantID == "" {
 		ev.TenantID = reqctx.TenantID(ctx)
 	}
@@ -752,8 +765,12 @@ func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent
 		ev.At = s.clock.Now()
 	}
 	if err := s.audit.Record(ctx, tx, ev); err != nil {
-		s.log.ErrorContext(ctx, "audit sink rejected event", "action", ev.Action, "error", err)
+		s.log.ErrorContext(ctx, "audit append rejected; rolling back the business write",
+			"action", ev.Action, "resource_type", ev.ResourceType,
+			"request_id", ev.RequestID, "error", err)
+		return errs.Internal(err)
 	}
+	return nil
 }
 
 // publishAuthzChanged notifies peers inside the caller's transaction. A lost
