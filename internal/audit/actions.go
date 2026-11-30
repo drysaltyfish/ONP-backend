@@ -1,0 +1,168 @@
+package audit
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// ActionSpec is one entry of the central audit action registry. Every slice
+// that writes audit entries registers its action here instead of inventing
+// names or summary shapes locally.
+type ActionSpec struct {
+	Name         string
+	ResourceType string
+	// AllowSystem permits an empty tenant for actions performed by the
+	// platform itself (bootstrap, retention, migrations).
+	AllowSystem bool
+	// Fields whitelists the summary keys kept for this action. A nil list
+	// keeps every non-sensitive key.
+	Fields []string
+}
+
+// sensitiveKeys are stripped from every summary even when a caller supplies
+// them. Audit rows are protected data, but secrets must never reach them.
+var sensitiveKeys = map[string]struct{}{
+	"password":      {},
+	"password_hash": {},
+	"new_password":  {},
+	"token":         {},
+	"access_token":  {},
+	"refresh_token": {},
+	"authorization": {},
+	"cookie":        {},
+	"headers":       {},
+	"header":        {},
+	"secret":        {},
+	"client_secret": {},
+	"private_key":   {},
+	"api_key":       {},
+	"body":          {},
+}
+
+// Registry is the immutable action whitelist used by the audit sink.
+type Registry struct {
+	specs map[string]ActionSpec
+}
+
+// NewRegistry builds a registry from explicit specs.
+func NewRegistry(specs ...ActionSpec) *Registry {
+	r := &Registry{specs: make(map[string]ActionSpec, len(specs))}
+	for _, spec := range specs {
+		// Duplicate registrations are programming errors; the last one wins so
+		// that a slice can intentionally replace a placeholder.
+		r.specs[spec.Name] = spec
+	}
+	return r
+}
+
+// Register adds or replaces one action.
+func (r *Registry) Register(spec ActionSpec) {
+	r.specs[spec.Name] = spec
+}
+
+// Lookup resolves one action.
+func (r *Registry) Lookup(name string) (ActionSpec, bool) {
+	spec, ok := r.specs[name]
+	return spec, ok
+}
+
+// Names returns every registered action in deterministic order.
+func (r *Registry) Names() []string {
+	names := make([]string, 0, len(r.specs))
+	for name := range r.specs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Summarize validates the action and reduces before/after values to the
+// explainable minimum registered for it.
+func (r *Registry) Summarize(action string, before, after any) (any, any, error) {
+	spec, ok := r.Lookup(action)
+	if !ok {
+		return nil, nil, fmt.Errorf("unregistered audit action %q", action)
+	}
+	return summarizeValue(spec, before), summarizeValue(spec, after), nil
+}
+
+func summarizeValue(spec ActionSpec, value any) any {
+	if value == nil {
+		return nil
+	}
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return value
+	}
+	allowed := map[string]struct{}{}
+	for _, f := range spec.Fields {
+		allowed[f] = struct{}{}
+	}
+	out := make(map[string]any, len(obj))
+	for key, v := range obj {
+		if _, secret := sensitiveKeys[strings.ToLower(key)]; secret {
+			continue
+		}
+		if spec.Fields != nil {
+			if _, ok := allowed[key]; !ok {
+				continue
+			}
+		}
+		out[key] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// DefaultRegistry is the registry shared by every slice. Later slices add
+// their actions here so that names, resource types and summaries stay
+// consistent.
+func DefaultRegistry() *Registry {
+	return NewRegistry(
+		ActionSpec{Name: "auth.login", ResourceType: "user", AllowSystem: true, Fields: []string{"username", "outcome", "ip_hash"}},
+		ActionSpec{Name: "auth.login_failed", ResourceType: "user", AllowSystem: true, Fields: []string{"username", "reason", "ip_hash"}},
+		ActionSpec{Name: "auth.logout", ResourceType: "user", AllowSystem: true},
+		ActionSpec{Name: "auth.refresh_reused", ResourceType: "refresh_token", AllowSystem: true},
+		ActionSpec{Name: "tenant.create", ResourceType: "tenant", AllowSystem: true, Fields: []string{"name"}},
+		ActionSpec{Name: "tenant.update", ResourceType: "tenant", AllowSystem: true, Fields: []string{"name", "status"}},
+		ActionSpec{Name: "user.create", ResourceType: "user", AllowSystem: true, Fields: []string{"username", "email", "scopes"}},
+		ActionSpec{Name: "user.update", ResourceType: "user", Fields: []string{"email", "status", "scopes", "group_ids"}},
+		ActionSpec{Name: "user.password_reset", ResourceType: "user", Fields: []string{"revoked_refresh_tokens"}},
+		ActionSpec{Name: "group.create", ResourceType: "group", Fields: []string{"name"}},
+		ActionSpec{Name: "group.rename", ResourceType: "group", Fields: []string{"name"}},
+		ActionSpec{Name: "group.delete", ResourceType: "group", Fields: []string{"name"}},
+		ActionSpec{Name: "group.member_add", ResourceType: "group", Fields: []string{"user_ids", "applied"}},
+		ActionSpec{Name: "group.member_remove", ResourceType: "group", Fields: []string{"user_ids", "removed"}},
+		ActionSpec{Name: "role.create", ResourceType: "role", Fields: []string{"name", "scopes"}},
+		ActionSpec{Name: "role.update", ResourceType: "role", Fields: []string{"name", "scopes"}},
+		ActionSpec{Name: "role.delete", ResourceType: "role", Fields: []string{"name"}},
+		ActionSpec{Name: "binding.add", ResourceType: "role_binding", Fields: []string{"role_id", "subject_type", "subject_id", "resource_type", "resource_id"}},
+		ActionSpec{Name: "binding.remove", ResourceType: "role_binding", Fields: []string{"role_id", "subject_type", "subject_id", "resource_type", "resource_id"}},
+		ActionSpec{Name: "config.update", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
+		ActionSpec{Name: "config.rollback", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
+		ActionSpec{Name: "record.create", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields"}},
+		ActionSpec{Name: "record.update", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields", "version"}},
+		ActionSpec{Name: "record.delete", ResourceType: "record", Fields: []string{"table_id", "record_id", "reason", "status"}},
+		ActionSpec{Name: "record.restore", ResourceType: "record", Fields: []string{"table_id", "record_id", "reason", "status"}},
+		ActionSpec{Name: "app.create", ResourceType: "app", Fields: []string{"name"}},
+		ActionSpec{Name: "app.update", ResourceType: "app", Fields: []string{"name", "description"}},
+		ActionSpec{Name: "app.delete", ResourceType: "app", Fields: []string{"name"}},
+		ActionSpec{Name: "app.restore", ResourceType: "app", Fields: []string{"name"}},
+		ActionSpec{Name: "table.create", ResourceType: "table", Fields: []string{"app_id", "name"}},
+		ActionSpec{Name: "table.update", ResourceType: "table", Fields: []string{"name"}},
+		ActionSpec{Name: "table.delete", ResourceType: "table", Fields: []string{"name"}},
+		ActionSpec{Name: "table.restore", ResourceType: "table", Fields: []string{"name"}},
+		ActionSpec{Name: "field.create", ResourceType: "field", Fields: []string{"table_id", "name", "type"}},
+		ActionSpec{Name: "field.update", ResourceType: "field", Fields: []string{"table_id", "name", "type"}},
+		ActionSpec{Name: "field.delete", ResourceType: "field", Fields: []string{"table_id", "name"}},
+		ActionSpec{Name: "field.restore", ResourceType: "field", Fields: []string{"table_id", "name"}},
+		ActionSpec{Name: "view.create", ResourceType: "view", Fields: []string{"table_id", "name", "type"}},
+		ActionSpec{Name: "view.update", ResourceType: "view", Fields: []string{"table_id", "name"}},
+		ActionSpec{Name: "view.delete", ResourceType: "view", Fields: []string{"table_id", "name"}},
+		ActionSpec{Name: "audit.export", ResourceType: "audit", AllowSystem: true, Fields: []string{"filters", "rows", "bytes"}},
+		ActionSpec{Name: "audit.purge", ResourceType: "audit", AllowSystem: true, Fields: []string{"retention_days", "deleted", "batches"}},
+	)
+}
