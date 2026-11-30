@@ -21,6 +21,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/policy"
+	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -113,6 +114,10 @@ func Run() error {
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
 		Policy: policySvc, Config: cfgSvc,
 	})
+	recordsSvc := records.New(records.Deps{
+		Pool: pool, Audit: auditSvc, Alert: auditSvc, Log: log, Clock: clk, IDs: ids,
+		Policy: policySvc, Config: cfgSvc, Tables: dataSvc,
+	})
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
 		Limits: limitsAdapter{svc: cfgSvc},
@@ -172,6 +177,7 @@ func Run() error {
 		ident.Mount(v1)
 		policySvc.Mount(v1)
 		dataSvc.Mount(v1)
+		recordsSvc.Mount(v1)
 		cfgSvc.Mount(v1)
 		auditSvc.Mount(v1)
 	}
