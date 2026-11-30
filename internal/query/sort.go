@@ -106,11 +106,12 @@ func (c *catalog) compileSort(keys []SortKey) (sortSpec, error) {
 }
 
 // sortableField reports whether the type takes part in the M1 sort whitelist.
-// Multi-select arrays and checkboxes are not orderable; every other type sorts
+// Multi-select arrays and checkboxes are not orderable, and a link has no
+// meaningful order of the referenced records (ticket 11); every other type sorts
 // by its stored form.
 func sortableField(field data.Field) bool {
 	switch field.Type {
-	case fieldtype.MultiSelect, fieldtype.Checkbox:
+	case fieldtype.MultiSelect, fieldtype.Checkbox, fieldtype.Link:
 		return false
 	default:
 		return true

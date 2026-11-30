@@ -282,7 +282,7 @@ func (cp *compiler) buildLeaf(field data.Field, op string, value any) (string, e
 	}
 	kind := cp.cat.registry.Kind(field.Type)
 	switch kind {
-	case fieldtype.KindText, fieldtype.KindOptionID, fieldtype.KindDate, fieldtype.KindTimestamp:
+	case fieldtype.KindText, fieldtype.KindLinkID, fieldtype.KindOptionID, fieldtype.KindDate, fieldtype.KindTimestamp:
 		return cp.compileScalarText(field, op, value, text)
 	case fieldtype.KindDecimal, fieldtype.KindInteger:
 		return cp.compileNumeric(field, op, value, "("+text+")::numeric")
@@ -459,6 +459,14 @@ func (cp *compiler) scalarValue(field data.Field, value any) (any, error) {
 			return nil, errFilterValue(field.ID, "a text comparison needs a string value")
 		}
 		return text, nil
+	case fieldtype.KindLinkID:
+		// A link filter compares the stored target id, so the value is that id
+		// string: an object with an id would be a write shape, not a filter.
+		text, ok := value.(string)
+		if !ok {
+			return nil, errFilterValue(field.ID, "a link comparison needs a record id")
+		}
+		return strings.TrimSpace(text), nil
 	case fieldtype.KindOptionID:
 		text, ok := value.(string)
 		if !ok {

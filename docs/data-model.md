@@ -53,8 +53,18 @@
 - `CanConvert(from,to)` / `ConvertValue(from, raw, to, ConvertContext)`
 - `IndexKind(t)`：`btree_text` / `btree_number` / `btree_date` / `gin` / `none`
 
-14 种 M1 类型：`text`、`number`、`single_select`、`multi_select`、`date`、`checkbox`、
+14 种 M1 基础类型：`text`、`number`、`single_select`、`multi_select`、`date`、`checkbox`、
 `user`、`phone`、`url`、`auto_number`、`created_time`、`created_by`、`updated_time`、`updated_by`。
+
+第 15 种类型 `link`（单向关联，工单 11）由 `internal/link` 通过同一个公开注册口追加，不在
+`M1Types()` 里，也不由 `M1()` 注册：
+
+```go
+link.RegisterFieldType(fieldtype.Default()) // 或 link.Install()，组合期调用一次
+```
+
+因此 `fieldtype.Link` 常量在本包，而声明归属 `internal/link`；重复注册返回错误。link 的属性、
+值形态、悬空语义与接线见 [link-field.md](link-field.md)。
 
 值形态：数字为 JSON 字符串（去尾零、受精度与 min/max 约束）；日期为 `YYYY-MM-DD` 或 UTC
 `YYYY-MM-DDTHH:MM:SSZ`；单选为选项 ID；多选为选项 ID 数组（去重）；人员为租户内用户 ID；
@@ -88,8 +98,10 @@ dataSvc := data.New(data.Deps{
 - **08（查询）**：从注册表读算子与可比较性；字段元数据用 `FieldsForTable`。
 - **09（视图）**：`Hooks.TableCreated` 在建表（含应用默认表）事务内创建默认表格视图；
   `Hooks.FieldsReordered` 在同一事务内重写视图字段顺序。
-- **11（单向关联）**：`fieldtype.Default().Register` 注册 `link`（属性 `target_table_id`，
-  算子 `eq/neq/is_empty/is_not_empty`），`Hooks.ValidateField` 校验目标表属于同一应用且活跃。
+- **11（单向关联）**：`link.Install()` 注册 `link`（属性 `target_table_id`，算子
+  `eq/neq/is_empty/is_not_empty`，索引 `btree_text`），`link.NewFieldValidator().Hooks()` 的
+  `ValidateField` 校验目标表属于同一租户同一应用且活跃。`UpdateField` 只在**类型或属性变化时**调用该
+  hook，因此目标表被删除后字段仍可改名、删除、恢复。详见 [link-field.md](link-field.md)。
 - **/me 应用列表**：`data.Service` 实现 `identity.AppLister`（`AppsForUser(ctx, tenantID, userID) ([]any, error)`），
   root 把它注入 `identity.Deps.Apps`。组绑定通过请求上下文解析。
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,6 +32,18 @@ type LimitProvider interface {
 	PageLimit(tenantID string) int
 }
 
+// ResultDecorator expands stored cell values into the read shape their field
+// type needs, after the response projection has trimmed the records. Ticket 11
+// expands link ids into {id,label,dangling}.
+//
+// It runs on the projected records and on the active field list of the table,
+// and it may only rewrite values already present in a record: a field the caller
+// may not read (or a view hid) never causes a target read. It must not change
+// which records or fields the response contains.
+type ResultDecorator interface {
+	Decorate(ctx context.Context, table data.Table, fields []data.Field, items []records.Record) error
+}
+
 // Deps is the composition input of the query service.
 type Deps struct {
 	Pool    *pgxpool.Pool
@@ -42,16 +55,20 @@ type Deps struct {
 	Registry *fieldtype.Registry
 	// CursorSecret signs the opaque cursors. Startup fails without it.
 	CursorSecret []byte
+	// Decorator expands stored values after projection (ticket 11 link
+	// summaries). The zero value returns the stored values unchanged.
+	Decorator ResultDecorator
 }
 
 // Service is the record read service.
 type Service struct {
-	pool     *pgxpool.Pool
-	log      *slog.Logger
-	records  ReadSeam
-	config   LimitProvider
-	registry *fieldtype.Registry
-	secret   []byte
+	pool      *pgxpool.Pool
+	log       *slog.Logger
+	records   ReadSeam
+	config    LimitProvider
+	registry  *fieldtype.Registry
+	secret    []byte
+	decorator ResultDecorator
 }
 
 // MinCursorSecretBytes is the minimum signing key length accepted at startup.
@@ -80,8 +97,21 @@ func New(d Deps) (*Service, error) {
 	}
 	return &Service{
 		pool: d.Pool, log: log, records: d.Records, config: d.Config,
-		registry: registry, secret: d.CursorSecret,
+		registry: registry, secret: d.CursorSecret, decorator: d.Decorator,
 	}, nil
+}
+
+// SetDecorator installs the late-bound result decorator after composition. The
+// zero value returns the stored values unchanged.
+func (s *Service) SetDecorator(d ResultDecorator) { s.decorator = d }
+
+// decorate expands stored values into their read shape on already projected
+// records.
+func (s *Service) decorate(ctx context.Context, table data.Table, fields []data.Field, items []records.Record) error {
+	if s.decorator == nil || len(items) == 0 {
+		return nil
+	}
+	return s.decorator.Decorate(ctx, table, fields, items)
 }
 
 // Request is one read request. Fields is the strict caller selection: an

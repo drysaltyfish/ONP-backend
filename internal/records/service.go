@@ -51,6 +51,9 @@ type Deps struct {
 	// Publisher delivers committed operations to ticket 10. The zero value
 	// discards events, which is the M1 default until collaboration lands.
 	Publisher Publisher
+	// FieldValidator validates normalized values against the database (ticket
+	// 11 checks link targets). The zero value skips the check.
+	FieldValidator FieldValueValidator
 }
 
 // Service is the record write service.
@@ -66,6 +69,8 @@ type Service struct {
 	tables    TableStore
 	registry  *fieldtype.Registry
 	publisher Publisher
+	// fieldValues is the late-bound database-backed value validator.
+	fieldValues FieldValueValidator
 }
 
 // SetPublisher installs the collaboration fan-out after composition. The
@@ -109,7 +114,7 @@ func New(d Deps) *Service {
 	return &Service{
 		pool: d.Pool, clock: clk, ids: ids, audit: audit, alert: alert, log: log,
 		policy: d.Policy, config: d.Config, tables: d.Tables,
-		registry: registry, publisher: publisher,
+		registry: registry, publisher: publisher, fieldValues: d.FieldValidator,
 	}
 }
 

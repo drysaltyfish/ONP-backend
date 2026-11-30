@@ -94,6 +94,21 @@ type Snapshot struct { TableID string; Seq int64; Items []records.Record; Total 
 
 `SnapshotPage` 只读：不写 `tables.seq`、不追加 `operations`、不改 `record_count`；分块与并发由 10 负责。
 
+### 结果装饰器（11）
+
+字段类型需要在响应里给出"读取形态"时（11 的 link 把存储 ID 变成 `{id,label,dangling}`），
+用 `query.Deps.Decorator`（或 `SetDecorator`）注入一个后置装饰器：
+
+```go
+type ResultDecorator interface {
+    Decorate(ctx, table data.Table, fields []data.Field, items []records.Record) error
+}
+```
+
+- 在投影之后运行：只改写记录里**已经存在**的键，所以被裁掉的字段（字段权限或视图 mask）不会触发任何目标表查询。
+- `Page`、`GetRecord`、`SnapshotPage` 三条读路径都会调用它；它不得改变返回哪些记录或字段。
+- link 的实现按目标表分组，每个目标表两条语句（表状态 + 目标行），一页 1000 条引用不随页大小增长。
+
 单条读取复用 07 的 `records.GetRecordInScope`（授权 + 行谓词 + 裁剪），08 只在其上应用 `fields` 选择。
 
 ## 索引策略
