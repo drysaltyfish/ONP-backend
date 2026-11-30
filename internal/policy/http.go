@@ -13,20 +13,14 @@ import (
 // Mount registers the role and role-binding endpoints under /v1. The root
 // composition mounts this next to the other slices.
 func (s *Service) Mount(r chi.Router) {
-	r.Route("/apps/{app_id}", func(r chi.Router) {
-		r.Route("/roles", func(r chi.Router) {
-			r.Get("/", s.handleListRoles)
-			r.Post("/", s.handleCreateRole)
-			r.Get("/{role_id}", s.handleGetRole)
-			r.Patch("/{role_id}", s.handleUpdateRole)
-			r.Delete("/{role_id}", s.handleDeleteRole)
-		})
-		r.Route("/role-bindings", func(r chi.Router) {
-			r.Get("/", s.handleListBindings)
-			r.Post("/", s.handleCreateBinding)
-			r.Delete("/{binding_id}", s.handleDeleteBinding)
-		})
-	})
+	r.Get("/apps/{app_id}/roles", s.handleListRoles)
+	r.Post("/apps/{app_id}/roles", s.handleCreateRole)
+	r.Get("/apps/{app_id}/roles/{role_id}", s.handleGetRole)
+	r.Patch("/apps/{app_id}/roles/{role_id}", s.handleUpdateRole)
+	r.Delete("/apps/{app_id}/roles/{role_id}", s.handleDeleteRole)
+	r.Get("/apps/{app_id}/role-bindings", s.handleListBindings)
+	r.Post("/apps/{app_id}/role-bindings", s.handleCreateBinding)
+	r.Delete("/apps/{app_id}/role-bindings/{binding_id}", s.handleDeleteBinding)
 }
 
 type listResponse[T any] struct {
