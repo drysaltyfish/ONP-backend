@@ -20,7 +20,7 @@ func TestViewFilterCannotWidenTheRowPredicate(t *testing.T) {
 	primary := h.primaryField(tenant, owner, tableID)
 	assignee := h.addField(tenant, owner, tableID, data.FieldInput{Name: "assignee", Type: fieldtype.Text})
 	mine := h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: "mine", assignee.ID: "editor"})
-	theirs := h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: "theirs", assignee.ID: "someone"})
+	h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: "theirs", assignee.ID: "someone"})
 	h.scopedRole(tenant, owner, appID, tableID, editor, map[string][]string{
 		"table":  {"read"},
 		"view":   {"read"},
@@ -52,7 +52,6 @@ func TestViewFilterCannotWidenTheRowPredicate(t *testing.T) {
 	if page.status != http.StatusOK || len(page.items()) != 0 {
 		t.Fatalf("rows outside the predicate leaked: %d %v", page.status, recordIDs(page))
 	}
-	_ = theirs
 }
 
 // TestViewFilterOnUnreadableFieldIsForbidden checks that a stored filter which

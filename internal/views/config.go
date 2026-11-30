@@ -3,6 +3,7 @@ package views
 import (
 	"bytes"
 	"encoding/json"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -17,7 +18,15 @@ import (
 // store them, and an unknown section is a validation failure.
 func applySections(current Config, raw map[string]json.RawMessage) (Config, error) {
 	out := current
-	for name, payload := range raw {
+	// Sections are applied in name order so a request carrying several
+	// problems always reports the same first one.
+	names := make([]string, 0, len(raw))
+	for name := range raw {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		payload := raw[name]
 		switch name {
 		case "filter":
 			filter, err := decodeFilter(payload)

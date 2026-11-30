@@ -470,7 +470,13 @@ func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
 func (s *Service) tableOf(ctx context.Context, tenantID, tableID string) (data.Table, error) {
 	table, err := tableByID(ctx, s.pool, tenantID, tableID)
 	if err != nil {
-		return data.Table{}, locateError(err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return data.Table{}, errResourceNotFound("table")
+		}
+		if _, ok := errs.As(err); ok {
+			return data.Table{}, err
+		}
+		return data.Table{}, errs.Internal(err)
 	}
 	return table, nil
 }
