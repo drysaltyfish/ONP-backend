@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
@@ -225,8 +226,10 @@ type BootstrapResult struct {
 	UserID  string
 }
 
-// audit records an event in the caller's transaction.
-func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) {
+// auditEvent appends one entry inside the caller's transaction. A non-nil
+// return must abort the business write: an audit append failure rolls the
+// change back instead of letting it commit unexplained.
+func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
 	if ev.TenantID == "" {
 		ev.TenantID = reqctx.TenantID(ctx)
 	}
@@ -240,8 +243,12 @@ func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent
 		ev.At = s.clock.Now()
 	}
 	if err := s.audit.Record(ctx, tx, ev); err != nil {
-		s.log.ErrorContext(ctx, "audit sink rejected event", "action", ev.Action, "error", err)
+		s.log.ErrorContext(ctx, "audit append rejected; rolling back the business write",
+			"action", ev.Action, "resource_type", ev.ResourceType,
+			"request_id", ev.RequestID, "error", err)
+		return errs.Internal(err)
 	}
+	return nil
 }
 
 // publishChange notifies peers that authentication state changed.
