@@ -34,6 +34,15 @@ func (f usageFunc) Usage(ctx context.Context, tenantID string) (configsvc.Usage,
 	return f(ctx, tenantID)
 }
 
+type limitsAdapter struct{ svc *configsvc.Service }
+
+func (a limitsAdapter) SetTenantLimits(ctx context.Context, actor identity.Actor, tenantID string, limits map[string]int) error {
+	_, err := a.svc.SetTenantLimits(ctx, configsvc.Actor{
+		UserID: actor.UserID, TenantID: actor.TenantID, Scopes: actor.Scopes,
+	}, tenantID, limits)
+	return err
+}
+
 // Run boots the process, serving even when migrations fail so that liveness
 // stays 200 while readiness reports 503.
 func Run() error {
@@ -106,6 +115,7 @@ func Run() error {
 	})
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
+		Limits: limitsAdapter{svc: cfgSvc},
 		GroupGuard: func(ctx context.Context, tenantID, groupID string) error {
 			bound, err := policySvc.GroupBound(ctx, tenantID, groupID)
 			if err != nil {

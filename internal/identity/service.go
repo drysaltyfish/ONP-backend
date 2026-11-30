@@ -45,6 +45,14 @@ type Deps struct {
 	// GroupGuard rejects deleting a group that is still referenced by a role
 	// binding. The policy slice supplies it at composition.
 	GroupGuard func(ctx context.Context, tenantID, groupID string) error
+	// Limits maps tenant limit overrides onto the configuration slice. Nil
+	// keeps the pre-configuration placeholder error.
+	Limits LimitsWriter
+}
+
+// LimitsWriter applies tenant limit overrides through the config slice.
+type LimitsWriter interface {
+	SetTenantLimits(ctx context.Context, actor Actor, tenantID string, limits map[string]int) error
 }
 
 // AppLister lists applications visible to a user.
@@ -67,6 +75,7 @@ type Service struct {
 	auth       *Authenticator
 	apps       AppLister
 	groupGuard func(ctx context.Context, tenantID, groupID string) error
+	limits     LimitsWriter
 }
 
 // New builds the service.
@@ -105,6 +114,7 @@ func New(d Deps) *Service {
 		hasher: hasher, audit: audit, log: log, cache: cache, apps: d.Apps,
 		auth:       &Authenticator{signer: d.Signer, store: store, pool: d.Pool, cache: cache, clock: clk},
 		groupGuard: d.GroupGuard,
+		limits:     d.Limits,
 	}
 }
 
