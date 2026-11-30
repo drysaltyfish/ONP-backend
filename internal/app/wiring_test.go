@@ -19,6 +19,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/policy"
+	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/testutil"
 	"github.com/go-chi/chi/v5"
@@ -53,6 +54,13 @@ func TestAuthTenantWiring(t *testing.T) {
 	pol := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, CacheTTL: 5 * time.Second, Fields: checkers, Resources: checkers})
 	dataSvc := data.New(data.Deps{Pool: pool, Audit: auditSvc, Log: log, Policy: pol, Config: cfgSvc})
 	recordsSvc := records.New(records.Deps{Pool: pool, Audit: auditSvc, Alert: auditSvc, Log: log, Policy: pol, Config: cfgSvc, Tables: dataSvc})
+	querySvc, err := query.New(query.Deps{
+		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc,
+		CursorSecret: []byte("01234567890123456789012345678901"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log, Apps: dataSvc, Limits: limitsAdapter{svc: cfgSvc}})
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
@@ -70,6 +78,7 @@ func TestAuthTenantWiring(t *testing.T) {
 		pol.Mount(v1)
 		dataSvc.Mount(v1)
 		recordsSvc.Mount(v1)
+		querySvc.Mount(v1)
 		cfgSvc.Mount(v1)
 		auditSvc.Mount(v1)
 	}
@@ -229,7 +238,28 @@ func TestAuthTenantWiring(t *testing.T) {
 	if record.ID == "" || record.Version != 1 {
 		t.Fatalf("record: %+v", record)
 	}
-	// Single-record reads arrive with ticket 08; creation is enough here.
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/v1/tables/"+table.ID+"/records/"+record.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readBody, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || !bytes.Contains(readBody, []byte(`"42"`)) {
+		t.Fatalf("read record: %d %s", res.StatusCode, readBody)
+	}
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/v1/tables/"+table.ID+"/records", nil)
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listBody, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || !bytes.Contains(listBody, []byte("items")) {
+		t.Fatalf("list records: %d %s", res.StatusCode, listBody)
+	}
 }
 
 func doJSON(t *testing.T, method, url, token, body string, want int, out any) {
