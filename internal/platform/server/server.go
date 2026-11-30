@@ -122,8 +122,11 @@ func authMiddleware(a Authenticator, public func(*http.Request) bool) func(http.
 				return
 			}
 			header := r.Header.Get("Authorization")
-			token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
-			if !strings.HasPrefix(header, "Bearer ") || token == "" {
+			token := ""
+			if strings.HasPrefix(header, "Bearer ") {
+				token = strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+			}
+			if token == "" {
 				// Browsers cannot set Authorization on a WebSocket handshake;
 				// the collaboration endpoint accepts the same access token in
 				// the query string (the access log never records the query).
