@@ -130,7 +130,8 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 		return Field{}, errs.Internal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := s.LockTable(ctx, tx, sub.TenantID, table.ID); err != nil {
+	locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
+	if err != nil {
 		return Field{}, err
 	}
 	current, err := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
@@ -181,6 +182,15 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 	target, err = s.validateFieldDefinition(ctx, table, target, &current, allowEmptyOptions)
 	if err != nil {
 		return Field{}, err
+	}
+	if target.Type != current.Type || !reflect.DeepEqual(target.Property, current.Property) {
+		// A definition change re-runs the slice hooks (ticket 11 validates the
+		// link target table here). Renaming or re-flagging an existing field is
+		// not a definition change: a field whose target table was deleted
+		// afterwards must stay editable so the operator can repair it.
+		if err := s.hooks.validateField(ctx, tx, locked, fieldInputOf(target)); err != nil {
+			return Field{}, err
+		}
 	}
 
 	definitionChanged := target.Type != current.Type ||
@@ -633,6 +643,16 @@ func (s *Service) validateOptions(_ context.Context, table Table, fieldType fiel
 		return errValidation("invalid select options", fields)
 	}
 	return nil
+}
+
+// fieldInputOf renders a validated field as the FieldInput the slice hooks
+// inspect, so the update path presents the same shape as the create path.
+func fieldInputOf(field Field) FieldInput {
+	return FieldInput{
+		Name: field.Name, Type: field.Type, Description: field.Description,
+		Required: field.Required, Unique: field.Unique, Options: field.Options,
+		Property: field.Property,
+	}
 }
 
 // prepareFieldInput validates a creation input and returns the field to insert.

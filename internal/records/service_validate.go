@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/policy"
 )
 
@@ -26,6 +27,12 @@ func (s *Service) ValidateWrite(ctx context.Context, tableID string, in RecordWr
 		textLimit: s.textLimit(sub.TenantID),
 	}
 	normalized, err := normalizer.normalize(ctx, s.pool, sub.TenantID, in.Data)
+	if err != nil {
+		return ValidateResult{}, err
+	}
+	// The dry run runs the same database-backed value check as the real write,
+	// outside any transaction.
+	check, err := s.prepareFieldValues(ctx, table, set.list)
 	if err != nil {
 		return ValidateResult{}, err
 	}
@@ -59,6 +66,21 @@ func (s *Service) ValidateWrite(ctx context.Context, tableID string, in RecordWr
 	cellData := make(map[string]any, len(normalized.Values))
 	for fieldID, value := range normalized.Values {
 		cellData[fieldID] = value
+	}
+	if check != nil && len(cellData) > 0 &&
+		len(normalized.Diagnostics) == 0 && len(normalized.ReadOnly) == 0 && len(normalized.Forbidden) == 0 {
+		if err := check.Validate(ctx, s.pool, sub.TenantID, table.ID, cellData); err != nil {
+			typed, ok := errs.As(err)
+			if !ok {
+				return ValidateResult{}, err
+			}
+			entry := map[string]any{"code": typed.Code, "message": typed.Message}
+			if len(typed.Details) > 0 {
+				entry["details"] = typed.Details
+			}
+			result.Valid = false
+			result.Errors = append(result.Errors, entry)
+		}
 	}
 	if len(normalized.Diagnostics) == 0 && len(normalized.ReadOnly) == 0 && len(normalized.Forbidden) == 0 {
 		if !matchesPredicate(s.registry, set.byID, cellData, desc.RowPredicate) {
