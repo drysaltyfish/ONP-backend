@@ -107,4 +107,43 @@ func TestAuthTenantWiring(t *testing.T) {
 	if res.StatusCode != 200 || !bytes.Contains(body, []byte("tenant_id")) {
 		t.Fatalf("me: %d %s", res.StatusCode, body)
 	}
+	// Admin surfaces are reachable for the platform admin and protected from
+	// the tenant admin; this also proves the flattened admin routes registered.
+	for _, path := range []string{"/v1/admin/config", "/v1/admin/limits", "/v1/admin/usage", "/v1/admin/audit", "/v1/admin/alerts"} {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s as platform admin: %d %s", path, res.StatusCode, b)
+		}
+	}
+	// Global config is platform-admin only; tenant-scoped admin surfaces are
+	// available to the tenant admin.
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/v1/admin/config", nil)
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("global config as tenant admin: %d", res.StatusCode)
+	}
+	for _, path := range []string{"/v1/admin/limits", "/v1/admin/usage", "/v1/admin/audit", "/v1/admin/alerts"} {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s as tenant admin: %d", path, res.StatusCode)
+		}
+	}
 }
