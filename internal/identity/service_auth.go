@@ -225,11 +225,21 @@ func (s *Service) Me(ctx context.Context, userID string) (Me, error) {
 	if err != nil {
 		return Me{}, errs.Internal(err)
 	}
+	apps := []any{}
+	if s.apps != nil && user.TenantID != nil {
+		listed, err := s.apps.AppsForUser(ctx, *user.TenantID, userID)
+		if err != nil {
+			return Me{}, errs.Internal(err)
+		}
+		if listed != nil {
+			apps = listed
+		}
+	}
 	return Me{
 		User:     user,
 		TenantID: user.TenantID,
 		Groups:   groups,
-		Apps:     []any{},
+		Apps:     apps,
 		Scopes:   nonNilStrings(user.Scopes),
 	}, nil
 }
