@@ -3281,7 +3281,7 @@ components:
         data:
           type: object
           additionalProperties: true
-          description: '字段 ID → 值；无权限字段整体省略'
+          description: '字段 ID → 值；无权限字段整体省略。link 字段在读取响应里是 {id,label,dangling} 对象（id 为目标记录 ID，label 为目标主字段值、不可读时为 null，dangling 表示目标记录/目标表已删除），写入仍接受该 ID 字符串或 {id} 对象'
         version: { type: integer }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -3294,7 +3294,21 @@ components:
         data:
           type: object
           additionalProperties: true
+          description: '字段 ID → 值。link 字段接受目标记录 ID 字符串或 {"id": "..."} 对象，统一存为字符串；null 清空。目标不存在、已删除或不可见时整条写入返回 422 validation.link_target_invalid'
         version: { type: integer, description: '更新时必填（乐观锁）' }
+    LinkSummary:
+      type: object
+      description: 'link 字段的读取形态'
+      required: [id, label, dangling]
+      properties:
+        id: { type: string, description: '被引用记录 ID（存储值）' }
+        label:
+          type: string
+          nullable: true
+          description: '被引用记录主字段值；无目标表/主字段读权限或目标行在行谓词外时为 null'
+        dangling:
+          type: boolean
+          description: '目标记录已删除/已清理，或目标表（其应用）已删除；恢复后自动回到 false'
     RecordQuery:
       type: object
       properties:
