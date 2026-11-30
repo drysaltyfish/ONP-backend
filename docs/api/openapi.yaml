@@ -2269,6 +2269,7 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/ConfigEntry' }
+        '403': { $ref: '#/components/responses/Forbidden' }
     put:
       tags: [admin]
       summary: 写入配置（即时热生效）
@@ -2294,6 +2295,7 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/ConfigEntry' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/Unprocessable' }
   /admin/tenants/{tenant_id}/config:
     parameters:
@@ -2303,7 +2305,7 @@ paths:
         schema: { type: string }
     get:
       tags: [admin]
-      summary: 读取租户覆盖配置
+      summary: 读取租户生效配置（含来源）
       responses:
         '200':
           description: 租户配置
@@ -2315,6 +2317,8 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/ConfigEntry' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
     put:
       tags: [admin]
       summary: 写入租户覆盖配置
@@ -2335,12 +2339,23 @@ paths:
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /admin/config/versions:
     get:
       tags: [admin]
       summary: 配置版本历史
       parameters:
         - $ref: '#/components/parameters/Limit'
+        - name: scope
+          in: query
+          required: false
+          schema: { type: string, enum: [global, tenant] }
+        - name: tenant_id
+          in: query
+          required: false
+          schema: { type: string }
       responses:
         '200':
           description: 版本列表
@@ -2355,8 +2370,19 @@ paths:
                       type: object
                       properties:
                         version: { type: integer }
+                        scope: { type: string, enum: [global, tenant] }
+                        tenant_id: { type: string }
                         created_at: { type: string, format: date-time }
                         actor_id: { type: string }
+                        changes:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              key: { type: string }
+                              before: { nullable: true }
+                              after: { nullable: true }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /admin/config:rollback:
     post:
       tags: [admin]
@@ -2370,12 +2396,23 @@ paths:
               required: [version]
               properties:
                 version: { type: integer }
+                scope: { type: string, enum: [global, tenant] }
+                tenant_id: { type: string }
       responses:
         '200':
           description: 回滚后配置
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ConfigEntry' }
+                  version: { type: integer }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /admin/features:
     get:
       tags: [admin]
@@ -2395,6 +2432,7 @@ paths:
                       properties:
                         feature: { type: string, enum: [ai, workflow, dashboard, public_form, spreadsheet_io] }
                         enabled: { type: boolean }
+        '403': { $ref: '#/components/responses/Forbidden' }
     put:
       tags: [admin]
       summary: 设置功能开关
@@ -2410,10 +2448,18 @@ paths:
                 enabled: { type: boolean }
       responses:
         '204': { description: 已生效 }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /admin/usage:
     get:
       tags: [admin]
-      summary: 用量统计（应用/表/字段/记录/连接）
+      summary: 用量统计（应用/表/记录/协同连接）
+      parameters:
+        - name: tenant_id
+          in: query
+          required: false
+          description: 平台管理员可查询指定租户；租户管理员只能查询本租户
+          schema: { type: string }
       responses:
         '200':
           description: 用量
@@ -2426,10 +2472,17 @@ paths:
                   tables: { type: integer }
                   records: { type: integer }
                   collab_connections: { type: integer }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /admin/limits:
     get:
       tags: [admin]
       summary: 读取限额
+      parameters:
+        - name: tenant_id
+          in: query
+          required: false
+          description: 平台管理员可读取指定租户；租户管理员只能读取本租户
+          schema: { type: string }
       responses:
         '200':
           description: 限额映射
@@ -2438,9 +2491,16 @@ paths:
               schema:
                 type: object
                 additionalProperties: { type: integer }
+        '403': { $ref: '#/components/responses/Forbidden' }
     put:
       tags: [admin]
       summary: 更新限额
+      parameters:
+        - name: tenant_id
+          in: query
+          required: false
+          description: 平台管理员可写入指定租户；租户管理员只能写入本租户
+          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -2450,6 +2510,8 @@ paths:
               additionalProperties: { type: integer }
       responses:
         '204': { description: 已生效 }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /admin/audit:
     get:
       tags: [admin]
