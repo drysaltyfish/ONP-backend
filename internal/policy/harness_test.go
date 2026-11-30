@@ -139,20 +139,43 @@ type harness struct {
 
 func newHarness(t testing.TB) *harness {
 	t.Helper()
-	pool := testutil.Pool(t)
-	clk := &clock.Fixed{T: time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)}
-	audit := &auditRecorder{}
+	rec := &auditRecorder{}
+	h := buildHarness(t, testutil.Pool(t), &clock.Fixed{T: time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)}, rec)
+	h.audit = rec
+	return h
+}
+
+// withSink rebuilds the HTTP surface over the same database and clock but with
+// a different audit sink, so a test can seed fixtures through a healthy sink
+// and then exercise one write while audit is failing.
+func (h *harness) withSink(sink ports.AuditSink) *harness {
+	h.t.Helper()
+	return buildHarness(h.t, h.pool, h.clock, sink)
+}
+
+func buildHarness(t testing.TB, pool *pgxpool.Pool, clk *clock.Fixed, sink ports.AuditSink) *harness {
+	t.Helper()
 	fields := newFakeFieldChecker()
 	resources := newFakeResourceChecker()
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	svc := policy.New(policy.Deps{
-		Pool: pool, Clock: clk, Audit: audit, Log: log,
+		Pool: pool, Clock: clk, Audit: sink, Log: log,
 		Fields: fields, Resources: resources,
 	})
-	h := &harness{t: t, pool: pool, clock: clk, svc: svc, audit: audit, field: fields, res: resources}
+	h := &harness{t: t, pool: pool, clock: clk, svc: svc, field: fields, res: resources}
 	h.ts = h.newServer(svc)
 	t.Cleanup(h.ts.Close)
 	return h
+}
+
+// count runs a scalar count against the harness database.
+func (h *harness) count(query string, args ...any) int {
+	h.t.Helper()
+	var n int
+	if err := h.pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+		h.t.Fatalf("count query: %v", err)
+	}
+	return n
 }
 
 func (h *harness) newServer(svc *policy.Service) *httptest.Server {

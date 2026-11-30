@@ -57,10 +57,12 @@ func (s *Service) CreateUser(ctx context.Context, actor Actor, req CreateUserReq
 	if err := s.store.ReplaceUserGroups(ctx, tx, user.ID, tenantID, groupIDs, now); err != nil {
 		return User{}, errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: tenantID, Action: "user.create", ResourceType: "user", ResourceID: user.ID,
 		After: map[string]any{"username": user.Username, "email": user.Email, "scopes": user.Scopes},
-	})
+	}); err != nil {
+		return User{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return User{}, errs.Internal(err)
 	}
@@ -172,10 +174,12 @@ func (s *Service) UpdateUser(ctx context.Context, actor Actor, userID string, re
 			return User{}, errs.Internal(err)
 		}
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: actor.TenantID, Action: "user.update", ResourceType: "user", ResourceID: user.ID,
 		Before: before, After: map[string]any{"email": user.Email, "status": user.Status, "scopes": user.Scopes},
-	})
+	}); err != nil {
+		return User{}, err
+	}
 	s.publishChange(ctx, tx, actor.TenantID, user.ID)
 	if req.GroupIDs != nil {
 		s.publishAuthzChange(ctx, tx, actor.TenantID, user.ID)
@@ -223,10 +227,12 @@ func (s *Service) ResetPassword(ctx context.Context, actor Actor, userID, newPas
 	if err != nil {
 		return errs.Internal(err)
 	}
-	s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
 		TenantID: actor.TenantID, Action: "user.password_reset", ResourceType: "user", ResourceID: user.ID,
 		After: map[string]any{"revoked_refresh_tokens": revoked},
-	})
+	}); err != nil {
+		return err
+	}
 	s.publishChange(ctx, tx, actor.TenantID, user.ID)
 	if err := tx.Commit(ctx); err != nil {
 		return errs.Internal(err)
