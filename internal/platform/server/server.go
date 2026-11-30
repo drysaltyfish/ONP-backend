@@ -122,12 +122,21 @@ func authMiddleware(a Authenticator, public func(*http.Request) bool) func(http.
 				return
 			}
 			header := r.Header.Get("Authorization")
-			if !strings.HasPrefix(header, "Bearer ") || strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")) == "" {
-				w.Header().Set("WWW-Authenticate", "Bearer")
-				errs.Write(w, r, errs.Unauthorized("auth.token_missing", "missing bearer token"))
-				return
+			token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+			if !strings.HasPrefix(header, "Bearer ") || token == "" {
+				// Browsers cannot set Authorization on a WebSocket handshake;
+				// the collaboration endpoint accepts the same access token in
+				// the query string (the access log never records the query).
+				if r.URL.Path == "/v1/collab" {
+					token = strings.TrimSpace(r.URL.Query().Get("access_token"))
+				}
+				if token == "" {
+					w.Header().Set("WWW-Authenticate", "Bearer")
+					errs.Write(w, r, errs.Unauthorized("auth.token_missing", "missing bearer token"))
+					return
+				}
 			}
-			p, err := a.Authenticate(r.Context(), strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")))
+			p, err := a.Authenticate(r.Context(), token)
 			if err != nil {
 				if e, ok := errs.As(err); ok {
 					errs.Write(w, r, e)
