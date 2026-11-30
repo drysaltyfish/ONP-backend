@@ -44,6 +44,11 @@ func (s *Service) run(ctx context.Context, q data.Querier, built plan, cat *cata
 	if err := rows.Err(); err != nil {
 		return Page{}, errs.Internal(err)
 	}
+	// Close the cursor before the count query: when q is the caller's
+	// transaction (the collaboration snapshot), a second statement on the same
+	// connection while the rows are open fails with "conn busy". q may be the
+	// pool for a regular page, where the pool would hide the mistake.
+	rows.Close()
 	page := Page{Items: items}
 	if len(items) == 0 {
 		page.Items = []records.Record{}

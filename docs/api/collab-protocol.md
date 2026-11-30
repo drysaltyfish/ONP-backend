@@ -1,38 +1,166 @@
 # 实时协同协议（WebSocket）
 
-协同通道独立于 REST，不在 `docs/api/openapi.yaml` 描述。决策背景见 `docs/adr/0002-server-authoritative-collaboration.md`。
+协同通道独立于 REST，不在 `docs/api/openapi.yaml` 描述。决策背景见
+`docs/adr/0002-server-authoritative-collaboration.md`；实现见 `internal/collab`。
 
-## 建连
+M1 的广播是**进程内、单实例**实现（见 `docs/deployment.md` 的说明）：多实例部署时，同一表的两个
+客户端若连到不同实例，只有通过 `resume` 才能拿到对方实例写入的增量。
+
+## 建连与握手
 
 ```
-GET /v1/collab?table_id=<id>
+GET /v1/collab?table_id=<id>[&access_token=<token>]
 Authorization: Bearer <access_token>
 Upgrade: websocket
 ```
 
-握手期校验令牌与表级读权限；失败直接 403，不升级。成功后服务端下发 `hello`。
+令牌可放在 `Authorization: Bearer` 头或查询参数 `access_token`（浏览器无法为 WebSocket 握手设置自定义头）；
+访问日志只记录路径，不记录查询串。
+
+握手在**协议升级之前**完成全部校验，任何失败都返回普通 HTTP 错误（不升级、不发 `hello`）：
+
+| 情形 | HTTP | `error.code` |
+|---|---|---|
+| 缺少令牌 | 403 | `auth.token_missing` |
+| 令牌无效/过期/纪元不符 | 403 | `auth.token_invalid` |
+| 租户已挂起 | 403 | `tenant.suspended` |
+| 表不存在、已删除、属于其它租户 | 403 | `resource.not_found` |
+| 没有该表的读权限 | 403 | `perm.denied` |
+| 租户协同连接数达到 `limit.collab_connections` | 429 | `limit.rate_exceeded`（带 `Retry-After: 1`） |
+
+令牌类失败在这里统一返回 403 而不是 401：协同端点的契约是「失败一律不升级」，客户端据此决定不重试
+还是刷新令牌；REST 端点仍按平台约定返回 401。
+
+握手成功的第一个服务端帧是 `hello`；客户端在收到 `hello` 之前发送的业务帧被忽略并记日志。
+
+```json
+{"type":"hello","table_id":"01J...","seq":12,"session_id":"01J...","heartbeat_seconds":20,"resume_max_ops":100000}
+```
+
+`seq` 是握手瞬间的表序号：客户端据此判断自己是否漏收。
 
 ## 消息
 
-所有消息为 JSON，含 `type` 与可选 `id`（客户端生成的请求关联 ID）。
+所有帧都是单个 JSON 文本消息，必有 `type`；可选 `id`（客户端生成的请求关联 ID，`op` 的幂等键也用它）。
 
-| 方向 | type | 载荷 | 说明 |
-|---|---|---|---|
-| S→C | `hello` | `{table_id, seq, session_id}` | 建连确认，`seq` 为当前表序号 |
-| C→S | `op` | `{record_id, field_id, base_version, value}` | 单元格写入意图 |
-| S→C | `op_applied` | `{seq, record_id, field_id, value, version, actor_id}` | 写入生效并广播（含发起者） |
-| S→C | `conflict` | `{record_id, field_id, current_version, current_value}` | 版本冲突，不覆盖 |
-| S→C | `error` | `{code, message}` | 单条操作失败，连接保持 |
-| C→S | `resume` | `{since}` | 断线补齐请求 |
-| S→C | `ops` | `{ops[]}` | 增量操作列表 |
-| S→C | `snapshot` | `{records[], seq}` | 增量窗口不足时的全量快照 |
-| C→S | `presence` | `{state}` | 在线状态（节流） |
-| C→S | `cursor` | `{record_id, field_id, offset}` | 光标（节流，不落库） |
+### 客户端 → 服务端
 
-## 语义
+| type | 载荷 | 说明 |
+|---|---|---|
+| `op` | `{id?, record_id, field_id, base_version, value}` | 单元格写入意图；`id` 存在时同表同操作者只生效一次 |
+| `resume` | `{since}` | 断线补齐：`since` 是最后收到的序号 |
+| `presence` | `{state}` | `active` 或 `away`；瞬时状态，不落库 |
+| `cursor` | `{record_id, field_id, offset}` | 光标；瞬时状态，按连接与单元格节流 |
 
-- `seq` 在单表内单调递增、无空洞；客户端据此判断是否漏收。
-- 不可合并类型按服务端接收序裁决（后写胜），被覆盖值进审计；文本类走合并，首版段落级、后续字符级。
-- 幂等：`op` 可带 `id`，服务端对同一 `id` 只生效一次。
-- 限流：单连接发送速率、待发队列、租户连接数均有阈值；超限先丢弃 presence，再拒绝写并断开。
-- 心跳：客户端每 20s 发 ping，服务端 60s 无消息视为离线。
+### 服务端 → 客户端
+
+| type | 载荷 | 说明 |
+|---|---|---|
+| `hello` | `{table_id, seq, session_id, heartbeat_seconds, resume_max_ops}` | 建连确认 |
+| `op_applied` | `{seq, record_id, field_id, value, previous_value, overwritten, version, actor_id, op_id?, merge_report?}` | 写入生效并已广播（含发起者） |
+| `record_deleted` | `{seq, record_id, version, actor_id}` | 记录被删除 |
+| `record_restored` | `{seq, record_id, version, actor_id}` | 记录被恢复 |
+| `conflict` | `{record_id, field_id, reason, current_version, current_value}` | 无法裁决：`reason` 为 `record_deleted` 或 `base_version_ahead` |
+| `error` | `{code, message, id?, details?}` | 单条帧失败，连接保持（协议级错误除外） |
+| `ops` | `{ops[], has_more}` | `resume` 的增量分块，每块 ≤ 500 条 |
+| `snapshot_required` | `{since, oldest_seq}` | 增量已超出保留窗口，随后发送分块快照 |
+| `snapshot` | `{records[], seq, chunk, total_chunks}` | 分块快照，`seq` 是快照基线 |
+| `presence` | `{users[{user_id, state}], at}` | 在线状态聚合，仅在变化时广播 |
+| `cursor` | `{user_id, record_id, field_id, offset}` | 其它用户的光标 |
+
+`ops[].` 的元素与广播帧同形（`op_applied` / `record_deleted` / `record_restored` 的载荷），客户端按 `seq`
+去重即可。
+
+## 写入语义
+
+- 处理顺序：消息大小与入站速率 → 字段存在且属于本表 → 表 `update` 与字段写权限 → 行级可写 → 定位记录 →
+  裁决 → `records.ApplyCell`（单事务写值/版本/序号/操作/审计）→ 按序号广播。协同不另建 SQL 写路径。
+- 不可合并类型后写胜（ADR-0002）：`op_applied.overwritten=true` 时 `previous_value` 是被覆盖的值，
+  该值同时写入审计（`record.update` 的 `before_summary.previous_value`）。
+- 文本字段做段落级三段合并：以 `base_version` 的值为基线、服务端当前值为另一方、客户端新值应用，
+  未冲突段落取客户端改动，同一段落双方都改时保留服务端值并计入 `merge_report.conflicts`。合并结果作为
+  **一次**单元格写入，版本只加一。`base_version` 落后于服务端当前版本不算降级——那正是三段合并要处理的
+  并发；只有基线不可得（历史被清理、字段不可读、记录已删除、值不是文本）或 `base_version` 超前时才降级为
+  后写胜，并在 `merge_report.degraded` 与 `degraded_reason` 中说明。
+
+```json
+{"type":"op_applied","seq":13,"record_id":"01J...","field_id":"01J...","value":"a\nb",
+ "previous_value":"a","overwritten":false,"version":7,"actor_id":"01J...","op_id":"c1",
+ "merge_report":{"conflict_count":1,"conflicts":[{"paragraph":1,"base":"x","client":"y","server":"z"}]}}
+```
+
+`merge_report` 只在发起者收到的第一帧里出现（它描述一次合并的瞬时结果，不落库）；重复投递同一 `op.id` 时
+返回首次结果的 `duplicate=true` 与首次 `seq`/`version`，不再分配序号、不再广播、不带 `merge_report`。
+
+### 幂等与错误
+
+- 同表、同操作者、同 `op.id` 只生效一次；重复投递返回首次结果，不分配新序号。
+- `error` / `conflict` 只影响该帧，连接保持；随后合法的 `op` 仍可成功。
+- 协议级错误才断开：消息超过 `collab.message_bytes`（1009 `message too big`）、入站速率超过
+  `collab.inbound_per_second`（1008 `policy violation`）、发送队列超限（1013 `try again later` +
+  `error{collab.backpressure}`）。
+
+## 序号、补齐与快照
+
+- 每张表的序号单调递增、无空洞；服务端按序号顺序向同表订阅者投递（并发提交造成的乱序在广播侧重排，
+  缺口会等待最多 1s，超时按最小待发序号继续并告警）。客户端发现空洞应主动 `resume`。
+- `resume{since}`：保留窗口 = `collab.resume_max_ops`（默认 100000 条）与 `collab.retention_hours`
+  （默认 168 小时）取先到者。窗口内从 `since+1` 起分块返回 `ops`（每块 ≤ 500 条，`has_more` 指示是否还有），
+  服务端会连续把窗口内的块发完。
+- 窗口外：先发 `snapshot_required{since, oldest_seq}`，再发分块 `snapshot`（每块
+  `collab.snapshot_chunk_records` 条，默认 1000，且不超过单页上限 1000）。快照在 `REPEATABLE READ` 只读事务内
+  先取表序号再分页取行，序号与行来自同一快照；只包含**当前会话**可读的行与字段。分块受连接队列约束，
+  队列不足时按背压规则关闭连接，由客户端重连。
+- `since` 超前于当前表序号属于客户端错误：返回 `error{code:validation.invalid}`，连接保持。
+
+## 在线状态、光标与心跳
+
+- `presence`：服务端每秒聚合一次，仅在变化时向同表订阅者广播；按用户合并，离线（断开）后下一次聚合移除，
+  不需要显式 leave。不落库、不进审计、不进入序号。
+- `cursor`：每连接每秒最多 10 条，且同一单元格 100ms 内只转发一次给同表其它订阅者；不落库、不进审计。
+- 心跳：服务端每 20s 发 WebSocket ping；60s 未收到任何帧（含 pong）判定离线，关闭连接并清理在线状态，
+  不写审计。
+
+## 关闭码
+
+| 码 | 含义 |
+|---|---|
+| 1000 | 正常关闭（客户端主动断开） |
+| 1001 | 服务端离开：优雅停机，或 60s 空闲超时（reason `idle.timeout`） |
+| 1008 | 协议违规：入站速率超限（reason `limit.rate_exceeded`） |
+| 1009 | 消息过大（reason `limit.message_bytes_exceeded`） |
+| 1013 | 背压：发送队列超限（先发 `error{collab.backpressure}`） |
+| 4403 | 禁止：权限撤销（`perm.revoked`）、表被删除（`table.deleted`）、租户挂起（`tenant.suspended`） |
+
+关闭前服务端会在能写的情况下先发一帧 `error{code,message}`，让客户端区分原因。
+
+## 背压与限额
+
+均取配置（握手/建连时读快照，修改后新连接生效）：
+
+| 键 | 默认 | 行为 |
+|---|---|---|
+| `collab.message_bytes` | 65536 | 单条入站消息上限，超出 1009 关闭 |
+| `collab.inbound_per_second` | 50 | 每连接入站令牌桶（突发为两倍），超出 1008 关闭 |
+| `collab.queue_messages` | 256 | 每连接待发消息条数上限 |
+| `collab.queue_bytes` | 1048576 | 每连接待发字节上限 |
+| `collab.snapshot_chunk_records` | 1000 | 快照分块行数（上限 1000） |
+| `collab.resume_max_ops` | 100000 | 增量保留条数 |
+| `collab.retention_hours` | 168 | 增量保留时长（与条数取先到者） |
+| `limit.collab_connections` | 500 | 单租户并发连接数，握手期 429 |
+
+队列超限时先丢弃 `presence`/`cursor`（计数），业务帧不丢弃：仍无法入队则关闭写连接（1013）并让客户端
+重连补齐；所有丢弃与断开计数进入告警来源 `collab.backpressure`。
+
+## 权限撤销
+
+服务端订阅 `authz.changed` 与 `auth.changed`：对受影响租户（事件带 subjects 时按用户）重新判定每个会话的
+表读权限；失效即以 4403 `perm.revoked` 关闭，之后不再收到该表广播。表被删除关闭原因 `table.deleted`，
+租户挂起关闭原因 `tenant.suspended`。
+
+## 已知限制
+
+- 单实例广播：多实例部署时跨实例不实时，需后续替换广播实现（Redis/NATS）。
+- `merge_report` 不落库，重复投递的响应里没有它（首次结果的值、版本与序号仍可重放）。
+- 字段与表结构变更不做实时广播，客户端重连或重新拉取元数据后生效。
+- 文本合并是段落级（M1）；字符级 CRDT 留到 M2，只替换合并实现，不改协议与数据模型。
