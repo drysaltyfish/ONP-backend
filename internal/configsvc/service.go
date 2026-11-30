@@ -1,0 +1,482 @@
+package configsvc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/events"
+	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// DefaultReconcileInterval bounds how long a lost notification can leave an
+// instance serving a stale snapshot.
+const DefaultReconcileInterval = 5 * time.Second
+
+// Deps is the configuration service composition input.
+type Deps struct {
+	Pool              *pgxpool.Pool
+	Registry          *Registry
+	Clock             clock.Clock
+	Audit             ports.AuditSink
+	Log               *slog.Logger
+	Publisher         events.Publisher
+	ReconcileInterval time.Duration
+	Usage             UsageProvider
+}
+
+// Service owns configuration storage, resolution and the limits view.
+type Service struct {
+	pool      *pgxpool.Pool
+	registry  *Registry
+	store     *store
+	cache     *cache
+	clock     clock.Clock
+	audit     ports.AuditSink
+	log       *slog.Logger
+	publisher events.Publisher
+	limits    *Limits
+	limiter   *RateLimiter
+	reconcile time.Duration
+	stopOnce  sync.Once
+	cancel    context.CancelFunc
+	done      chan struct{}
+}
+
+// New builds the configuration service. All dependencies have safe defaults
+// so composition code only passes the pool.
+func New(d Deps) *Service {
+	reg := d.Registry
+	if reg == nil {
+		reg = defaultRegistry
+	}
+	clk := d.Clock
+	if clk == nil {
+		clk = clock.System{}
+	}
+	log := d.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	audit := d.Audit
+	if audit == nil {
+		audit = ports.LogAudit{Log: log}
+	}
+	publisher := d.Publisher
+	if publisher == nil {
+		publisher = events.SQLPublisher{}
+	}
+	interval := d.ReconcileInterval
+	if interval <= 0 {
+		interval = DefaultReconcileInterval
+	}
+	st := &store{pool: d.Pool, reg: reg}
+	s := &Service{
+		pool: d.Pool, registry: reg, store: st,
+		cache: newCache(st, reg, log), clock: clk, audit: audit, log: log,
+		publisher: publisher, reconcile: interval,
+	}
+	s.limits = &Limits{svc: s, usage: d.Usage}
+	s.limiter = NewRateLimiter(s.limits, func() time.Time { return clk.Now() })
+	return s
+}
+
+// Registry exposes the registry used by this service.
+func (s *Service) Registry() *Registry { return s.registry }
+
+// Limits returns the limit evaluation service backed by these snapshots.
+func (s *Service) Limits() *Limits { return s.limits }
+
+// Snapshot returns the resolved view of a tenant; the empty id is the global
+// view. It never queries the database on the hot path and never fails: a
+// storage failure degrades to built-in defaults.
+func (s *Service) Snapshot(tenantID string) *Snapshot { return s.cache.get(tenantID) }
+
+// ReadGlobal returns the effective global entries and their sources.
+func (s *Service) ReadGlobal(_ context.Context, actor Actor) ([]Entry, error) {
+	if !actor.IsPlatformAdmin() {
+		return nil, errScopeInsufficient()
+	}
+	return s.Snapshot("").Entries(), nil
+}
+
+// ReadTenant returns the effective entries of one tenant.
+func (s *Service) ReadTenant(_ context.Context, actor Actor, tenantID string) ([]Entry, error) {
+	if err := s.authorizeTenant(actor, tenantID); err != nil {
+		return nil, err
+	}
+	if err := s.tenantExists(context.Background(), tenantID); err != nil {
+		return nil, err
+	}
+	return s.Snapshot(tenantID).Entries(), nil
+}
+
+// SetGlobal writes global configuration as one atomic batch.
+func (s *Service) SetGlobal(ctx context.Context, actor Actor, items []Item) ([]Entry, error) {
+	if !actor.IsPlatformAdmin() {
+		return nil, errScopeInsufficient()
+	}
+	target, verr := s.normalize(items, false)
+	if verr != nil {
+		return nil, verr
+	}
+	if _, err := s.commit(ctx, actor, ScopeGlobal, "", target, false, ActionConfigWrite); err != nil {
+		return nil, err
+	}
+	return s.Snapshot("").Entries(), nil
+}
+
+// SetTenant writes tenant overrides as one atomic batch. A null value clears
+// the override so the tenant falls back to the global value or the default.
+func (s *Service) SetTenant(ctx context.Context, actor Actor, tenantID string, items []Item) ([]Entry, error) {
+	if err := s.authorizeTenant(actor, tenantID); err != nil {
+		return nil, err
+	}
+	if err := s.tenantExists(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	target, verr := s.normalize(items, true)
+	if verr != nil {
+		return nil, verr
+	}
+	if _, err := s.commit(ctx, actor, ScopeTenant, tenantID, target, false, ActionConfigWrite); err != nil {
+		return nil, err
+	}
+	return s.Snapshot(tenantID).Entries(), nil
+}
+
+// SetTenantLimits maps the tenant PATCH limits payload onto limit.* overrides.
+// It is the wiring seam for the tenant endpoint owned by the identity slice.
+func (s *Service) SetTenantLimits(ctx context.Context, actor Actor, tenantID string, limits map[string]int) ([]Entry, error) {
+	if len(limits) == 0 {
+		return s.ReadTenant(ctx, actor, tenantID)
+	}
+	keys := make([]string, 0, len(limits))
+	for key := range limits {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	items := make([]Item, 0, len(keys))
+	for _, key := range keys {
+		if spec, ok := s.registry.Spec(key); !ok || len(key) < 6 || key[:6] != "limit." || spec.Type != TypeInt {
+			return nil, invalidValue(key, "not a limit key")
+		}
+		items = append(items, Item{Key: key, Value: json.RawMessage(strconv.Itoa(limits[key]))})
+	}
+	return s.SetTenant(ctx, actor, tenantID, items)
+}
+
+// Versions pages the immutable history of one scope, newest first.
+func (s *Service) Versions(ctx context.Context, actor Actor, scope, tenantID string, limit int) ([]Version, error) {
+	if err := s.authorizeScope(actor, scope, tenantID); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	items, err := s.store.history(ctx, scope, tenantID, limit)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	if items == nil {
+		items = []Version{}
+	}
+	return items, nil
+}
+
+// Rollback restores the complete snapshot of an old version as a new version.
+func (s *Service) Rollback(ctx context.Context, actor Actor, scope, tenantID string, version int64) ([]Entry, int64, error) {
+	if err := s.authorizeScope(actor, scope, tenantID); err != nil {
+		return nil, 0, err
+	}
+	if scope == ScopeTenant {
+		if err := s.tenantExists(ctx, tenantID); err != nil {
+			return nil, 0, err
+		}
+	}
+	vScope, vTenant, snapshot, err := s.store.versionRow(ctx, version)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, errNotFound("config version")
+		}
+		return nil, 0, errs.Internal(err)
+	}
+	if vScope != scope || vTenant != tenantID {
+		return nil, 0, errNotFound("config version")
+	}
+	target := make(map[string]any, len(snapshot))
+	for key, raw := range snapshot {
+		if _, ok := s.registry.Spec(key); !ok {
+			continue
+		}
+		normalized, verr := s.registry.Normalize(key, raw)
+		if verr != nil {
+			continue
+		}
+		target[key] = normalized
+	}
+	res, err := s.commit(ctx, actor, scope, tenantID, target, true, ActionConfigRollback)
+	if err != nil {
+		return nil, 0, err
+	}
+	if scope == ScopeGlobal {
+		return s.Snapshot("").Entries(), res.Version, nil
+	}
+	return s.Snapshot(tenantID).Entries(), res.Version, nil
+}
+
+// Feature is one resolved feature switch.
+type Feature struct {
+	Feature string `json:"feature"`
+	Enabled bool   `json:"enabled"`
+}
+
+// Features returns every switch resolved for a tenant (empty = global view).
+func (s *Service) Features(tenantID string) []Feature {
+	snap := s.Snapshot(tenantID)
+	out := make([]Feature, 0, len(s.registry.FeatureNames()))
+	for _, name := range s.registry.FeatureNames() {
+		out = append(out, Feature{Feature: name, Enabled: snap.Bool(FeatureKey(name))})
+	}
+	return out
+}
+
+// Enabled reports one switch from the cached snapshot; no database access.
+func (s *Service) Enabled(tenantID, feature string) bool {
+	return s.Snapshot(tenantID).Bool(FeatureKey(feature))
+}
+
+// SetFeature toggles one feature switch. Switches are global configuration.
+func (s *Service) SetFeature(ctx context.Context, actor Actor, feature string, enabled bool) error {
+	if !s.featureKnown(feature) {
+		return invalidValue(FeatureKey(feature), "unknown feature")
+	}
+	items := []Item{{Key: FeatureKey(feature), Value: json.RawMessage(strconv.FormatBool(enabled))}}
+	_, err := s.SetGlobal(ctx, actor, items)
+	return err
+}
+
+// Start begins the reconciliation loop that repairs lost notifications.
+func (s *Service) Start(ctx context.Context) {
+	if s.reconcile <= 0 {
+		return
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	s.cancel = cancel
+	s.done = make(chan struct{})
+	go func() {
+		defer close(s.done)
+		ticker := time.NewTicker(s.reconcile)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				dropped, err := s.cache.reconcile(loopCtx)
+				if err != nil {
+					s.log.WarnContext(loopCtx, "config reconciliation failed", "error", err)
+					continue
+				}
+				if dropped > 0 {
+					s.log.DebugContext(loopCtx, "config reconciliation dropped stale snapshots", "count", dropped)
+				}
+			}
+		}
+	}()
+}
+
+// Close stops the reconciliation loop.
+func (s *Service) Close() {
+	if s.cancel == nil {
+		return
+	}
+	s.stopOnce.Do(func() {
+		s.cancel()
+		<-s.done
+	})
+}
+
+// OnEvent invalidates cached snapshots published by any instance.
+func (s *Service) OnEvent(_ context.Context, ev ports.Event) {
+	if ev.Kind != EventConfigChanged {
+		return
+	}
+	if ev.TenantID == "" {
+		s.cache.invalidateAll()
+		return
+	}
+	s.cache.invalidate(ev.TenantID)
+}
+
+// Timeout returns the configured request timeout for a tenant.
+func (s *Service) Timeout(tenantID string) time.Duration {
+	seconds := s.Snapshot(tenantID).Int(KeyRequestTimeout)
+	if seconds <= 0 {
+		seconds = 30
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// --- internals ---
+
+func (s *Service) commit(ctx context.Context, actor Actor, scope, tenantID string, target map[string]any, replace bool, action string) (applyResult, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return applyResult{}, errs.Internal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	res, err := s.store.apply(ctx, tx, applyInput{
+		Scope: scope, TenantID: tenantID, Target: target, Replace: replace,
+		ActorID: actor.UserID, Now: s.clock.Now(), Action: action,
+		Audit: s.audit, Publisher: s.publisher, RequestID: reqctx.RequestID(ctx),
+	})
+	if err != nil {
+		return applyResult{}, errs.Internal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return applyResult{}, errs.Internal(err)
+	}
+	if scope == ScopeGlobal {
+		s.cache.invalidateAll()
+	} else {
+		s.cache.invalidate(tenantID)
+	}
+	return res, nil
+}
+
+func (s *Service) normalize(items []Item, tenantScope bool) (map[string]any, *errs.Error) {
+	if len(items) == 0 {
+		return nil, invalidBatch([]map[string]any{{"field": "items", "reason": "at least one item is required"}})
+	}
+	if len(items) > maxBatchItems {
+		return nil, invalidBatch([]map[string]any{{"field": "items", "reason": "at most 100 items per write"}})
+	}
+	fields := []map[string]any{}
+	target := make(map[string]any, len(items))
+	for _, item := range items {
+		if item.Key == "" {
+			fields = append(fields, map[string]any{"field": "key", "reason": "key is required"})
+			continue
+		}
+		if _, duplicate := target[item.Key]; duplicate {
+			fields = append(fields, map[string]any{"field": item.Key, "reason": "duplicate key in batch"})
+			continue
+		}
+		spec, ok := s.registry.Spec(item.Key)
+		if !ok {
+			fields = append(fields, map[string]any{"field": item.Key, "reason": "unknown configuration key"})
+			continue
+		}
+		if tenantScope && !spec.TenantOverridable {
+			fields = append(fields, map[string]any{"field": item.Key, "reason": "key cannot be overridden per tenant"})
+			continue
+		}
+		raw, isNull, err := decodeRaw(item.Value)
+		if err != nil {
+			fields = append(fields, map[string]any{"field": item.Key, "reason": "value is not valid JSON"})
+			continue
+		}
+		if isNull {
+			if !tenantScope {
+				fields = append(fields, map[string]any{"field": item.Key, "reason": "value is required"})
+				continue
+			}
+			target[item.Key] = nil
+			continue
+		}
+		normalized, verr := s.registry.Normalize(item.Key, raw)
+		if verr != nil {
+			fields = append(fields, fieldErrors(verr)...)
+			continue
+		}
+		target[item.Key] = normalized
+	}
+	if len(fields) > 0 {
+		return nil, invalidBatch(fields)
+	}
+	return target, nil
+}
+
+func fieldErrors(e *errs.Error) []map[string]any {
+	if e.Details == nil {
+		return nil
+	}
+	list, _ := e.Details["fields"].([]map[string]any)
+	return list
+}
+
+func decodeRaw(raw json.RawMessage) (any, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, true, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false, err
+	}
+	return v, false, nil
+}
+
+func (s *Service) featureKnown(name string) bool {
+	for _, known := range s.registry.FeatureNames() {
+		if known == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) authorizeTenant(actor Actor, tenantID string) error {
+	if tenantID == "" {
+		return errNotFound("tenant")
+	}
+	if actor.IsPlatformAdmin() {
+		return nil
+	}
+	if actor.TenantID == tenantID && actor.IsTenantAdmin() {
+		return nil
+	}
+	return errScopeInsufficient()
+}
+
+func (s *Service) authorizeScope(actor Actor, scope, tenantID string) error {
+	switch scope {
+	case ScopeGlobal:
+		if !actor.IsPlatformAdmin() {
+			return errScopeInsufficient()
+		}
+		return nil
+	case ScopeTenant:
+		return s.authorizeTenant(actor, tenantID)
+	default:
+		return invalidBatch([]map[string]any{{"field": "scope", "reason": "scope must be global or tenant"}})
+	}
+}
+
+func (s *Service) tenantExists(ctx context.Context, tenantID string) error {
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenants WHERE id = $1)`, tenantID).Scan(&exists); err != nil {
+		return errs.Internal(err)
+	}
+	if !exists {
+		return errNotFound("tenant")
+	}
+	return nil
+}
