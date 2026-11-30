@@ -1141,6 +1141,7 @@ paths:
               properties:
                 name: { type: string, maxLength: 100 }
                 type: { type: string, enum: [grid, kanban, calendar, gantt, form] }
+                visibility: { type: string, enum: [public, personal], default: public }
                 config: { $ref: '#/components/schemas/ViewConfig' }
       responses:
         '201':
@@ -1148,7 +1149,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/View' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        M1 只接受 grid 视图；kanban/calendar/gantt/form 返回 422
+        validation.view_type_unsupported。visibility 只接受 public/personal，
+        restricted 返回 422 validation.view_visibility_unsupported；group 或 form
+        非空返回 422 validation.view_config_unsupported。视图数超限返回 409
+        limit.view_count_exceeded，表内活跃视图名重复返回 409 view.name_conflict。
   /views/{view_id}:
     parameters:
       - $ref: '#/components/parameters/ViewId'
@@ -1174,20 +1184,30 @@ paths:
               properties:
                 name: { type: string, maxLength: 100 }
                 config: { $ref: '#/components/schemas/ViewConfig' }
-                version: { type: integer, description: '并发编辑时必填' }
+                version: { type: integer, description: '并发编辑时携带；不匹配返回 409 view.version_conflict' }
       responses:
         '200':
           description: 更新后视图
           content:
             application/json:
               schema: { $ref: '#/components/schemas/View' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        请求中出现的配置小节整体替换，未出现的小节保持不变；name 独立更新。每次成功
+        更新版本加一并写审计；表内活跃视图名重复返回 409 view.name_conflict。
     delete:
       tags: [views]
       summary: 删除视图（保留至少一个）
       responses:
         '204': { description: 已删除 }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+      description: >-
+        删除为软删除，不级联记录；删除表内最后一个活跃视图返回 409 view.last_view。
   /views/{view_id}/duplicate:
     parameters:
       - $ref: '#/components/parameters/ViewId'
@@ -1223,7 +1243,22 @@ paths:
                     items: { $ref: '#/components/schemas/Record' }
                   total: { type: integer }
                   next_cursor: { type: string }
+                  warnings:
+                    type: array
+                    description: '已删除字段被忽略时的降级说明；权限裁剪不产生 warning'
+                    items:
+                      type: object
+                      properties:
+                        field: { type: string }
+                        code: { type: string, example: view.field_deleted }
+                        message: { type: string }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        视图筛选与行级谓词以 AND 叠加：视图只能收窄权限、不能放大。字段为“视图可见
+        字段 ∩ 权限可读”，隐藏字段不返回且不写入 fields_omitted。视图配置引用了
+        当前调用者不可读的字段返回 403 field.forbidden。
   /views/{view_id}/form:
     parameters:
       - $ref: '#/components/parameters/ViewId'
@@ -3332,7 +3367,11 @@ components:
         name: { type: string }
         type: { type: string, enum: [grid, kanban, calendar, gantt, form] }
         visibility: { type: string, enum: [public, personal, restricted] }
+        created_by: { type: string, nullable: true, description: '创建者；个人视图仅创建者可见' }
         config: { $ref: '#/components/schemas/ViewConfig' }
+        version: { type: integer, description: '乐观锁版本；PATCH 携带不匹配的版本返回 409 view.version_conflict' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     FormConfig:
       type: object
       properties:
