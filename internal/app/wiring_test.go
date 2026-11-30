@@ -19,6 +19,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/policy"
+	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/testutil"
 	"github.com/go-chi/chi/v5"
 )
@@ -51,6 +52,7 @@ func TestAuthTenantWiring(t *testing.T) {
 	checkers := data.NewCheckers(pool)
 	pol := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, CacheTTL: 5 * time.Second, Fields: checkers, Resources: checkers})
 	dataSvc := data.New(data.Deps{Pool: pool, Audit: auditSvc, Log: log, Policy: pol, Config: cfgSvc})
+	recordsSvc := records.New(records.Deps{Pool: pool, Audit: auditSvc, Alert: auditSvc, Log: log, Policy: pol, Config: cfgSvc, Tables: dataSvc})
 	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log, Apps: dataSvc, Limits: limitsAdapter{svc: cfgSvc}})
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
@@ -67,6 +69,7 @@ func TestAuthTenantWiring(t *testing.T) {
 		ident.Mount(v1)
 		pol.Mount(v1)
 		dataSvc.Mount(v1)
+		recordsSvc.Mount(v1)
 		cfgSvc.Mount(v1)
 		auditSvc.Mount(v1)
 	}
@@ -210,7 +213,23 @@ func TestAuthTenantWiring(t *testing.T) {
 	if table.ID == "" {
 		t.Fatal("table id empty")
 	}
-	doJSON(t, http.MethodPost, ts.URL+"/v1/tables/"+table.ID+"/fields", ownerToken, `{"name":"amount","type":"number"}`, http.StatusCreated, nil)
+	var field struct {
+		ID string `json:"id"`
+	}
+	doJSON(t, http.MethodPost, ts.URL+"/v1/tables/"+table.ID+"/fields", ownerToken, `{"name":"amount","type":"number"}`, http.StatusCreated, &field)
+	if field.ID == "" {
+		t.Fatal("field id empty")
+	}
+	var record struct {
+		ID      string `json:"id"`
+		Version int    `json:"version"`
+	}
+	recBody := `{"data":{"` + field.ID + `":"42"}}`
+	doJSON(t, http.MethodPost, ts.URL+"/v1/tables/"+table.ID+"/records", ownerToken, recBody, http.StatusCreated, &record)
+	if record.ID == "" || record.Version != 1 {
+		t.Fatalf("record: %+v", record)
+	}
+	// Single-record reads arrive with ticket 08; creation is enough here.
 }
 
 func doJSON(t *testing.T, method, url, token, body string, want int, out any) {
