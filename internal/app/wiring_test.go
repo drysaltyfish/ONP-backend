@@ -8,10 +8,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/audit"
+	"github.com/bitnp/onp-backend/internal/collab"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/identity"
@@ -24,6 +26,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/testutil"
 	"github.com/bitnp/onp-backend/internal/views"
 	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
 )
 
 func TestMain(m *testing.M) { testutil.Main(m) }
@@ -65,6 +68,11 @@ func TestAuthTenantWiring(t *testing.T) {
 	viewsSvc := views.New(views.Deps{Pool: pool, Audit: auditSvc, Log: log, Policy: pol, Config: cfgSvc, Records: querySvc})
 	dataSvc.SetHooks(viewsSvc.Hooks())
 	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log, Apps: dataSvc, Limits: limitsAdapter{svc: cfgSvc}})
+	collabSvc := collab.New(collab.Deps{
+		Pool: pool, Log: log, Config: cfgSvc, Tables: dataSvc, Record: recordsSvc, Query: querySvc,
+		Auth: ident.Authenticator(), Alert: auditSvc,
+	})
+	recordsSvc.SetPublisher(collabSvc)
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
@@ -83,12 +91,20 @@ func TestAuthTenantWiring(t *testing.T) {
 		recordsSvc.Mount(v1)
 		querySvc.Mount(v1)
 		viewsSvc.Mount(v1)
+		collabSvc.Mount(v1)
 		cfgSvc.Mount(v1)
 		auditSvc.Mount(v1)
 	}
 	srv := server.New(server.Deps{
 		Config: config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20}, Log: log, Pool: pool,
-		Authenticator: ident.Authenticator(), PublicPaths: ident.PublicPaths(), Mount: mount,
+		Authenticator: ident.Authenticator(),
+		PublicPaths: func(r *http.Request) bool {
+			if ident.PublicPaths()(r) {
+				return true
+			}
+			return r.Method == http.MethodGet && r.URL.Path == "/v1/collab"
+		},
+		Mount:           mount,
 		ExtraMiddleware: []func(http.Handler) http.Handler{cfgSvc.RateLimit()},
 	})
 	ts := httptest.NewServer(srv.Handler)
@@ -283,6 +299,80 @@ func TestAuthTenantWiring(t *testing.T) {
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK || !bytes.Contains(listBody, []byte("items")) {
 		t.Fatalf("list records: %d %s", res.StatusCode, listBody)
+	}
+
+	// Two WebSocket clients converge on the same table sequence.
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/collab?table_id=" + table.ID + "&access_token=" + ownerToken
+	c1, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("collab dial: %v", err)
+	}
+	defer c1.Close()
+	c2, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("collab dial 2: %v", err)
+	}
+	defer c2.Close()
+	deadline := time.Now().Add(20 * time.Second)
+	_ = c1.SetReadDeadline(deadline)
+	_ = c2.SetReadDeadline(deadline)
+	hello1 := waitFrame(t, c1, "hello")
+	hello2 := waitFrame(t, c2, "hello")
+	if hello1["seq"] == nil || hello2["seq"] == nil {
+		t.Fatalf("hello missing seq: %v %v", hello1, hello2)
+	}
+	op := map[string]any{
+		"type": "op", "id": "e2e-op-1", "record_id": record.ID, "field_id": field.ID,
+		"base_version": 1, "value": "43",
+	}
+	if err := c1.WriteMessage(websocket.TextMessage, mustJSON(t, op)); err != nil {
+		t.Fatalf("write op: %v", err)
+	}
+	applied1 := waitFrame(t, c1, "op_applied")
+	applied2 := waitFrame(t, c2, "op_applied")
+	if applied1["seq"] != applied2["seq"] || applied1["version"] != float64(2) {
+		t.Fatalf("op applied mismatch: %v %v", applied1, applied2)
+	}
+	if applied1["value"] != "43" {
+		t.Fatalf("value = %v", applied1["value"])
+	}
+	op2 := map[string]any{
+		"type": "op", "id": "e2e-op-2", "record_id": record.ID, "field_id": field.ID,
+		"base_version": 2, "value": "44",
+	}
+	if err := c2.WriteMessage(websocket.TextMessage, mustJSON(t, op2)); err != nil {
+		t.Fatalf("write op 2: %v", err)
+	}
+	next1 := waitFrame(t, c1, "op_applied")
+	next2 := waitFrame(t, c2, "op_applied")
+	if next1["seq"] != next2["seq"] || next1["seq"].(float64) <= applied1["seq"].(float64) {
+		t.Fatalf("second seq not monotonic: %v %v", next1, next2)
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func waitFrame(t *testing.T, c *websocket.Conn, typ string) map[string]any {
+	t.Helper()
+	for {
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			t.Fatalf("read %s: %v", typ, err)
+		}
+		var frame map[string]any
+		if err := json.Unmarshal(data, &frame); err != nil {
+			t.Fatalf("decode frame: %v (%s)", err, data)
+		}
+		if frame["type"] == typ {
+			return frame
+		}
 	}
 }
 
