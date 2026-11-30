@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/bitnp/onp-backend/internal/data"
@@ -95,7 +96,7 @@ func (n *normalizer) normalize(ctx context.Context, q data.Querier, tenantID str
 			if text, ok := normalized.(string); ok && n.registry.Kind(field.Type) == fieldtype.KindText {
 				if int64(utf8.RuneCountInString(text)) > n.textLimit {
 					out.Diagnostics = append(out.Diagnostics, fieldDiagnostic(fieldID,
-						"must be at most "+itoa64(n.textLimit)+" characters"))
+						"must be at most "+strconv.FormatInt(n.textLimit, 10)+" characters"))
 					continue
 				}
 			}
@@ -198,27 +199,4 @@ func userIDsOf(value any) ([]string, error) {
 	default:
 		return nil, errors.New("records: normalized user value has an unsupported shape")
 	}
-}
-
-// itoa64 renders an int64 without importing strconv in this file.
-func itoa64(n int64) string {
-	if n == 0 {
-		return "0"
-	}
-	negative := n < 0
-	if negative {
-		n = -n
-	}
-	var digits [20]byte
-	pos := len(digits)
-	for n > 0 {
-		pos--
-		digits[pos] = byte('0' + n%10)
-		n /= 10
-	}
-	if negative {
-		pos--
-		digits[pos] = '-'
-	}
-	return string(digits[pos:])
 }

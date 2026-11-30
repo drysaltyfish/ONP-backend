@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -167,14 +168,10 @@ func insertOperations(ctx context.Context, q data.Querier, ops []Operation) erro
 				if column > 0 {
 					builder.WriteString(",")
 				}
-				switch column {
-				case 9, 10:
-					builder.WriteString("$")
-					builder.WriteString(itoa(base + column + 1))
+				builder.WriteString("$")
+				builder.WriteString(strconv.Itoa(base + column + 1))
+				if column == 9 || column == 10 {
 					builder.WriteString("::jsonb")
-				default:
-					builder.WriteString("$")
-					builder.WriteString(itoa(base + column + 1))
 				}
 			}
 			builder.WriteString(")")
@@ -353,20 +350,4 @@ func jsonArg(value any) string {
 		return "{}"
 	}
 	return string(raw)
-}
-
-// itoa is a tiny helper so the insert builder does not pull in strconv at the
-// call site.
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits [20]byte
-	pos := len(digits)
-	for n > 0 {
-		pos--
-		digits[pos] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(digits[pos:])
 }

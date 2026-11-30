@@ -28,7 +28,6 @@ import (
 type TableStore interface {
 	LockTable(ctx context.Context, q data.Querier, tenantID, tableID string) (data.Table, error)
 	FieldsForTable(ctx context.Context, q data.Querier, tableID string) ([]data.Field, error)
-	Field(ctx context.Context, q data.Querier, tenantID, tableID, fieldID string) (data.Field, error)
 }
 
 // Deps is the composition input of the record service.
