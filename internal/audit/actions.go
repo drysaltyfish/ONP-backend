@@ -141,6 +141,11 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "role.delete", ResourceType: "role", Fields: []string{"name"}},
 		ActionSpec{Name: "binding.add", ResourceType: "role_binding", Fields: []string{"role_id", "subject_type", "subject_id", "resource_type", "resource_id"}},
 		ActionSpec{Name: "binding.remove", ResourceType: "role_binding", Fields: []string{"role_id", "subject_type", "subject_id", "resource_type", "resource_id"}},
+		// The policy slice names its binding events role.binding.*; the
+		// binding.add/remove entries above are kept for compatibility.
+		ActionSpec{Name: "role.binding.create", ResourceType: "role_binding", Fields: []string{"app_id", "role_id", "principal_type", "principal_id", "resource_type", "resource_id"}},
+		ActionSpec{Name: "role.binding.delete", ResourceType: "role_binding", Fields: []string{"app_id", "role_id", "principal_type", "principal_id", "resource_type", "resource_id"}},
+		ActionSpec{Name: "config.write", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
 		ActionSpec{Name: "config.update", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
 		ActionSpec{Name: "config.rollback", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
 		ActionSpec{Name: "record.create", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields"}},
@@ -159,6 +164,8 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "field.update", ResourceType: "field", Fields: []string{"table_id", "name", "type"}},
 		ActionSpec{Name: "field.delete", ResourceType: "field", Fields: []string{"table_id", "name"}},
 		ActionSpec{Name: "field.restore", ResourceType: "field", Fields: []string{"table_id", "name"}},
+		ActionSpec{Name: "field.convert", ResourceType: "field", Fields: []string{"table_id", "name", "type", "from_type", "to_type"}},
+		ActionSpec{Name: "field.reorder", ResourceType: "field", Fields: []string{"table_id", "field_ids"}},
 		ActionSpec{Name: "view.create", ResourceType: "view", Fields: []string{"table_id", "name", "type"}},
 		ActionSpec{Name: "view.update", ResourceType: "view", Fields: []string{"table_id", "name"}},
 		ActionSpec{Name: "view.delete", ResourceType: "view", Fields: []string{"table_id", "name"}},

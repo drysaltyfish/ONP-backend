@@ -690,6 +690,20 @@ paths:
       summary: 软删除表
       responses:
         '204': { description: 已删除 }
+  /tables/{table_id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [tables]
+      summary: 恢复被删除的数据表（30 天内）
+      responses:
+        '200':
+          description: 恢复后表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Table' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /tables/{table_id}/fields:
     parameters:
       - $ref: '#/components/parameters/TableId'
@@ -777,6 +791,21 @@ paths:
       summary: 删除字段（值归档 30 天）
       responses:
         '204': { description: 已删除 }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /tables/{table_id}/fields/{field_id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+      - $ref: '#/components/parameters/FieldId'
+    post:
+      tags: [fields]
+      summary: 恢复被删除的字段（30 天内，含归档值）
+      responses:
+        '200':
+          description: 恢复后字段
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Field' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
   /tables/{table_id}/fields/reorder:
     parameters:
