@@ -1,6 +1,6 @@
 # ONP-backend
 
-维枢表格（Online N-Dimensional Platform）后端。M1 提供身份与租户、权限、数据模型、记录与查询、表格视图、实时协同、审计与平台配置。
+维枢表格（Online N-Dimensional Platform）后端（Go 1.25 + PostgreSQL 16）。M1 提供身份与租户、权限、数据模型、记录与查询、表格视图、实时协同、审计与平台配置。
 
 ## 快速开始
 
