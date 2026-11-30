@@ -42,7 +42,11 @@ type session struct {
 	cursors *cursorThrottle
 	out     *sendQueue
 
-	helloSeq  int64
+	helloSeq int64
+	// lastSeq is the last operation sequence delivered to this connection. It
+	// is diagnostic only (the client drives catch-up); the hub keeps delivery
+	// ordered, so it never goes backwards.
+	lastSeq   atomic.Int64
 	helloed   atomic.Bool
 	presence  atomic.Value // string
 	done      chan struct{}
@@ -168,6 +172,27 @@ func (s *session) closeWith(closeCode int, reason, code, message string) {
 	case <-time.After(2 * time.Second):
 		s.shutdown()
 	}
+}
+
+// reportDrops records transient frames dropped under backpressure when the
+// connection ends, so the counter reaches the alert source instead of
+// disappearing with the session.
+func (s *session) reportDrops() {
+	dropped, overflows := s.out.stats()
+	if dropped == 0 && overflows == 0 {
+		return
+	}
+	s.svc.log.WarnContext(s.ctx, "collab session ended with a backlog",
+		"table_id", s.tableID, "session_id", s.id, "dropped", dropped, "overflows", overflows,
+		"last_seq", s.lastSeq.Load())
+	s.svc.alert.Emit(s.ctx, ports.AlertEvent{
+		TenantID: s.tenantID, Level: "warn", Source: "collab.backpressure",
+		Summary: "a collaboration connection dropped transient frames",
+		Context: map[string]any{
+			"table_id": s.tableID, "session_id": s.id, "dropped": dropped,
+			"overflows": overflows, "last_seq": s.lastSeq.Load(),
+		},
+	})
 }
 
 // onOverflow records a backpressure event and closes the connection with 1013.
