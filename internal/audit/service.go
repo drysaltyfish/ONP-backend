@@ -261,12 +261,10 @@ func (s *Service) retentionLoop(ctx context.Context) {
 // POST /admin/audit/exports stays unmounted until the M2 task framework;
 // the router therefore answers 404 for it.
 func (s *Service) Mount(r chi.Router) {
-	r.Route("/admin", func(r chi.Router) {
-		r.Get("/audit", s.handleListAudit)
-		r.Get("/audit/export", s.handleExportAudit)
-		r.Get("/alerts", s.handleListAlerts)
-		r.Post("/alerts/{alert_id}:ack", s.handleAckAlert)
-	})
+	r.Get("/admin/audit", s.handleListAudit)
+	r.Get("/admin/audit/export", s.handleExportAudit)
+	r.Get("/admin/alerts", s.handleListAlerts)
+	r.Post("/admin/alerts/{alert_id}:ack", s.handleAckAlert)
 }
 
 func marshalSummary(value any) (json.RawMessage, error) {
