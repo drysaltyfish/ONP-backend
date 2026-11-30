@@ -81,6 +81,7 @@ func (s *Service) handleHandshake(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		s.removeSession(sess)
 		s.release(sess.tenantID)
+		sess.reportDrops()
 	}()
 	hello, err := encode(helloFrame{
 		Type: FrameHello, TableID: table.ID, Seq: table.Seq, SessionID: sess.id,

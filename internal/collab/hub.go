@@ -439,7 +439,7 @@ func (s *Service) submit(tableID string, seq int64, data []byte) error {
 		}
 		return nil
 	}
-	err := s.deliverLocked(h, data)
+	err := s.deliverLocked(h, seq, data)
 	h.next++
 	for {
 		next, ok := h.pending[h.next]
@@ -447,7 +447,7 @@ func (s *Service) submit(tableID string, seq int64, data []byte) error {
 			break
 		}
 		delete(h.pending, h.next)
-		if e := s.deliverLocked(h, next); e != nil && err == nil {
+		if e := s.deliverLocked(h, h.next, next); e != nil && err == nil {
 			err = e
 		}
 		h.next++
@@ -491,16 +491,19 @@ func (s *Service) flushGap(tableID string) {
 			break
 		}
 		delete(h.pending, h.next)
-		_ = s.deliverLocked(h, data)
+		_ = s.deliverLocked(h, h.next, data)
 		h.next++
 	}
 	s.stopTimerLocked(h)
 }
 
 // deliverLocked queues one encoded operation frame for every subscriber.
-func (s *Service) deliverLocked(h *tableHub, data []byte) error {
+func (s *Service) deliverLocked(h *tableHub, seq int64, data []byte) error {
 	overflow := false
 	for _, sess := range h.subs {
+		if seq > sess.lastSeq.Load() {
+			sess.lastSeq.Store(seq)
+		}
 		if sess.pushFrame(data) == queueOverflow {
 			overflow = true
 			sess.onOverflow()
