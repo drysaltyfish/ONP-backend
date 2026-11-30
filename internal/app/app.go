@@ -12,6 +12,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/config"
@@ -26,6 +27,12 @@ import (
 type retentionFunc func() int
 
 func (f retentionFunc) AuditRetentionDays() int { return f() }
+
+type usageFunc func(ctx context.Context, tenantID string) (configsvc.Usage, error)
+
+func (f usageFunc) Usage(ctx context.Context, tenantID string) (configsvc.Usage, error) {
+	return f(ctx, tenantID)
+}
 
 // Run boots the process, serving even when migrations fail so that liveness
 // stays 200 while readiness reports 503.
@@ -62,6 +69,7 @@ func Run() error {
 	// A lazy provider breaks the construction cycle without a second config
 	// store.
 	var cfgSvc *configsvc.Service
+	var dataSvc *data.Service
 	auditSvc := audit.New(audit.Deps{
 		Pool:  pool,
 		Log:   log,
@@ -74,14 +82,30 @@ func Run() error {
 			return int(cfgSvc.Limits().Limit("", configsvc.KeyAuditRetentionDays))
 		}),
 	})
-	cfgSvc = configsvc.New(configsvc.Deps{Pool: pool, Audit: auditSvc, Log: log, Clock: clk})
+	cfgSvc = configsvc.New(configsvc.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk,
+		Usage: usageFunc(func(ctx context.Context, tenantID string) (configsvc.Usage, error) {
+			if dataSvc == nil {
+				return configsvc.Usage{}, nil
+			}
+			return dataSvc.Usage(ctx, tenantID)
+		}),
+	})
 	signer, err := identity.NewSigner(cfg.JWTSecret)
 	if err != nil {
 		return err
 	}
-	policySvc := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, CacheTTL: 5 * time.Second})
+	checkers := data.NewCheckers(pool)
+	policySvc := policy.New(policy.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, CacheTTL: 5 * time.Second,
+		Fields: checkers, Resources: checkers,
+	})
+	dataSvc = data.New(data.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
+		Policy: policySvc, Config: cfgSvc,
+	})
 	ident := identity.New(identity.Deps{
-		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer,
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
 		GroupGuard: func(ctx context.Context, tenantID, groupID string) error {
 			bound, err := policySvc.GroupBound(ctx, tenantID, groupID)
 			if err != nil {
@@ -106,6 +130,21 @@ func Run() error {
 	defer auditSvc.Close()
 	cfgSvc.Start(ctx)
 	defer cfgSvc.Close()
+	go func() {
+		// Retention cleanup for soft-deleted applications/tables/fields.
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			if _, err := dataSvc.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
+				log.WarnContext(ctx, "data retention purge failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 
 	if migrationErr == nil {
 		if _, berr := ident.Bootstrap(ctx, cfg.BootstrapUsername, cfg.BootstrapEmail, cfg.BootstrapPassword); berr != nil {
@@ -122,6 +161,7 @@ func Run() error {
 	mount := func(v1 chi.Router) {
 		ident.Mount(v1)
 		policySvc.Mount(v1)
+		dataSvc.Mount(v1)
 		cfgSvc.Mount(v1)
 		auditSvc.Mount(v1)
 	}
