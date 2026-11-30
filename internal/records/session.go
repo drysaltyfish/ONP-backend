@@ -47,6 +47,9 @@ type writeSession struct {
 	autoPool []int64
 
 	writable map[string]struct{}
+	// fieldCheck is the prepared database-backed value validation of this
+	// transaction (ticket 11 link targets); nil when no field type needs one.
+	fieldCheck FieldValueCheck
 }
 
 // runWrite executes fn inside one write transaction and commits it. Any error
@@ -57,7 +60,14 @@ type writeSession struct {
 // it waits for the table row lock, so issuing a second pool query from inside
 // it would deadlock the pool under concurrent writes.
 func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Permission, fn func(*writeSession) error) error {
-	sub, _, _, desc, err := s.writeContext(ctx, tableID, perm)
+	sub, table, definitions, desc, err := s.writeContext(ctx, tableID, perm)
+	if err != nil {
+		return err
+	}
+	// The database-backed value check is prepared before the transaction opens:
+	// it resolves authorization with the pool, which a write transaction holding
+	// the table row lock must never do.
+	check, err := s.prepareFieldValues(ctx, table, definitions.list)
 	if err != nil {
 		return err
 	}
@@ -81,7 +91,7 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 	}
 	sess := &writeSession{
 		s: s, tx: tx, table: locked, set: set, sub: sub, desc: desc, now: s.now(),
-		requestID: reqctx.RequestID(ctx), writable: writable,
+		requestID: reqctx.RequestID(ctx), writable: writable, fieldCheck: check,
 	}
 	if err := fn(sess); err != nil {
 		return err

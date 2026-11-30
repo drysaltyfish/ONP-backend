@@ -29,6 +29,9 @@ func (sess *writeSession) createOne(ctx context.Context, writes map[string]any) 
 	if diags := checkRequired(sess.set, normalized, true); len(diags) > 0 {
 		return Record{}, errValidation("record is invalid", diags)
 	}
+	if err := sess.validateFieldValues(ctx, normalized); err != nil {
+		return Record{}, err
+	}
 	cellData := make(map[string]any, len(normalized)+4)
 	for fieldID, value := range normalized {
 		cellData[fieldID] = value
@@ -140,6 +143,15 @@ func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes
 		return record, nil
 	}
 	sort.Strings(changed)
+	// Only the values this update actually writes are re-validated, so echoing
+	// an unchanged (possibly dangling) link value back does not fail the write.
+	submitted := make(map[string]any, len(changed))
+	for _, fieldID := range changed {
+		submitted[fieldID] = merged[fieldID]
+	}
+	if err := sess.validateFieldValues(ctx, submitted); err != nil {
+		return Record{}, err
+	}
 	if !sess.matchesRow(merged) {
 		return Record{}, errRowForbidden()
 	}
