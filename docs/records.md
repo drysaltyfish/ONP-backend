@@ -95,9 +95,21 @@ GetRecord(ctx, tableID, recordID string) (Record, error)
 recordsSvc := records.New(records.Deps{
     Pool: pool, Clock: clk, IDs: ids, Audit: auditSvc, Alert: auditSvc, Log: log,
     Policy: policySvc, Config: cfgSvc, Tables: dataSvc,
-    Publisher: collabSvc, // 10 落地前留空即 NopPublisher
+    // Publisher 留空即 NopPublisher；10 在构造后注入协同中心。
 })
-// mount: recordsSvc.Mount(v1)
+collabSvc := collab.New(collab.Deps{
+    Pool: pool, Log: log, Clock: clk, IDs: ids, Config: cfgSvc,
+    Tables: dataSvc, Record: recordsSvc, Query: querySvc,
+    Auth: ident.Authenticator(), Alert: auditSvc,
+})
+recordsSvc.SetPublisher(collabSvc) // REST 写入同样向同表订阅者广播 op_applied
+// mount: recordsSvc.Mount(v1); collabSvc.Mount(v1)
+// PublicPaths 需放行 GET /v1/collab（握手自己认证，失败一律 403 不升级）
+// 停机顺序：先 collabSvc.Close()（1001 关闭会话），再 srv.Shutdown(ctx)。
+
+M1 的协同广播是**进程内单实例**实现：多实例部署时，同一表连接不同实例的两个客户端只有通过
+`resume` 才能看到对方实例写入的增量；跨实例实时广播需要替换 Publisher 实现（Redis/NATS），
+见 docs/api/collab-protocol.md。
 ```
 
 `Tables` 只需要 `LockTable`、`FieldsForTable`、`Field` 三个方法，`*data.Service` 已实现。

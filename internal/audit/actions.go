@@ -149,7 +149,7 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "config.update", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
 		ActionSpec{Name: "config.rollback", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
 		ActionSpec{Name: "record.create", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields"}},
-		ActionSpec{Name: "record.update", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields", "version"}},
+		ActionSpec{Name: "record.update", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields", "version", "previous_value", "value"}},
 		ActionSpec{Name: "record.delete", ResourceType: "record", Fields: []string{"table_id", "record_id", "reason", "status"}},
 		ActionSpec{Name: "record.restore", ResourceType: "record", Fields: []string{"table_id", "record_id", "reason", "status"}},
 		ActionSpec{Name: "app.create", ResourceType: "app", Fields: []string{"name"}},

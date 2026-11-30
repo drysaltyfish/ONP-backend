@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/audit"
+	"github.com/bitnp/onp-backend/internal/collab"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
@@ -84,6 +85,7 @@ func Run() error {
 	// store.
 	var cfgSvc *configsvc.Service
 	var dataSvc *data.Service
+	var collabSvc *collab.Service
 	auditSvc := audit.New(audit.Deps{
 		Pool:  pool,
 		Log:   log,
@@ -102,7 +104,15 @@ func Run() error {
 			if dataSvc == nil {
 				return configsvc.Usage{}, nil
 			}
-			return dataSvc.Usage(ctx, tenantID)
+			usage, err := dataSvc.Usage(ctx, tenantID)
+			if err != nil {
+				return usage, err
+			}
+			if collabSvc != nil {
+				// Live collaboration connections are counted by the channel.
+				usage.CollabConnections = collabSvc.Connections(tenantID)
+			}
+			return usage, nil
 		}),
 	})
 	signer, err := identity.NewSigner(cfg.JWTSecret)
@@ -168,12 +178,27 @@ func Run() error {
 		},
 	})
 
+	// The collaboration channel reuses the record write path (ApplyCell) and
+	// the query snapshot entry; it owns only the WebSocket transport and the
+	// in-process fan-out. M1 broadcasts in-process only: a multi-instance
+	// deployment needs a different Publisher (see docs/api/collab-protocol.md).
+	collabSvc = collab.New(collab.Deps{
+		Pool: pool, Log: log, Clock: clk, IDs: ids, Config: cfgSvc,
+		Tables: dataSvc, Record: recordsSvc, Query: querySvc,
+		Auth: ident.Authenticator(), Alert: auditSvc,
+	})
+	recordsSvc.SetPublisher(collabSvc)
+
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
 	bus.Subscribe(policy.EventAuthChanged, policySvc.OnEvent)
 	bus.Subscribe(policy.EventAuthzChanged, policySvc.OnEvent)
 	bus.Subscribe(configsvc.EventConfigChanged, cfgSvc.OnEvent)
+	// Subscribed after the policy service so a revoked grant is already
+	// dropped from that cache when the channel re-decides a session.
+	bus.Subscribe(identity.EventAuthzChanged, collabSvc.OnEvent)
+	bus.Subscribe(identity.EventAuthChanged, collabSvc.OnEvent)
 	bus.Start(ctx)
 	defer bus.Close()
 	auditSvc.Start(ctx)
@@ -215,12 +240,21 @@ func Run() error {
 		recordsSvc.Mount(v1)
 		querySvc.Mount(v1)
 		viewsSvc.Mount(v1)
+		collabSvc.Mount(v1)
 		cfgSvc.Mount(v1)
 		auditSvc.Mount(v1)
 	}
+	// The collaboration handshake authenticates itself so that every failure
+	// (a missing token included) answers 403 without upgrading the connection.
+	publicPaths := func(r *http.Request) bool {
+		if ident.PublicPaths()(r) {
+			return true
+		}
+		return r.Method == http.MethodGet && r.URL.Path == "/v1/collab"
+	}
 	srv := server.New(server.Deps{
 		Config: cfg, Log: log, Pool: pool, Bus: bus, Audit: auditSvc, Alert: auditSvc, Ready: ready,
-		Authenticator: ident.Authenticator(), PublicPaths: ident.PublicPaths(), Mount: mount,
+		Authenticator: ident.Authenticator(), PublicPaths: publicPaths, Mount: mount,
 		ExtraMiddleware: []func(http.Handler) http.Handler{cfgSvc.RateLimit()},
 	})
 	errCh := make(chan error, 1)
@@ -235,6 +269,10 @@ func Run() error {
 	case err := <-errCh:
 		return err
 	}
+	// Close the WebSocket sessions before waiting for the HTTP server: a
+	// hijacked connection is not counted by Shutdown and its handler would
+	// otherwise block the graceful path.
+	collabSvc.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)

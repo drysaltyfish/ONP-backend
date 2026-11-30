@@ -153,10 +153,19 @@ func (sess *writeSession) applyCell(ctx context.Context, req ApplyCellRequest, m
 		Kind: OpCellWrite, Before: previous, After: value,
 		ClientOpID: req.ClientOpID, Overwritten: overwritten,
 	})
-	sess.addAudit("record.update",
-		map[string]any{"table_id": sess.table.ID, "record_id": record.ID, "fields": []string{req.FieldID}, "version": oldVersion},
-		map[string]any{"table_id": sess.table.ID, "record_id": record.ID, "fields": []string{req.FieldID}, "version": record.Version},
-		record.ID)
+	beforeSummary := map[string]any{
+		"table_id": sess.table.ID, "record_id": record.ID, "fields": []string{req.FieldID}, "version": oldVersion,
+	}
+	afterSummary := map[string]any{
+		"table_id": sess.table.ID, "record_id": record.ID, "fields": []string{req.FieldID}, "version": record.Version,
+	}
+	if mode == CellLWW {
+		// The collaboration channel overwrites without a conflict, so the value
+		// it replaced must stay auditable (spec.md §8, ticket 10).
+		beforeSummary["previous_value"] = previous
+		afterSummary["value"] = value
+	}
+	sess.addAudit("record.update", beforeSummary, afterSummary, record.ID)
 	return ApplyCellResult{
 		TableID: sess.table.ID, RecordID: record.ID, FieldID: req.FieldID,
 		Value: value, PreviousValue: previous, Overwritten: overwritten,
