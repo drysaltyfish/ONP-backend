@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/policy"
 )
 
@@ -76,28 +75,6 @@ func (s *Service) RestoreRecord(ctx context.Context, tableID, recordID string) (
 		return Record{}, err
 	}
 	return out, nil
-}
-
-// GetRecord is the read entry later slices reuse: it authorizes record:read,
-// hides a row outside the caller's read scope as 404 (existence is not leaked)
-// and trims the fields the caller may not read.
-func (s *Service) GetRecord(ctx context.Context, tableID, recordID string) (Record, error) {
-	sub, table, set, desc, err := s.readContext(ctx, tableID, policy.PermRecordRead)
-	if err != nil {
-		return Record{}, err
-	}
-	record, err := recordByID(ctx, s.pool, sub.TenantID, table.ID, recordID, false)
-	if err != nil {
-		if isNoRows(err) {
-			return Record{}, errNotFound("record")
-		}
-		return Record{}, errs.Internal(err)
-	}
-	if !matchesPredicate(s.registry, set.byID, record.Data, desc.RowPredicate) {
-		return Record{}, errNotFound("record")
-	}
-	sess := &writeSession{s: s, table: table, set: set, sub: sub, desc: desc}
-	return sess.render(record), nil
 }
 
 // readContext resolves the caller, the active table, its fields and the
