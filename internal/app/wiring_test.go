@@ -22,6 +22,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/testutil"
+	"github.com/bitnp/onp-backend/internal/views"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -61,6 +62,8 @@ func TestAuthTenantWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	viewsSvc := views.New(views.Deps{Pool: pool, Audit: auditSvc, Log: log, Policy: pol, Config: cfgSvc, Records: querySvc})
+	dataSvc.SetHooks(viewsSvc.Hooks())
 	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log, Apps: dataSvc, Limits: limitsAdapter{svc: cfgSvc}})
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
@@ -79,6 +82,7 @@ func TestAuthTenantWiring(t *testing.T) {
 		dataSvc.Mount(v1)
 		recordsSvc.Mount(v1)
 		querySvc.Mount(v1)
+		viewsSvc.Mount(v1)
 		cfgSvc.Mount(v1)
 		auditSvc.Mount(v1)
 	}
@@ -237,6 +241,26 @@ func TestAuthTenantWiring(t *testing.T) {
 	doJSON(t, http.MethodPost, ts.URL+"/v1/tables/"+table.ID+"/records", ownerToken, recBody, http.StatusCreated, &record)
 	if record.ID == "" || record.Version != 1 {
 		t.Fatalf("record: %+v", record)
+	}
+	var viewList struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	doJSON(t, http.MethodGet, ts.URL+"/v1/tables/"+table.ID+"/views", ownerToken, "", http.StatusOK, &viewList)
+	if len(viewList.Items) == 0 {
+		t.Fatal("default view missing")
+	}
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/v1/views/"+viewList.Items[0].ID+"/records", nil)
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewBody, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || !bytes.Contains(viewBody, []byte("items")) {
+		t.Fatalf("view records: %d %s", res.StatusCode, viewBody)
 	}
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/v1/tables/"+table.ID+"/records/"+record.ID, nil)
 	req.Header.Set("Authorization", "Bearer "+ownerToken)
