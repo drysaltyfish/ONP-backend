@@ -1,12 +1,9 @@
 package records_test
 
 import (
-	"context"
 	"net/http"
 	"testing"
 
-	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/records"
 )
 
@@ -105,7 +102,3 @@ func TestBroadcastCarriesDeleteAndRestoreEvents(t *testing.T) {
 		t.Fatalf("sequence not contiguous: %d then %d", events[0].Seq, events[1].Seq)
 	}
 }
-
-var _ = context.Background
-var _ = data.FieldInput{}
-var _ = fieldtype.Text
