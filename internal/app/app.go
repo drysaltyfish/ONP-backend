@@ -23,6 +23,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
+	"github.com/bitnp/onp-backend/internal/views"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -125,6 +126,11 @@ func Run() error {
 	if err != nil {
 		return err
 	}
+	viewsSvc := views.New(views.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
+		Policy: policySvc, Config: cfgSvc, Records: querySvc,
+	})
+	dataSvc.SetHooks(viewsSvc.Hooks())
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
 		Limits: limitsAdapter{svc: cfgSvc},
@@ -186,6 +192,7 @@ func Run() error {
 		dataSvc.Mount(v1)
 		recordsSvc.Mount(v1)
 		querySvc.Mount(v1)
+		viewsSvc.Mount(v1)
 		cfgSvc.Mount(v1)
 		auditSvc.Mount(v1)
 	}
