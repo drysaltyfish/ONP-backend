@@ -19,6 +19,11 @@ const (
 	CreatedBy    Type = "created_by"
 	UpdatedTime  Type = "updated_time"
 	UpdatedBy    Type = "updated_by"
+	// Link is the single-value relation field ticket 11 registers through the
+	// public Register seam. It is not part of m1Types: the process registry gets
+	// it during composition, which is what keeps "the fourteen M1 types" and
+	// "the types this build knows" separate.
+	Link Type = "link"
 )
 
 var m1Types = []Type{
@@ -66,6 +71,8 @@ const (
 	KindUserIDs   ValueKind = "user_ids"
 	KindInteger   ValueKind = "integer"
 	KindTimestamp ValueKind = "timestamp"
+	// KindLinkID is the stored shape of a link cell: one target record ID.
+	KindLinkID ValueKind = "link_id"
 )
 
 // IndexKind is the expression-index strategy of a field type.

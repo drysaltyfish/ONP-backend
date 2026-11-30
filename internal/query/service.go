@@ -45,7 +45,14 @@ func (s *Service) pageScope(ctx context.Context, q data.Querier, scope records.R
 		s.log.WarnContext(ctx, "record query sorts an unindexed field",
 			"table_id", scope.Table.ID, "fields", built.degraded)
 	}
-	return s.run(ctx, q, built, cat, selection, mask)
+	page, err := s.run(ctx, q, built, cat, selection, mask)
+	if err != nil {
+		return Page{}, err
+	}
+	if err := s.decorate(ctx, scope.Table, scope.Fields, page.Items); err != nil {
+		return Page{}, err
+	}
+	return page, nil
 }
 
 // GetRecord reads one record with an optional explicit field selection. A field
@@ -65,7 +72,11 @@ func (s *Service) GetRecord(ctx context.Context, tableID, recordID string, field
 	if err != nil {
 		return records.Record{}, err
 	}
-	return narrow(record, selection, nil), nil
+	items := []records.Record{narrow(record, selection, nil)}
+	if err := s.decorate(ctx, scope.Table, scope.Fields, items); err != nil {
+		return records.Record{}, err
+	}
+	return items[0], nil
 }
 
 // selection validates the strict field selection of a request. nil means "every

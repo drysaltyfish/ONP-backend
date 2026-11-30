@@ -14,7 +14,9 @@ import (
 	"github.com/bitnp/onp-backend/internal/collab"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/identity"
+	"github.com/bitnp/onp-backend/internal/link"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/config"
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -24,6 +26,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
+	"github.com/bitnp/onp-backend/internal/views"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -121,6 +124,12 @@ func Run() error {
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, CacheTTL: 5 * time.Second,
 		Fields: checkers, Resources: checkers,
 	})
+	// The link field type is registered through the public field type seam
+	// before the services that default to the process registry are built, so
+	// property validation, value normalization and the index strategy all see it.
+	if err := link.Install(); err != nil {
+		return err
+	}
 	dataSvc = data.New(data.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
 		Policy: policySvc, Config: cfgSvc,
@@ -129,12 +138,31 @@ func Run() error {
 		Pool: pool, Audit: auditSvc, Alert: auditSvc, Log: log, Clock: clk, IDs: ids,
 		Policy: policySvc, Config: cfgSvc, Tables: dataSvc,
 	})
+	// Link targets are validated against the database inside the write
+	// transaction (existence, deletion, tenant/application and row scope).
+	linkValidator := link.NewFieldValidator()
+	recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
+		Registry: fieldtype.Default(), Targets: recordsSvc,
+	}))
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc, CursorSecret: cfg.CursorSecret,
+		// Link cells are returned as {id,label,dangling} on every read path.
+		Decorator: link.NewDecorator(link.Deps{
+			Registry: fieldtype.Default(), Targets: recordsSvc, Querier: pool,
+		}),
 	})
 	if err != nil {
 		return err
 	}
+	viewsSvc := views.New(views.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
+		Policy: policySvc, Config: cfgSvc, Records: querySvc,
+	})
+	// The data-model hooks are a struct of function fields: every slice fills its
+	// own member, so the view hooks and the link field validator coexist.
+	hooks := viewsSvc.Hooks()
+	hooks.ValidateField = linkValidator.ValidateField
+	dataSvc.SetHooks(hooks)
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
 		Limits: limitsAdapter{svc: cfgSvc},
@@ -211,6 +239,7 @@ func Run() error {
 		dataSvc.Mount(v1)
 		recordsSvc.Mount(v1)
 		querySvc.Mount(v1)
+		viewsSvc.Mount(v1)
 		collabSvc.Mount(v1)
 		cfgSvc.Mount(v1)
 		auditSvc.Mount(v1)
