@@ -1,0 +1,889 @@
+# 维枢表格 后端功能规格（FEATURES）
+
+- **版本**：0.1（草稿，随里程碑实现持续修订）
+- **适用仓库**：`ONP-backend`（Go + PostgreSQL，docker-compose 部署）
+- **文档地位**：本文件是本项目**唯一**的功能契约来源；术语以 [GLOSSARY.md](./GLOSSARY.md) 为准，架构决策见 [docs/adr/](./docs/adr/)。
+- **不在本文档**：前端视觉与交互细节、商业化定价与套餐、飞书产品对照（对照材料见 `docs/reference/feishu-bitable/`，仅作参考）。
+
+## 0. 阅读指引
+
+| 你想知道 | 去哪看 |
+|---|---|
+| 这东西到底是什么 | §1 定位 |
+| 系统的核心对象与关系 | §3 领域模型 |
+| 先做什么、后做什么 | §4 里程碑 |
+| 接口怎么调、错误怎么判 | §5 API 约定 + `docs/api/openapi.yaml` |
+| 功能逐条验收标准 | §8 起的各能力域 |
+| 上限、性能、审计、日志 | §6 非功能与平台约束 |
+| 哪些暂时不做 | §7 未排期与明确不做 |
+
+**功能条目格式**：每条功能用固定结构书写——`里程碑`（交付批次）、`行为`（做什么）、`验收`（Given/When/Then）、`API`（端点）、`数据`（涉及实体）、`权限/限额/错误`（越权、上限、失败语义）。功能编号 `F-<域>-NNN` 稳定不变，删除的功能标记为“已废弃”而不复用编号。
+
+**状态标记**：`M1`–`M5` 表示所属里程碑；`未排期` 表示已明确要支持但暂不承诺交付时间；`不做` 表示明确不实现。
+
+---
+
+## 1. 定位
+
+维枢表格是 ONP 平台的核心产品形态：一个可自托管的协作型多维数据平台。它把「结构化数据 + 多视图呈现 + 实时多人协作 + 可视化流程 + 行级权限」放在同一个数据模型里，让业务人员用表的方式搭出自己的系统，而不需要写代码。
+
+**目标用户**：需要一个内部业务系统、但不想采购或开发整套 B 端软件的团队；以及希望数据留在自己机房的组织。
+
+**三条产品边界**：
+
+1. **数据自主**：单机 docker-compose 可完整运行，不依赖任何外部 SaaS。
+2. **协作优先**：多人同时编辑是基本能力，不是增值项——这也是 M1 必须先交付协同的原因。
+3. **后端可被替换**：所有能力都通过 HTTP API 暴露，前端（Web/桌面/移动）不在本仓库范围内。
+
+---
+
+## 2. 设计原则
+
+这些原则来自项目立项要求，实现时逐条对照：
+
+1. **权限分离**：认证（是谁）与授权（能干什么）解耦；所有资源访问经统一策略层判定，不在 handler 里散写 if。
+2. **OIDC 就绪**：M1 用本地账号，但用户模型预留 `external_id`/`idp`；接入 Keycloak 时只替换认证中间件，权限判定层不动。
+3. **单文件可读**：单个 Go 文件 200–500 行为宜，硬上限 1000 行；拆分以职责为界，不为凑行数增删代码。
+4. **错误分级**：可回退错误 WARN 后回退；不可回退错误 ERROR + 告警事件存档；**禁止静默丢数据**，禁止未捕获 panic 导致进程退出（启动期配置错误除外）。
+5. **日志可复现**：每个请求带 `request_id`，关键状态变更记录前后值与操作者，使问题可从日志完整重放。
+6. **依赖克制**：优先成熟且活跃的库，但不为一个小功能引入庞大依赖。
+7. **配置可热更**：限额、功能开关、Provider 端点走配置表热更新；密钥与连接串走环境变量、重启生效。
+
+---
+
+## 3. 领域模型
+
+实体与关系（术语定义见 `GLOSSARY.md`）：
+
+```mermaid
+erDiagram
+    TENANT ||--o{ USER : contains
+    TENANT ||--o{ GROUP : contains
+    GROUP ||--o{ GROUP_MEMBER : has
+    USER ||--o{ GROUP_MEMBER : joins
+    TENANT ||--o{ APP : owns
+    APP ||--o{ TABLE : contains
+    APP ||--o{ ROLE : defines
+    APP ||--o{ DASHBOARD : contains
+    APP ||--o{ WORKFLOW : contains
+    APP ||--o{ PAGE : contains
+    TABLE ||--o{ FIELD : defines
+    TABLE ||--o{ RECORD : stores
+    TABLE ||--o{ VIEW : presents
+    TABLE ||--o{ COMMENT : discusses
+    RECORD ||--o{ OPERATION : emits
+    ROLE ||--o{ ROLE_BINDING : grants
+    OPERATION }o--|| RECORD : targets
+```
+
+**存储布局**（关键决策见 ADR-0001）：记录值集中存放于 `records.data jsonb`，字段定义独立成表；所有写入经服务端串行化并递增表级 `seq`（ADR-0002）。
+
+**核心不变量**：
+
+- 任何记录必属于且仅属于一个应用与其数据表；跨租户引用一律非法。
+- 字段的 `type` 决定值校验与合并语义；类型变更必须走显式转换，不允许隐式降级丢数据。
+- 每次写入都必须产生一条可审计的协同操作（含操作者、`base_version`、结果）。
+
+---
+
+## 4. 里程碑
+
+按能力纵深切分，每个里程碑交付一个可演示的端到端闭环。
+
+| 里程碑 | 主题 | 完成判据（可演示） | 主要能力域 |
+|---|---|---|---|
+| **M1** | 数据内核与实时协同 | 两个客户端同时编辑同一张表实时可见；越权用户读不到该隐藏的行与字段；审计可还原一次改动 | 身份、数据模型、记录与查询、协同、权限（基座）、视图（最小）、平台（审计/限额） |
+| **M2** | 呈现与协作 | 一份数据多视图呈现且筛选互不干扰；评论与历史可追溯到人；Excel 可导入导出 | 视图（全类型）、协作（评论/历史）、数据进出、关联与查找引用、搜索 |
+| **M3** | 数据进出与公式 | 匿名表单安全落库；公式改动自动重算；外部系统可订阅事件 | 表单收集、公式引擎、事件与出站、配额与运维、备份恢复 |
+| **M4** | 流程与洞察 | 「新增记录 → 通知 → 汇总」全自动闭环 | 工作流、仪表盘、通知 |
+| **M5** | 智能与组装 | 未配置 AI 时功能整体关闭且不影响其他能力；页面可组装成应用 | AI、页面、插件扩展点 |
+
+```mermaid
+gantt
+    title 里程碑依赖
+    dateFormat X
+    axisFormat %s
+    section 内核
+    M1 数据内核与实时协同 :m1, 0, 1
+    section 呈现
+    M2 呈现与协作 :m2, after m1, 1
+    section 数据
+    M3 数据进出与公式 :m3, after m2, 1
+    section 流程
+    M4 流程与洞察 :m4, after m3, 1
+    section 智能
+    M5 智能与组装 :m5, after m4, 1
+```
+
+---
+
+## 5. API 约定
+
+完整端点与 Schema 见 **`docs/api/openapi.yaml`**（OpenAPI 3.0.3，YAML，多 `$ref` 复用）。本节只写所有端点共享的规则。
+
+### 5.1 基本形态
+
+- 基础路径 `/v1`，资源层级：`/v1/apps/{app_id}/tables/{table_id}/...`；文末提到的扁平别名（`/v1/tables/{table_id}`）为可选便捷路径，M2 评估。
+- 所有资源 ID 全局唯一（ULID），因此扁平访问不产生歧义。
+- 请求与响应 `application/json`；时间为 RFC3339 UTC；金额与小数用字符串传输以避免浮点误差。
+
+### 5.2 认证
+
+`Authorization: Bearer <access_token>`。`POST /v1/auth/login` 换取 access（15 分钟）与 refresh（7 天）。管理面使用同一套令牌，但要求 `platform_admin` 或 `tenant_admin` 作用域。
+
+### 5.3 错误
+
+统一响应体：`{"error":{"code":"...","message":"...","request_id":"...","details":{...}}}`。
+
+| 类别 | 示例码 | HTTP |
+|---|---|---|
+| 认证 | `auth.invalid_credentials`、`auth.token_expired` | 401 |
+| 授权 | `perm.denied`、`field.forbidden`、`scope.insufficient` | 403 |
+| 不存在 | `resource.not_found` | 404 |
+| 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict` | 409 |
+| 校验 | `validation.invalid`（附 `details.fields[]`） | 422 |
+| 限额 | `limit.app_count_exceeded`、`limit.record_count_exceeded`、`limit.rate_exceeded` | 429 / 409 |
+| 服务端 | `internal.error`、`internal.unavailable` | 500 / 503 |
+
+### 5.4 分页
+
+同时提供两种，客户端按场景选：
+
+- **offset 分页**（表格懒加载）：`?offset=0&limit=100`，响应 `{"items":[...],"total":1234}`。
+- **cursor 分页**（稳定遍历）：`?cursor=<opaque>&limit=100`，响应 `{"items":[...],"next_cursor":"..."}`。
+
+`limit` 默认 100、上限 1000。同一请求不得同时给 `offset` 与 `cursor`（返回 `validation.invalid`）。
+
+### 5.5 幂等与并发
+
+- 写请求可带 `Idempotency-Key`，24 小时内相同键返回首次结果。
+- 记录更新必须带 `version`（乐观锁）；协同通道内的写入以 `base_version` 表达。冲突返回 `409 record.version_conflict` 并附当前版本，**不覆盖、不静默丢弃**。
+
+### 5.6 限流
+
+按租户与用户双层令牌桶，超限 `429 limit.rate_exceeded` 并附 `Retry-After`。协同连接单独计数。
+
+### 5.7 实时协同协议
+
+协同走 WebSocket `GET /v1/collab?table_id=...`（升级请求带令牌），**不由 OpenAPI 描述**，消息格式见 §12 与 `docs/api/collab-protocol.md`（M1 交付）。
+
+---
+
+## 6. 非功能与平台约束
+
+### 6.1 默认限额（可热更，按租户覆盖）
+
+| 项 | 默认值 |
+|---|---|
+| 每租户应用数 | 200 |
+| 每应用数据表数 | 50 |
+| 每表字段数 | 200 |
+| 每表记录数 | 1,000,000 |
+| 单字段文本长度 | 100,000 字符 |
+| 单选/多选选项数 | 2,000 |
+| 单次批量写入 | 1,000 条 |
+| 单页返回 | 1,000 条 |
+| 单租户请求速率 | 100 req/s（用户级 20 req/s） |
+| 单租户协同连接 | 500 |
+| 单条协同消息 | 64 KB |
+| 每记录评论数 | 1,000 |
+| 审计保留 | 180 天 |
+| 单请求超时 | 30 s |
+
+### 6.2 性能目标（p95，单实例基准）
+
+| 场景 | 目标 |
+|---|---|
+| 记录列表（10 万行表，带筛选） | ≤ 200 ms |
+| 单条写入（含协同广播） | ≤ 100 ms |
+| 协同广播到对端可见 | ≤ 150 ms |
+| 断线补齐 1 万条操作 | ≤ 1 s |
+| 权限判定（缓存命中） | ≤ 5 ms |
+
+### 6.3 审计与告警
+
+审计对象：认证、权限变更、数据表/字段结构变更、记录写入与删除、导出、管理面配置变更。每条含操作者、租户、资源、动作、前后摘要、`request_id`、时间。
+
+告警事件：不可回退错误、写失败、协同背压丢弃前告警、备份失败。告警事件落库并保留，供事后复盘（对应立项要求“告警事件存档”）。
+
+### 6.4 日志
+
+结构化 JSON；字段含 `ts`、`level`、`request_id`、`tenant_id`、`user_id`、`event`、`duration_ms`。**禁止**记录令牌、密码、字段明文值（值仅记哈希或长度）。
+
+---
+
+## 7. 未排期与明确不做
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| 附件字段（文件上传/预览） | **未排期** | 依赖对象存储与配额体系；连带画册视图封面、图片类组件一并延后 |
+| 画册视图 | 未排期 | 强依赖附件 |
+| 地理位置字段 | 未排期 | |
+| 流程字段（Stage）、按钮字段 | 未排期 | 与工作流 M4 一并评估 |
+| 群组字段 | 未排期 | 群组作为权限主体已支持，字段形态延后 |
+| 邮件 / IM 通知渠道 | 不做 | 只做站内 + 出站 Webhook |
+| 商业化（套餐/计费/试用） | 不做 | 只保留技术限额 |
+| 前端 / 管理后台 UI | 不做 | 本仓库只出 API |
+| 插件运行时沙箱 | 未排期 | M5 只定扩展点，不实现装载执行 |
+
+## 8. 能力域：身份与租户（ID）
+
+### F-ID-001 创建租户
+- 里程碑：M1
+- 行为：平台管理员创建租户，同时生成该租户的初始管理员账号；租户状态、限额覆盖留空表示继承全局默认。
+- 验收：Given 调用者无 `platform_admin`，When 调 `POST /v1/tenants`，Then 返回 403 `scope.insufficient`；Given 创建成功，Then 产生审计记录且租户管理员可登录。
+- API：`POST /v1/tenants`｜数据：`tenants`、`users`｜权限：`platform_admin`｜错误：`validation.invalid`
+
+### F-ID-002 租户信息与状态
+- 里程碑：M1
+- 行为：查询与更新租户名称、状态（active / suspended）、限额覆盖；suspended 后该租户所有请求返回 403 `tenant.suspended`。
+- 验收：Given 租户被挂起，When 其成员调用任意 API，Then 返回 403 且不得写入数据。
+- API：`GET|PATCH /v1/tenants/{tenant_id}`｜数据：`tenants`｜权限：`platform_admin` 或本租户 `tenant_admin`（仅限自身）
+
+### F-ID-003 用户管理
+- 里程碑：M1
+- 行为：租户管理员创建用户（用户名、邮箱、初始密码）、禁用/启用、重置密码；不提供自助注册。
+- 验收：Given 重复邮箱，When 创建用户，Then 409 `user.email_conflict`；Given 用户被禁用，When 登录，Then 401 `auth.account_disabled`。
+- API：`POST|GET /v1/users`、`GET|PATCH /v1/users/{user_id}`、`POST /v1/users/{user_id}/password-reset`｜数据：`users`（含 `external_id`、`idp` 预留）｜权限：`tenant_admin`
+
+### F-ID-004 用户组管理
+- 里程碑：M1
+- 行为：创建/改名/删除组；组是权限主体（Principal）的一种，用于批量授权。
+- 验收：Given 组内成员 A，When 该组被授予某应用可读，Then A 获得可读而无需单独授权。
+- API：`POST|GET /v1/groups`、`GET|PATCH|DELETE /v1/groups/{group_id}`｜数据：`groups`｜权限：`tenant_admin`
+
+### F-ID-005 组成员
+- 里程碑：M1
+- 行为：批量增删组成员；成员变更立即使该主体相关权限缓存失效。
+- 验收：Given 成员被移出组，When 其立即访问该组授权资源，Then 权限已收紧（缓存已失效）。
+- API：`GET|POST|DELETE /v1/groups/{group_id}/members`｜数据：`group_members`｜权限：`tenant_admin`
+
+### F-ID-006 本地登录
+- 里程碑：M1
+- 行为：用户名 + 密码换取 access/refresh 令牌；登录失败计数，连续失败触发短时锁定；令牌载荷含租户、用户、作用域。
+- 验收：Given 密码错误 5 次，When 再次尝试，Then 429/423 并按策略锁定；Given 密码正确，Then 返回两枚令牌且过期时间符合约定。
+- API：`POST /v1/auth/login`｜数据：`users`、`login_attempts`｜权限：匿名｜错误：`auth.invalid_credentials`、`auth.account_locked`
+
+### F-ID-007 令牌刷新与注销
+- 里程碑：M1
+- 行为：refresh 令牌一次性轮换（旧令牌立即失效）；注销使 refresh 失效；access 过期由客户端刷新。
+- 验收：Given 旧 refresh 已被使用，When 再次使用，Then 401 `auth.refresh_reused` 并吊销该链。
+- API：`POST /v1/auth/refresh`、`POST /v1/auth/logout`｜数据：`refresh_tokens`｜权限：本人
+
+### F-ID-008 OIDC 登录（预留）
+- 里程碑：M5（接入 Keycloak 时启用）
+- 行为：标准授权码流程：`/v1/auth/oidc/authorize` 跳转、`/v1/auth/oidc/callback` 换取本地令牌；按 `issuer + sub` 绑定用户（`external_id`、`idp`）。未配置 Provider 时返回 501。
+- 验收：Given 未配置 OIDC，When 访问 authorize，Then 501 `auth.oidc_not_configured`；Given 已配置，When 首次登录，Then 自动建用户并归属正确租户。
+- API：`GET /v1/auth/oidc/authorize`、`GET /v1/auth/oidc/callback`｜数据：`users`、`oidc_providers`｜权限：匿名
+
+### F-ID-009 当前身份
+- 里程碑：M1
+- 行为：返回当前用户、所属租户、所在组、可访问应用与作用域，供前端决定入口。
+- 验收：Given 登录用户，When 调 `/me`，Then 返回的作用域与后续接口实际判定一致。
+- API：`GET /v1/auth/me`｜数据：`users`、`groups`、`role_bindings`｜权限：本人
+
+---
+
+## 9. 能力域：数据模型（MDL）
+
+### F-MDL-001 创建应用
+- 里程碑：M1
+- 行为：在租户下创建应用（顶层容器），自动建立一张默认数据表与索引字段。
+- 验收：Given 租户应用数已达上限，When 创建，Then 409 `limit.app_count_exceeded`；Given 创建成功，Then 默认表与字段可立即写入。
+- API：`POST /v1/apps`｜数据：`apps`、`tables`、`fields`｜权限：租户成员（可配置谁能建）｜错误：`limit.app_count_exceeded`、`validation.invalid`
+
+### F-MDL-002 应用查询与生命周期
+- 里程碑：M1
+- 行为：列表（按可见性过滤）、详情、改名/描述、软删除（30 天内可恢复，之后清理）。
+- 验收：Given 无权限用户，When 列出应用，Then 结果中不出现该应用（不报错也不泄露存在性）。
+- API：`GET /v1/apps`、`GET|PATCH|DELETE /v1/apps/{app_id}`、`POST /v1/apps/{app_id}/restore`｜数据：`apps`｜权限：`app:read` / `app:manage`
+
+### F-MDL-003 创建数据表
+- 里程碑：M1
+- 行为：在应用内建表，指定名称与初始字段；建表即初始化表级 `seq` 与索引。
+- 验收：Given 同名表，When 创建，Then 409 `table.name_conflict`；Given 应用表数达上限，Then 409 `limit.table_count_exceeded`。
+- API：`POST /v1/apps/{app_id}/tables`｜数据：`tables`｜权限：`table:manage`
+
+### F-MDL-004 数据表查询与生命周期
+- 里程碑：M1
+- 行为：列表、详情、改名、软删除；删除表时其记录进入归档而非物理丢弃。
+- 验收：Given 表被删除，When 查询列表，Then 默认不出现；Given 恢复，Then 记录与字段定义完整回来。
+- API：`GET /v1/apps/{app_id}/tables`、`GET|PATCH|DELETE /v1/tables/{table_id}`｜数据：`tables`、`records`｜权限：`table:read` / `table:manage`
+
+### F-MDL-005 创建字段（M1 类型集）
+- 里程碑：M1
+- 行为：支持 文本、数字、单选、多选、日期、复选框、人员、电话、超链接、自动编号、创建时间、创建人、更新时间、更新人；字段属性（精度、日期格式、选项、是否多选）随类型校验。
+- 验收：Given 非法属性（如数字字段给日期格式），When 创建，Then 422 并指出字段；Given 字段数达上限，Then 409 `limit.field_count_exceeded`。
+- API：`POST /v1/tables/{table_id}/fields`｜数据：`fields`｜权限：`table:manage`｜错误：`validation.invalid`
+
+### F-MDL-006 更新字段
+- 里程碑：M1
+- 行为：改名称、描述、属性；类型变更仅允许白名单转换（如 文本→单选 需显式枚举选项），并执行全量值校验，失败则整体回滚。
+- 验收：Given 表内存在无法转换的值，When 改类型，Then 409 `field.type_mismatch` 并给出首批冲突记录 ID；Given 成功，Then 已有记录值按新类型可读。
+- API：`PATCH /v1/tables/{table_id}/fields/{field_id}`｜数据：`fields`、`records`｜权限：`table:manage`
+
+### F-MDL-007 删除字段
+- 里程碑：M1
+- 行为：删除字段前把该字段全部取值写入 `deleted_field_values` 归档表（保留 30 天），随后从记录中移除键。
+- 验收：Given 删除字段，When 30 天内申请恢复，Then 数据完整还原；Given 超期，Then 归档清理且不再可恢复。
+- API：`DELETE /v1/tables/{table_id}/fields/{field_id}`｜数据：`fields`、`deleted_field_values`｜权限：`table:manage`｜约束：索引列不可删
+
+### F-MDL-008 字段顺序与索引列
+- 里程碑：M1
+- 行为：拖拽调整字段顺序；首列为索引列（不可删除/移动），其类型受限（文本、数字、日期、电话、超链接、公式）。
+- 验收：Given 尝试删除索引列，Then 409 `field.index_locked`；Given 调整顺序，Then 所有视图的列序跟随（视图可覆盖显隐）。
+- API：`POST /v1/tables/{table_id}/fields/reorder`｜数据：`fields.position`｜权限：`table:manage`
+
+### F-MDL-009 单向关联字段
+- 里程碑：M1（末）
+- 行为：字段值引用另一张表的记录 ID；读取时返回被引用记录的索引列摘要，不复制数据。
+- 验收：Given 被引用记录被删除，Then 字段值降级为空并在响应中标记 `dangling`，不级联删除引用方。
+- API：`POST /v1/tables/{table_id}/fields`（`type=link`）｜数据：`fields`、`records`｜权限：`table:manage`
+
+### F-MDL-010 双向关联与查找引用
+- 里程碑：M2
+- 行为：双向关联在两侧维护反向索引；查找引用按关联路径取对端字段值（只读、不落库）。
+- 验收：Given A 表关联 B 表，When 在 B 侧写入关联，Then A 侧立即可见且一致性可在 1 次事务内保证；Given 引用链超过 2 跳，Then 拒绝并提示 `validation.link_depth_exceeded`。
+- API：`POST /v1/tables/{table_id}/fields`（`type=duplex_link` / `lookup`）｜数据：`fields`、`record_links`｜权限：`table:manage`
+
+### F-MDL-011 公式字段
+- 里程碑：M3
+- 行为：表达式引用本表字段，支持算术、文本、日期、逻辑与聚合函数；依赖变更触发增量重算；循环引用报错。
+- 验收：Given 公式引用自身，Then 409 `formula.cycle_detected`；Given 被引用字段值变化，Then 该记录公式值在下一次写入返回前已更新。
+- API：`POST /v1/tables/{table_id}/fields`（`type=formula`）、`POST /v1/tables/{table_id}/fields/{field_id}/validate`｜数据：`fields`、`formula_cache`｜权限：`table:manage`
+
+### F-MDL-012 系统字段与自动编号
+- 里程碑：M1
+- 行为：系统自动维护创建/更新时间与操作者；自动编号按表单调递增，删除记录不回收编号。
+- 验收：Given 客户端试图写系统字段，Then 422 `field.readonly`；Given 并发创建记录，Then 编号不重复不跳号（允许回滚造成空洞则须在文档注明）。
+- API：随记录写入隐式生效｜数据：`records`、`tables.autonumber_seq`｜权限：系统
+
+---
+
+## 10. 能力域：记录与查询（REC）
+
+### F-REC-001 创建记录
+- 里程碑：M1
+- 行为：按字段定义校验后写入 `data`，同时递增表级 `seq` 并产生协同操作；返回记录含 `version`。
+- 验收：Given 缺必填字段，Then 422 且逐字段说明；Given 并发创建，Then 两条记录都成功且 `seq` 严格递增。
+- API：`POST /v1/tables/{table_id}/records`｜数据：`records`、`operations`｜权限：`record:create`｜幂等：支持 `Idempotency-Key`
+
+### F-REC-002 读取记录
+- 里程碑：M1
+- 行为：按 ID 取单条；按字段级权限裁剪输出（无权限字段整体省略，不返回 null）。
+- 验收：Given 用户对字段 F 无权限，Then 响应中无 F 键且元数据标记 `fields_omitted`；Given 显式 `fields=F`，Then 403 `field.forbidden`。
+- API：`GET /v1/tables/{table_id}/records/{record_id}`｜数据：`records`｜权限：`record:read`｜错误：`field.forbidden`
+
+### F-REC-003 更新记录
+- 里程碑：M1
+- 行为：必须携带 `version`；只更新提交的字段，未提交字段不动；版本不匹配返回冲突并附当前值摘要。
+- 验收：Given 两客户端基于同一版本提交，Then 先到者成功、后到者 409 且可见最新版本；Given 值为 null，Then 明确清除该字段（与“不提交”区分）。
+- API：`PATCH /v1/tables/{table_id}/records/{record_id}`｜数据：`records`、`operations`｜权限：`record:update`
+
+### F-REC-004 删除记录
+- 里程碑：M1
+- 行为：软删除（`deleted_at`），30 天内可恢复；协同通道广播删除事件；关联引用降级为 dangling。
+- 验收：Given 删除后查询，Then 默认不出现；Given 恢复，Then 原 `data` 与 `version` 连续（不丢失中间修改）。
+- API：`DELETE /v1/tables/{table_id}/records/{record_id}`、`POST .../records/{record_id}/restore`｜数据：`records`｜权限：`record:delete`
+
+### F-REC-005 批量写入
+- 里程碑：M1
+- 行为：单次最多 1,000 条，**全成功或全失败**；每条独立版本校验；返回逐条结果索引。
+- 验收：Given 第 3 条校验失败，Then 整批回滚且指出第 3 条原因；Given 超 1,000 条，Then 422 `limit.batch_size_exceeded`。
+- API：`POST /v1/tables/{table_id}/records:batchCreate`、`:batchUpdate`、`:batchDelete`｜数据：`records`、`operations`｜权限：对应写权限
+
+### F-REC-006 列表查询与筛选 DSL
+- 里程碑：M1
+- 行为：JSON DSL 表达条件（`and/or/not` 嵌套，叶子为 `field/op/value`），算子按字段类型开放（文本 `eq/contains/starts_with`、数字 `gt/gte/lt/lte/between`、日期区间、人员 `has_member`、选项 `has_any/has_all`）；服务端编译为 SQL，禁止客户端传原始 SQL。
+- 验收：Given 条件嵌套 3 层，Then 结果正确且 p95 ≤ 200 ms（10 万行）；Given 字段类型不支持该算子，Then 422 `validation.operator_not_supported`。
+- API：`POST /v1/tables/{table_id}/records:query`｜数据：`records`｜权限：`record:read`（自动叠加行级谓词）
+
+### F-REC-007 排序与分页
+- 里程碑：M1
+- 行为：多键排序（最多 3 键），同时支持 offset 与 cursor；两者互斥；跨页期间数据变更由客户端按 `version` 处理。
+- 验收：Given 传 offset 与 cursor，Then 422；Given 10 万行按非索引字段排序，Then 响应在目标 p95 内（否则要求建表达式索引）。
+- API：同 F-REC-006（`sort`、`offset`/`cursor`、`limit`）｜数据：`records`｜权限：`record:read`
+
+### F-REC-008 聚合统计
+- 里程碑：M2
+- 行为：`count/sum/avg/min/max` + `group_by`（最多 2 个维度），返回桶与基数；受行级权限约束。
+- 验收：Given 用户仅可见部分行，Then 聚合只统计其可见行；Given 分组维度超限，Then 422。
+- API：`POST /v1/tables/{table_id}/records:aggregate`｜数据：`records`｜权限：`record:read`
+
+### F-REC-009 全表搜索
+- 里程碑：M2
+- 行为：对指定字段做全文/前缀匹配，支持高亮片段；依赖 PG 全文索引（`tsvector` 生成列）。
+- 验收：Given 搜索词命中 3 条，Then 返回 3 条并按相关度排序；Given 未建索引字段，Then 明确提示性能降级而非静默慢查。
+- API：`GET /v1/tables/{table_id}/records:search?q=`｜数据：`records`、`search_index`｜权限：`record:read`
+
+### F-REC-010 字段级校验规则
+- 里程碑：M1
+- 行为：必填、唯一（可选）、长度、数值区间、选项合法性、日期格式；校验在执行前完成，失败整条拒绝。
+- 验收：Given 唯一字段重复值，Then 409 `validation.duplicate_value` 并指出字段；Given 批量中某条重复，Then 整批回滚。
+- API：随写入生效；`POST /v1/tables/{table_id}/records:validate` 提供干跑｜数据：`fields`、`records`｜权限：写权限
+
+---
+
+## 11. 能力域：实时协同（COL）
+
+### F-COL-001 建立协同连接
+- 里程碑：M1
+- 行为：`GET /v1/collab?table_id=...` 升级为 WebSocket；握手校验令牌与表级读权限；成功后下发当前 `seq` 与订阅确认。
+- 验收：Given 无表读权限，Then 握手阶段 403 并关闭；Given 连接成功，Then 收到 `hello{seq}` 后才允许发送操作。
+- API：WebSocket `/v1/collab`｜数据：`collab_sessions`（内存态）｜权限：`record:read`
+
+### F-COL-002 提交单元格操作
+- 里程碑：M1
+- 行为：客户端发送 `op{record_id, field_id, base_version, value}`；服务端校验权限与版本后执行，成功则分配全局 `seq` 并广播。
+- 验收：Given `base_version` 落后且非可合并类型，Then 返回 `conflict` 并附当前值，不覆盖；Given 无字段写权限，Then `forbidden`，连接不断开。
+- API：WebSocket 消息 `op`｜数据：`records`、`operations`｜权限：`record:update` + 字段权限
+
+### F-COL-003 操作广播与序号
+- 里程碑：M1
+- 行为：每个成功操作按表级 `seq` 单调递增广播给同表订阅者（含发起者，用于确认）；广播包含操作者、字段、结果值摘要。
+- 验收：Given 同一表两个客户端，Then 双方观察到的 `seq` 序列一致且无空洞；Given 广播失败，Then 该操作标记 `unbroadcast` 并由补齐机制兜底。
+- API：WebSocket 消息 `op_applied`｜数据：`operations`｜权限：同表订阅者
+
+### F-COL-004 断线补齐
+- 里程碑：M1
+- 行为：客户端带 `since=seq` 重连，服务端返回该 `seq` 之后的增量操作；增量过多时改发快照 + 新 `seq`。
+- 验收：Given 断线 1 万条操作，Then 补齐 ≤ 1 s；Given 增量超出窗口，Then 明确返回 `snapshot_required` 而非静默丢操作。
+- API：WebSocket `resume{since}` → `ops[]` 或 `snapshot`｜数据：`operations`（保留窗口可配）｜权限：同表订阅者
+
+### F-COL-005 在线状态与光标
+- 里程碑：M1
+- 行为：广播在线成员、正在编辑的单元格、光标位置；瞬时消息不落库、不进入审计。
+- 验收：Given 用户关闭页面，Then 其在线状态在心跳超时后消失；Given 高频移动光标，Then 服务端按节流合并而非逐条转发。
+- API：WebSocket `presence` / `cursor`｜数据：无｜权限：同表订阅者
+
+### F-COL-006 冲突裁决与审计
+- 里程碑：M1
+- 行为：不可合并类型采用最后写入者胜（按服务端接收序），被覆盖值写入审计；可合并类型进入合并流程。
+- 验收：Given 两次写入冲突，Then 最终值等于后到者，且审计中可查到被覆盖的前值；Given 同一操作重复投递，Then 按幂等键只生效一次。
+- API：WebSocket `op` → `op_applied` / `conflict`｜数据：`operations`、`audit_logs`｜权限：系统
+
+### F-COL-007 文本合并
+- 里程碑：M1 段落级 → M2 字符级
+- 行为：文本/长文本字段不整体覆盖，按行块合并（M1），后续升级为字符级 CRDT 合并；合并结果显示为一次操作。
+- 验收：Given 两人同时在不同段落追加，Then 两段都保留；Given 同一字符位同时输入，Then 收敛为确定结果且不静默丢失输入（M2 验收）。
+- API：WebSocket `text_merge`（内部）｜数据：`records`、`text_crdt`（M2）｜权限：字段写权限
+
+### F-COL-008 背压与连接限额
+- 里程碑：M1
+- 行为：单租户连接数、单连接发送速率、待发队列均设阈值；超限先降级（丢弃 presence）再拒绝（断开写操作）。
+- 验收：Given 待发队列超阈值，Then 丢弃可丢失消息并计数告警；Given 连接数超限，Then 新连接 429 并附 `Retry-After`。
+- API：WebSocket 连接层｜数据：指标｜权限：系统
+
+---
+
+## 12. 能力域：视图（VEW）
+
+### F-VEW-001 创建视图
+- 里程碑：M1（表格视图）、M2（看板/日历/甘特/表单）
+- 行为：为数据表创建视图，指定类型与初始配置；画册视图因依赖附件标记未排期。
+- 验收：Given 视图类型不在已支持清单，Then 422 `validation.view_type_unsupported`；Given 达上限，Then 409 `limit.view_count_exceeded`。
+- API：`POST /v1/tables/{table_id}/views`｜数据：`views`｜权限：`view:manage`
+
+### F-VEW-002 视图查询与生命周期
+- 里程碑：M1
+- 行为：列表、详情、改名、复制、删除；个人视图仅创建者可见，公共视图共享。
+- 验收：Given 个人视图，Then 其他成员列表中不可见；Given 删除最后一个视图，Then 409（表至少保留一个视图）。
+- API：`GET /v1/tables/{table_id}/views`、`GET|PATCH|DELETE /v1/views/{view_id}`、`POST /v1/views/{view_id}/duplicate`｜数据：`views`｜权限：`view:read` / `view:manage`
+
+### F-VEW-003 筛选、排序与分组配置
+- 里程碑：M1（筛选/排序）、M2（分组）
+- 行为：视图保存自己的筛选 DSL、排序键与分组键；与记录查询共用同一 DSL 编译器；配置变更立即生效。
+- 验收：Given 两视图不同筛选，Then 取数互不影响；Given 分组字段被删除，Then 视图降级为无分组并提示修复。
+- API：`PATCH /v1/views/{view_id}`（`filter/sort/group`）｜数据：`views.config`｜权限：`view:manage`
+
+### F-VEW-004 字段显隐与展示配置
+- 里程碑：M1
+- 行为：每视图独立控制字段显隐、顺序、列宽、行高；隐藏字段不参与返回（与权限裁剪可叠加）。
+- 验收：Given 字段被视图隐藏，Then 取数响应不含该字段；Given 字段被权限裁剪，Then 即使视图显示也仍不返回。
+- API：`PATCH /v1/views/{view_id}`（`fields[]`）｜数据：`views.config`｜权限：`view:manage`
+
+### F-VEW-005 视图取数
+- 里程碑：M1
+- 行为：按视图配置（筛选 + 排序 + 分组 + 字段）返回数据；支持 offset 与 cursor；自动叠加行级谓词。
+- 验收：Given 视图筛选与权限谓词同时存在，Then 二者取交集且不可绕过；Given 视图引用已删除字段，Then 自动忽略并在响应 `warnings` 中说明。
+- API：`GET /v1/views/{view_id}/records`｜数据：`views`、`records`｜权限：`record:read`
+
+### F-VEW-006 视图可见性与共享
+- 里程碑：M2
+- 行为：视图可设为公共/个人/指定主体可见；共享链接需令牌，不提供匿名读。
+- 验收：Given 视图设为仅指定组可见，Then 其他成员 403 `view.forbidden`；Given 撤销共享，Then 已发出的链接立即失效。
+- API：`PATCH /v1/views/{view_id}/sharing`｜数据：`views.visibility`｜权限：`view:manage`
+
+### F-VEW-007 视图配置协同
+- 里程碑：M2
+- 行为：同一视图的配置变更进入协同通道（与记录同源 `seq`），冲突以版本号裁决并提示“已有人修改该视图”。
+- 验收：Given 两人同时改筛选，Then 后者收到冲突提示并可选择覆盖或放弃；Given 覆盖，Then 审计记录前后配置差异。
+- API：WebSocket `view_op`｜数据：`views`、`operations`｜权限：`view:manage`
+
+### F-VEW-008 表单视图配置
+- 里程碑：M2
+- 行为：表单视图定义字段顺序、必填、说明与提交限制；表单是视图的一种，`form_id` 即 `view_id`。
+- 验收：Given 表单设为限填一次，Then 同一身份重复提交 409 `form.already_submitted`；Given 表单字段被删除，Then 保存配置时校验失败并指出。
+- API：`GET|PATCH /v1/views/{view_id}/form`｜数据：`views.config.form`｜权限：`view:manage`
+
+---
+
+## 13. 能力域：权限（PRM）
+
+### F-PRM-001 角色定义
+- 里程碑：M1
+- 行为：区分系统角色（所有者、管理员、编辑者、阅读者）与自定义角色；自定义角色声明资源类型 × 动作集合。
+- 验收：Given 角色名重复，Then 409 `role.name_conflict`；Given 删除仍被绑定的角色，Then 409 要求先解绑。
+- API：`POST|GET /v1/apps/{app_id}/roles`、`GET|PATCH|DELETE /v1/apps/{app_id}/roles/{role_id}`｜数据：`roles`｜权限：`role:manage`
+
+### F-PRM-002 角色绑定
+- 里程碑：M1
+- 行为：把「主体 × 角色 × 资源」写入绑定表；主体可为用户或组；支持资源继承（应用 → 数据表 → 视图）。
+- 验收：Given 同一主体在同一资源重复绑定，Then 幂等；Given 解绑，Then 相关权限缓存立即失效。
+- API：`POST|GET|DELETE /v1/apps/{app_id}/role-bindings`｜数据：`role_bindings`｜权限：`role:manage`
+
+### F-PRM-003 数据表级权限
+- 里程碑：M1
+- 行为：表级动作 `read / create / update / delete / manage`；可管理隐含全部，只读隐含读。
+- 验收：Given 用户对表只有 read，When 写入，Then 403 `perm.denied`；Given 用户是资源所有者，Then 拥有全部动作。
+- API：随各写接口生效｜数据：`role_bindings`｜权限：系统
+
+### F-PRM-004 行级谓词权限
+- 里程碑：M1
+- 行为：角色可附带记录谓词（与筛选 DSL 同构），查询与聚合强制注入；写入时校验目标行是否落在可写范围。
+- 验收：Given 谓词为“创建人 = 本人”，Then 列表只返回本人记录且无法通过改参数绕过；Given 写入他人记录，Then 403 `perm.row_forbidden`。
+- API：`PATCH /v1/apps/{app_id}/roles/{role_id}`（`row_predicate`）｜数据：`roles`、`records`｜权限：`role:manage`
+
+### F-PRM-005 字段级权限与裁剪
+- 里程碑：M1
+- 行为：逐字段声明 `read / write`；读时裁剪（省略键），写时拒绝并要求整条拒绝。
+- 验收：Given 字段不可读，Then 响应无该键（不返回 null）；Given 批量写入含不可写字段，Then 整批拒绝并指出字段。
+- API：`PATCH /v1/apps/{app_id}/roles/{role_id}`（`field_perms`）｜数据：`roles`｜权限：`role:manage`｜错误：`field.forbidden`
+
+### F-PRM-006 视图级权限
+- 里程碑：M2
+- 行为：视图可见性与可编辑性受角色约束；不可见视图不出现在列表且直接访问 403。
+- 验收：Given 视图对角色隐藏，Then 列表不含且直连 403；Given 视图可读不可改，Then PATCH 403 而 GET 正常。
+- API：随视图接口生效｜数据：`views.visibility`、`roles`｜权限：系统
+
+### F-PRM-007 管理面作用域
+- 里程碑：M1
+- 行为：`platform_admin`（跨租户运维）与 `tenant_admin`（本租户管理）两级；管理面接口不接受应用级角色替代。
+- 验收：Given tenant_admin 调平台接口，Then 403 `scope.insufficient`；Given platform_admin 调应用数据接口，Then 仍受应用权限约束（越权不可绕过）。
+- API：`/v1/admin/**`｜数据：`users.scopes`｜权限：系统
+
+### F-PRM-008 权限判定与缓存
+- 里程碑：M1
+- 行为：权限判定集中在策略层，输入（主体、资源、动作、行）→ 结果；绑定/角色/组成员变更触发定向缓存失效。
+- 验收：Given 刚撤销绑定，Then 下一个请求即生效（无 5 分钟窗口）；Given 缓存命中，Then 判定 ≤ 5 ms。
+- API：内部｜数据：`role_bindings`、缓存｜权限：系统
+
+---
+
+## 14. 能力域：协作（CLB）
+
+### F-CLB-001 发表评论
+- 里程碑：M2
+- 行为：对记录或单元格发表评论，支持回复成串；评论不改变记录版本，不进入协同 `seq`。
+- 验收：Given 记录被删除，Then 其评论保留在历史中且不可新增；Given 每记录评论达上限，Then 409 `limit.comment_count_exceeded`。
+- API：`POST /v1/records/{record_id}/comments`｜数据：`comments`｜权限：`record:read` + `comment:create`
+
+### F-CLB-002 评论查询与状态
+- 里程碑：M2
+- 行为：按记录/表列出评论，支持已解决标记与软删除；被 @ 的用户出现在其待办中。
+- 验收：Given 评论被删除，Then 默认不返回但审计可查；Given 标记已解决，Then 列表过滤生效。
+- API：`GET /v1/records/{record_id}/comments`、`PATCH|DELETE /v1/comments/{comment_id}`｜数据：`comments`｜权限：`comment:manage`
+
+### F-CLB-003 @提及
+- 里程碑：M2
+- 行为：评论正文中以结构化提及引用用户或组，触发站内通知；被提及者必须对记录有读权限，否则降级为普通文本。
+- 验收：Given 提及无权限用户，Then 不产生通知且正文保留文本；Given 被提及者有权限，Then 收到一条待办通知。
+- API：随评论写入｜数据：`mentions`、`notifications`｜权限：`comment:create`
+
+### F-CLB-004 变更历史
+- 里程碑：M2
+- 行为：按记录/表查看字段级变更流水（谁、何时、旧值→新值），来源于协同 `operations`，支持时间范围与操作人过滤。
+- 验收：Given 一次批量更新 100 条，Then 历史逐条可查且可定位到同一 `request_id`；Given 无读权限字段，Then 历史中该字段值被裁剪。
+- API：`GET /v1/records/{record_id}/history`、`GET /v1/tables/{table_id}/history`｜数据：`operations`｜权限：`record:read`
+
+### F-CLB-005 历史恢复
+- 里程碑：M2
+- 行为：把记录或整表恢复到指定时间点/操作序号；恢复本身是一次新写入并留审计，不物理回滚日志。
+- 验收：Given 恢复到 T 时刻，Then 记录值等于 T 时刻状态且 `version` 继续递增；Given 期间字段被删除，Then 恢复跳过该字段并给出警告。
+- API：`POST /v1/records/{record_id}/restore`、`POST /v1/tables/{table_id}/restore`｜数据：`operations`、`records`｜权限：`record:update` / `table:manage`
+
+### F-CLB-006 通知
+- 里程碑：M4
+- 行为：站内通知中心（未读/已读/汇总）+ 出站 Webhook 通知；用户可配置订阅哪些事件（被提及、被分配、我关注的记录变更）。
+- 验收：Given 订阅了记录变更，Then 变更发生后 10 s 内产生一条通知；Given Webhook 失败，Then 重试 3 次后进入告警事件，不阻塞写入。
+- API：`GET /v1/notifications`、`POST /v1/notifications:read`、`GET|POST /v1/notification-subscriptions`｜数据：`notifications`、`notification_subscriptions`｜权限：本人
+
+---
+
+## 15. 能力域：数据进出（IOF）
+
+### F-IOF-001 CSV 导入
+- 里程碑：M2
+- 行为：上传 CSV，按表头映射字段，先干跑给出错误报告（类型不匹配、必填缺失、重复），确认后写入；支持大文件分批。
+- 验收：Given 第 500 行类型错误，Then 干跑报告指出行号与原因且不写入；Given 确认写入 5 万行，Then 分批提交且任一批失败可回滚整次导入。
+- API：`POST /v1/tables/{table_id}/imports`（multipart）、`GET /v1/imports/{import_id}`｜数据：`import_jobs`、`records`｜权限：`record:create`
+
+### F-IOF-002 导出（CSV / JSON）
+- 里程碑：M2
+- 行为：按视图或筛选条件导出当前用户可见字段与行；导出走异步任务，完成后给下载地址（带时效）。
+- 验收：Given 导出 10 万行，Then 任务状态可查询且不阻塞其他请求；Given 用户对某字段无读权限，Then 导出文件中不含该列。
+- API：`POST /v1/tables/{table_id}/exports`、`GET /v1/exports/{export_id}`｜数据：`export_jobs`｜权限：`record:read`
+
+### F-IOF-003 Excel（xlsx）导入导出
+- 里程碑：M2
+- 行为：导出为 xlsx（保留表头、列宽、基础格式）；导入 xlsx 复用 CSV 的映射与干跑流程；两者共用同一解析依赖。
+- 验收：Given 导入含多工作表的 xlsx，Then 要求用户选择工作表；Given 导出 5 万行，Then 单文件可下载且列类型不丢失（数字/日期保持原生类型）。
+- API：同 F-IOF-001/002（`format=xlsx`）｜数据：`import_jobs`、`export_jobs`｜权限：同上
+
+### F-IOF-004 公开表单提交
+- 里程碑：M3
+- 行为：表单可开启公开提交（无需登录），提交写入对应数据表；字段校验、必填、选项与视图一致；提交者身份可匿名或要求登录。
+- 验收：Given 表单要求登录，Then 匿名提交 401；Given 提交内容超限，Then 422 且不回显其他记录；Given 表单被关闭，Then 提交 403 `form.closed`。
+- API：`POST /v1/public/forms/{form_id}/submissions`、`GET /v1/public/forms/{form_id}`｜数据：`views.config.form`、`records`｜权限：匿名（受表单开关约束）
+
+### F-IOF-005 表单提交限制
+- 里程碑：M3
+- 行为：可配置限填一次、总提交上限、开放时间窗；限填一次以身份或指纹（IP + UA 哈希）判定，均记审计。
+- 验收：Given 同一身份二次提交，Then 409 `form.already_submitted`；Given 达到总上限，Then 403 `form.limit_reached`。
+- API：随 F-IOF-004｜数据：`form_submissions`｜权限：匿名
+
+### F-IOF-006 导入导出任务管理
+- 里程碑：M2
+- 行为：任务列表、取消、失败重试；任务状态机 `pending → running → succeeded/failed/cancelled`；产物保留 7 天。
+- 验收：Given 取消运行中任务，Then 已写入批次保留但后续停止，并在报告中说明；Given 产物过期，Then 下载返回 410。
+- API：`GET /v1/imports`、`GET /v1/exports`、`POST /v1/jobs/{job_id}/cancel`｜数据：`jobs`｜权限：`record:read` / `record:create`
+
+---
+
+## 16. 能力域：工作流（FLW）
+
+### F-FLW-001 定义工作流
+- 里程碑：M4
+- 行为：在工作流画布中定义触发器 + 节点序列；节点类型含动作、条件分支、延迟、循环；保存即校验连通性与必填配置。
+- 验收：Given 存在孤立节点，Then 保存失败并定位节点；Given 引用了已删除字段，Then 保存失败并提示修复。
+- API：`POST|GET /v1/apps/{app_id}/workflows`、`GET|PATCH|DELETE /v1/workflows/{workflow_id}`｜数据：`workflows`｜权限：`workflow:manage`
+
+### F-FLW-002 触发器
+- 里程碑：M4
+- 行为：支持 记录创建 / 记录更新（可指定字段） / 定时（cron） / 入站 Webhook；触发器按表维度注册，重复注册去重。
+- 验收：Given 定时表达式非法，Then 422；Given 入站 Webhook 命中，Then 仅触发一次（幂等键去重）。
+- API：`PUT /v1/workflows/{workflow_id}/trigger`、`POST /v1/hooks/{hook_id}`（入站）｜数据：`workflows.triggers`、`webhook_hooks`｜权限：`workflow:manage` / 匿名（带签名）
+
+### F-FLW-003 动作节点
+- 里程碑：M4
+- 行为：更新记录、创建记录、发送站内通知、发送出站 HTTP 请求、调用 AI 动作（M5）；动作参数支持引用上游输出（模板表达式）。
+- 验收：Given 模板引用不存在的输出，Then 保存期即报错；Given HTTP 动作返回 5xx，Then 按重试策略重试并记录响应摘要。
+- API：随 F-FLW-001｜数据：`workflow_nodes`｜权限：`workflow:manage`
+
+### F-FLW-004 条件分支
+- 里程碑：M4
+- 行为：按记录字段或上游输出做条件判断，支持 if/else-if/else 与并行分支；分支内可嵌套动作。
+- 验收：Given 条件命中 else-if，Then 只执行对应分支；Given 两分支都执行写操作，Then 顺序确定且各自产生审计。
+- API：随 F-FLW-001｜数据：`workflow_nodes`｜权限：`workflow:manage`
+
+### F-FLW-005 运行与重试
+- 里程碑：M4
+- 行为：每次运行生成 `run` 记录与逐节点日志；失败按指数退避重试（默认 3 次），超过则标记失败并产生告警事件。
+- 验收：Given 节点失败重试成功，Then run 标记 succeeded 并保留重试轨迹；Given 全部重试失败，Then 产生告警事件且不影响其他运行。
+- API：`GET /v1/workflows/{workflow_id}/runs`、`GET /v1/runs/{run_id}`、`POST /v1/runs/{run_id}/retry`｜数据：`workflow_runs`、`workflow_run_nodes`｜权限：`workflow:read`
+
+### F-FLW-006 启停与并发控制
+- 里程碑：M4
+- 行为：工作流可启用/停用；同一工作流并发运行数可配（默认 1，串行）；超限排队而非丢弃。
+- 验收：Given 停用后触发，Then 不产生 run 并记录 `skipped`；Given 并发超限，Then 排队且最终全部执行。
+- API：`POST /v1/workflows/{workflow_id}:enable`、`POST /v1/workflows/{workflow_id}:disable`｜数据：`workflows.status`｜权限：`workflow:manage`
+
+---
+
+## 17. 能力域：仪表盘（DSH）
+
+### F-DSH-001 创建仪表盘
+- 里程碑：M4
+- 行为：在应用内创建仪表盘，添加组件并布局；组件配置保存为结构化 JSON。
+- 验收：Given 组件数超上限，Then 409；Given 仪表盘无组件，Then 允许保存但前端提示空态（后端返回空数组）。
+- API：`POST|GET /v1/apps/{app_id}/dashboards`、`GET|PATCH|DELETE /v1/dashboards/{dashboard_id}`｜数据：`dashboards`、`widgets`｜权限：`dashboard:manage`
+
+### F-DSH-002 图表组件
+- 里程碑：M4
+- 行为：指标卡、柱状图、折线图、饼图、表格；每个组件声明数据源（表/视图）、维度、度量与聚合方式。
+- 验收：Given 度量字段非数值，Then 保存失败并提示；Given 组件引用视图，Then 结果遵循视图筛选与用户行级权限（取交集）。
+- API：`POST /v1/dashboards/{dashboard_id}/widgets`、`PATCH|DELETE /v1/widgets/{widget_id}`｜数据：`widgets`｜权限：`dashboard:manage`
+
+### F-DSH-003 组件取数
+- 里程碑：M4
+- 行为：按组件配置聚合查询，返回序列化数据点；结果按用户权限裁剪，并支持时间范围与筛选变量。
+- 验收：Given 用户只有部分行可见，Then 图表数值只统计其可见行；Given 数据量过大，Then 按预聚合或限制维度基数（返回 `truncated` 标记）。
+- API：`GET /v1/widgets/{widget_id}/data`｜数据：`records`（只读）｜权限：`record:read`
+
+### F-DSH-004 仪表盘共享与权限
+- 里程碑：M4
+- 行为：仪表盘可共享给主体；只读用户只能看不能改；无权限用户在列表中不可见。
+- 验收：Given 只读用户 PATCH，Then 403；Given 撤销共享，Then 立即不可见。
+- API：`PATCH /v1/dashboards/{dashboard_id}/sharing`｜数据：`role_bindings`｜权限：`dashboard:manage`
+
+---
+
+## 18. 能力域：智能（AIX）
+
+### F-AIX-001 AI Provider 配置
+- 里程碑：M5
+- 行为：以 Provider 抽象接入外部模型（端点、模型名、密钥引用、超时、配额）；密钥只从环境变量或密文配置读取，不随接口返回。
+- 验收：Given 未配置任何 Provider，Then 所有 AI 能力返回 501 且其他功能不受影响；Given Provider 不可达，Then 动作失败并降级，不阻塞写入。
+- API：`GET|PUT /v1/admin/ai/providers`、`POST /v1/admin/ai/providers/{id}:test`｜数据：`ai_providers`｜权限：`platform_admin`
+
+### F-AIX-002 AI 字段动作
+- 里程碑：M5
+- 行为：对选中记录批量执行 分类 / 提取 / 摘要 / 翻译，结果写回目标字段（或返回预览）；动作幂等键防重复计费。
+- 验收：Given 批量 1,000 条，Then 分批执行并返回逐条状态；Given 结果不符合目标字段类型，Then 该条失败并保留原值。
+- API：`POST /v1/tables/{table_id}/ai:run`（`action`、`records[]`、`target_field`）｜数据：`ai_runs`、`records`｜权限：`record:update` + AI 开关
+
+### F-AIX-003 智能问答（只读）
+- 里程碑：M5
+- 行为：自然语言问题转为受权限约束的查询，返回答案与引用记录；不做写操作，不返回无权限数据。
+- 验收：Given 问题涉及无权限字段，Then 拒绝并说明；Given 问题需要聚合，Then 走聚合接口而非全表扫描。
+- API：`POST /v1/apps/{app_id}/ai:ask`｜数据：`records`（只读）｜权限：`record:read`
+
+### F-AIX-004 AI 功能开关与额度
+- 里程碑：M5
+- 行为：按租户开关 AI 能力、设置月度调用额度；超额拒绝并提示，不排队不扣费。
+- 验收：Given 额度耗尽，Then 429 `limit.ai_quota_exceeded`；Given 关闭开关，Then 501 `ai.disabled`。
+- API：`GET|PATCH /v1/admin/ai/settings`｜数据：`configs`｜权限：`tenant_admin` / `platform_admin`
+
+---
+
+## 19. 能力域：页面（PGE）
+
+### F-PGE-001 创建页面
+- 里程碑：M5
+- 行为：应用内创建页面（面向使用者的界面单元），页面由组件树描述；页面不复制数据，只引用表/视图/仪表盘。
+- 验收：Given 页面引用的资源被删除，Then 发布校验失败并定位组件；Given 页面数量超限，Then 409。
+- API：`POST|GET /v1/apps/{app_id}/pages`、`GET|PATCH|DELETE /v1/pages/{page_id}`｜数据：`pages`｜权限：`page:manage`
+
+### F-PGE-002 页面组件
+- 里程碑：M5
+- 行为：组件类型含 表格、表单、文本、按钮、指标卡；组件绑定数据源与操作（按钮可触发工作流）。
+- 验收：Given 按钮触发的操作超出访问者权限，Then 运行时拒绝而非静默失败；Given 组件绑定不存在的视图，Then 保存失败。
+- API：`PUT /v1/pages/{page_id}/components`｜数据：`pages.components`｜权限：`page:manage`
+
+### F-PGE-003 页面权限与发布
+- 里程碑：M5
+- 行为：页面可发布给指定主体；访问者只看到被授权的页面与组件；发布产生版本快照，可回滚。
+- 验收：Given 未发布页面，Then 非管理员访问 404；Given 回滚到上一版本，Then 组件配置与权限快照一并恢复。
+- API：`POST /v1/pages/{page_id}:publish`、`POST /v1/pages/{page_id}:rollback`、`PATCH /v1/pages/{page_id}/sharing`｜数据：`page_versions`｜权限：`page:manage`
+
+---
+
+## 20. 能力域：平台管理（PLT）
+
+### F-PLT-001 配置读写
+- 里程碑：M1
+- 行为：平台管理员读写全局配置与租户覆盖；读取返回生效值与来源（默认/租户覆盖）；写入即热生效。
+- 验收：Given 修改限额，Then 后续请求立即按新值判定且无需重启；Given 非法配置项，Then 422 并回滚整次写入。
+- API：`GET|PUT /v1/admin/config`、`GET|PUT /v1/admin/tenants/{tenant_id}/config`｜数据：`configs`｜权限：`platform_admin` / `tenant_admin`
+
+### F-PLT-002 配置热更新与广播
+- 里程碑：M1
+- 行为：配置变更写库后通过 PG `LISTEN/NOTIFY` 通知各实例刷新缓存；变更前后值进审计；提供配置版本与回滚。
+- 验收：Given 两实例运行，Then 变更在 1 s 内两实例均生效；Given 回滚到上一版本，Then 生效值与审计一致。
+- API：`GET /v1/admin/config/versions`、`POST /v1/admin/config:rollback`｜数据：`config_versions`｜权限：`platform_admin`
+
+### F-PLT-003 功能开关
+- 里程碑：M1
+- 行为：按租户开关能力（AI、工作流、仪表盘、公开表单、xlsx 导入导出）；关闭时相关端点返回 501 并带 `feature` 名。
+- 验收：Given 关闭工作流，Then 工作流端点 501 而记录接口正常；Given 开关变更，Then 已运行的工作流不被强制中断（下次触发时生效）。
+- API：`GET|PUT /v1/admin/features`｜数据：`configs`｜权限：`platform_admin` / `tenant_admin`
+
+### F-PLT-004 限额与用量
+- 里程碑：M1（限额）、M3（用量报表）
+- 行为：维护每租户的应用/表/字段/记录/连接/速率限额与实时用量；超限时给出明确错误码与当前用量。
+- 验收：Given 记录数达上限，Then 写入 409 `limit.record_count_exceeded` 并附当前值与上限；Given 用量统计，Then 与真实计数误差 ≤ 1%（允许异步校准）。
+- API：`GET /v1/admin/usage`、`GET|PUT /v1/admin/limits`｜数据：`usage_counters`｜权限：`tenant_admin` / `platform_admin`
+
+### F-PLT-005 审计查询
+- 里程碑：M1
+- 行为：按时间、操作者、资源、动作查询审计；导出为 CSV；审计不可修改、不可删除（仅按保留期归档）。
+- 验收：Given 查询某记录的全部改动，Then 返回完整链路且包含 `request_id`；Given 尝试删除审计，Then 无接口可用。
+- API：`GET /v1/admin/audit`、`POST /v1/admin/audit/exports`｜数据：`audit_logs`｜权限：`tenant_admin` / `platform_admin`
+
+### F-PLT-006 告警事件
+- 里程碑：M1
+- 行为：不可回退错误、写失败、备份失败、Webhook 连续失败等产生告警事件（级别、来源、摘要、上下文），落库保留并可查询/确认。
+- 验收：Given 连续 3 次写失败，Then 产生一条 aggregated 告警而非 3 条噪音；Given 确认告警，Then 记录确认人与时间。
+- API：`GET /v1/admin/alerts`、`POST /v1/admin/alerts/{alert_id}:ack`｜数据：`alerts`｜权限：`platform_admin` / `tenant_admin`
+
+### F-PLT-007 运维诊断
+- 里程碑：M1（健康检查）、M3（诊断包）
+- 行为：健康检查（存活/就绪/依赖状态）；诊断接口返回版本、迁移版本、连接池、队列积压、慢查询摘要；可生成脱敏诊断包。
+- 验收：Given 数据库不可用，Then readiness 返回 503 且 liveness 仍 200（避免无谓重启）；Given 生成诊断包，Then 不含令牌、密码与字段明文。
+- API：`GET /healthz`、`GET /readyz`、`GET /v1/admin/diagnostics`、`POST /v1/admin/diagnostics/bundles`｜数据：指标｜权限：无（健康检查）/ `platform_admin`（诊断）
+
+### F-PLT-008 备份与恢复
+- 里程碑：M3
+- 行为：定时逻辑备份（PG dump + 配置），保留策略可配；恢复走独立命令与校验，不在线覆盖运行库。
+- 验收：Given 备份任务失败，Then 产生告警事件并保留上次成功备份；Given 恢复演练，Then 校验行数与应用可用性通过后才切换。
+- API：`GET /v1/admin/backups`、`POST /v1/admin/backups:run`｜数据：`backups`｜权限：`platform_admin`
+
+### F-PLT-009 事件订阅与 API Key
+- 里程碑：M3
+- 行为：租户可创建 API Key（作用域受限、可轮换）与事件订阅（记录创建/更新/删除、结构变更），出站 Webhook 带签名与重试。
+- 验收：Given 订阅目标 5xx，Then 指数退避重试 3 次后进告警；Given Key 被吊销，Then 立即 401 且不可恢复。
+- API：`GET|POST /v1/api-keys`、`DELETE /v1/api-keys/{key_id}`、`GET|POST /v1/event-subscriptions`｜数据：`api_keys`、`event_subscriptions`｜权限：`tenant_admin`
+
+### F-PLT-010 插件扩展点登记
+- 里程碑：M5
+- 行为：登记可用的扩展点（仪表盘组件、工作流节点、AI 动作），只登记元数据与调用约定，不实现装载与沙箱执行。
+- 验收：Given 登记重复 ID，Then 409；Given 扩展点被删除，Then 引用它的组件保存失败并提示。
+- API：`GET|POST /v1/admin/extensions`、`DELETE /v1/admin/extensions/{ext_id}`｜数据：`extensions`｜权限：`platform_admin`
+
+---
+
+## 21. 里程碑 × 能力域矩阵
+
+| 能力域 | M1 | M2 | M3 | M4 | M5 |
+|---|---|---|---|---|---|
+| ID 身份与租户 | ● | | | | ○(OIDC) |
+| MDL 数据模型 | ● | ○(关联/查找) | ○(公式) | | |
+| REC 记录与查询 | ● | ○(搜索/聚合) | | | |
+| COL 实时协同 | ● | ○(字符级) | | | |
+| VEW 视图 | ●(表格) | ●(全类型) | | | |
+| PRM 权限 | ● | ○(视图级) | | | |
+| CLB 协作 | | ●(评论/历史) | | ○(通知) | |
+| IOF 数据进出 | | ●(CSV/JSON/xlsx) | ●(表单) | | |
+| FLW 工作流 | | | | ● | |
+| DSH 仪表盘 | | | | ● | |
+| AIX 智能 | | | | | ● |
+| PGE 页面 | | | | | ● |
+| PLT 平台管理 | ●(配置/审计/告警/诊断) | | ●(用量/备份/订阅) | | ●(扩展点) |
+
+## 22. 端点总览
+
+完整定义（参数、Schema、响应码）见 `docs/api/openapi.yaml`。此处只列资源族：
+
+| 资源族 | 端点 |
+|---|---|
+| 认证 | `POST /v1/auth/login`、`/refresh`、`/logout`、`GET /v1/auth/me`、OIDC `/authorize`、`/callback` |
+| 租户与用户 | `/v1/tenants`、`/v1/users`、`/v1/groups`、`/v1/groups/{id}/members` |
+| 应用与表 | `/v1/apps`、`/v1/apps/{app_id}/tables`、`/v1/tables/{table_id}` |
+| 字段 | `/v1/tables/{table_id}/fields`、`/fields/{field_id}`、`/fields/reorder` |
+| 记录 | `/v1/tables/{table_id}/records`、`/records/{record_id}`、`/records:batchCreate|batchUpdate|batchDelete`、`/records:query`、`/records:aggregate`、`/records:search` |
+| 视图 | `/v1/tables/{table_id}/views`、`/v1/views/{view_id}`、`/views/{view_id}/records`、`/views/{view_id}/form`、`/views/{view_id}/sharing` |
+| 权限 | `/v1/apps/{app_id}/roles`、`/role-bindings` |
+| 协作 | `/v1/records/{record_id}/comments`、`/comments/{id}`、`/records/{record_id}/history`、`/notifications` |
+| 数据进出 | `/v1/tables/{table_id}/imports`、`/exports`、`/v1/public/forms/{form_id}`、`/submissions` |
+| 工作流 | `/v1/apps/{app_id}/workflows`、`/v1/workflows/{id}`、`/runs`、`/v1/hooks/{hook_id}` |
+| 仪表盘 | `/v1/apps/{app_id}/dashboards`、`/v1/dashboards/{id}/widgets`、`/v1/widgets/{id}/data` |
+| 智能 | `/v1/tables/{table_id}/ai:run`、`/v1/apps/{app_id}/ai:ask`、`/v1/admin/ai/*` |
+| 页面 | `/v1/apps/{app_id}/pages`、`/v1/pages/{id}`、`/pages/{id}:publish` |
+| 平台 | `/v1/admin/config`、`/features`、`/limits`、`/usage`、`/audit`、`/alerts`、`/diagnostics`、`/backups`、`/extensions` |
+| 协同 | WebSocket `/v1/collab`（不在 OpenAPI 内，见 `docs/api/collab-protocol.md`） |
+
+## 23. 变更记录
+
+| 版本 | 变更 |
+|---|---|
+| 0.1 | 初稿：13 个能力域、94 条功能条目、5 个里程碑、API 与限额约定 |

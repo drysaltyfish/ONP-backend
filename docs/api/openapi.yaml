@@ -1,0 +1,3340 @@
+openapi: 3.0.3
+info:
+  title: 维枢表格 API
+  version: 1.0.0
+  description: |
+    维枢表格（ONP Weishu Table）后端 HTTP API。
+
+    - 所有资源 ID 全局唯一（ULID），路径以资源层级表达归属。
+    - 记录写入使用乐观锁：`version` 不匹配返回 409 `record.version_conflict`。
+    - 分页同时支持 `offset` 与 `cursor`，二者互斥。
+    - 写请求可携带 `Idempotency-Key`，24 小时内相同键返回首次结果。
+    - 实时协同走 WebSocket `/v1/collab`，不在本文件描述。
+  contact:
+    name: ONP Backend
+  license:
+    name: Proprietary
+servers:
+  - url: http://localhost:8080/v1
+    description: 本地 docker-compose
+  - url: https://{host}/v1
+    description: 私有化部署
+    variables:
+      host:
+        default: onp.example.com
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+    description: 认证与会话
+  - name: tenants
+    description: 租户管理
+  - name: users
+    description: 用户与用户组
+  - name: apps
+    description: 应用
+  - name: tables
+    description: 数据表
+  - name: fields
+    description: 字段
+  - name: records
+    description: 记录与查询
+  - name: views
+    description: 视图与表单配置
+  - name: permissions
+    description: 角色与授权
+  - name: comments
+    description: 评论与历史
+  - name: notifications
+    description: 通知
+  - name: io
+    description: 导入导出与公开表单
+  - name: workflows
+    description: 工作流
+  - name: dashboards
+    description: 仪表盘
+  - name: ai
+    description: 智能能力
+  - name: pages
+    description: 页面
+  - name: admin
+    description: 平台管理
+paths:
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: 用户名密码登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+                  refresh_token: { type: string }
+                  expires_in: { type: integer, example: 900 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: 刷新令牌（一次性轮换）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '200':
+          description: 新令牌对
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+                  refresh_token: { type: string }
+                  expires_in: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: 注销当前会话
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '204': { description: 已注销 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: 当前身份与作用域
+      responses:
+        '200':
+          description: 身份信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+                  tenant_id: { type: string }
+                  groups:
+                    type: array
+                    items: { $ref: '#/components/schemas/Group' }
+                  apps:
+                    type: array
+                    items: { $ref: '#/components/schemas/App' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/oidc/authorize:
+    get:
+      tags: [auth]
+      summary: 跳转 OIDC 授权（未配置返回 501）
+      security: []
+      parameters:
+        - name: redirect
+          in: query
+          schema: { type: string }
+      responses:
+        '302': { description: 重定向到 IdP }
+        '501': { description: OIDC 未配置（auth.oidc_not_configured） }
+  /auth/oidc/callback:
+    get:
+      tags: [auth]
+      summary: OIDC 回调换取本地令牌
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema: { type: string }
+        - name: state
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 令牌对
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+                  refresh_token: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /tenants:
+    get:
+      tags: [tenants]
+      summary: 租户列表（平台管理员）
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 租户列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Tenant' }
+                  total: { type: integer }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [tenants]
+      summary: 创建租户
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, admin_username, admin_password]
+              properties:
+                name: { type: string }
+                admin_username: { type: string }
+                admin_email: { type: string, format: email }
+                admin_password: { type: string, format: password, minLength: 12 }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /tenants/{tenant_id}:
+    parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [tenants]
+      summary: 租户详情
+      responses:
+        '200':
+          description: 租户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [tenants]
+      summary: 更新租户（名称/状态/限额覆盖）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                status: { type: string, enum: [active, suspended] }
+                limits:
+                  type: object
+                  additionalProperties: { type: integer }
+      responses:
+        '200':
+          description: 更新后租户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /users:
+    get:
+      tags: [users]
+      summary: 用户列表
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 用户列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+                  total: { type: integer }
+    post:
+      tags: [users]
+      summary: 创建用户
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, email, password]
+              properties:
+                username: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, format: password, minLength: 12 }
+                group_ids:
+                  type: array
+                  items: { type: string }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /users/{user_id}:
+    parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [users]
+      summary: 用户详情
+      responses:
+        '200':
+          description: 用户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [users]
+      summary: 更新用户（状态/邮箱/组）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, format: email }
+                status: { type: string, enum: [active, disabled] }
+                group_ids:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: 更新后用户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+  /users/{user_id}/password-reset:
+    post:
+      tags: [users]
+      summary: 重置密码
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_password]
+              properties:
+                new_password: { type: string, format: password, minLength: 12 }
+      responses:
+        '204': { description: 已重置 }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /groups:
+    get:
+      tags: [users]
+      summary: 用户组列表
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 组列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Group' }
+                  total: { type: integer }
+    post:
+      tags: [users]
+      summary: 创建用户组
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Group' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /groups/{group_id}:
+    parameters:
+      - name: group_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [users]
+      summary: 组详情
+      responses:
+        '200':
+          description: 组
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Group' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [users]
+      summary: 重命名组
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 100 }
+      responses:
+        '200':
+          description: 更新后组
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Group' }
+    delete:
+      tags: [users]
+      summary: 删除组（存在绑定需先解绑）
+      responses:
+        '204': { description: 已删除 }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /groups/{group_id}/members:
+    parameters:
+      - name: group_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [users]
+      summary: 组成员列表
+      responses:
+        '200':
+          description: 成员列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+    post:
+      tags: [users]
+      summary: 批量添加成员
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_ids]
+              properties:
+                user_ids:
+                  type: array
+                  maxItems: 100
+                  items: { type: string }
+      responses:
+        '200':
+          description: 添加结果（逐条）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchWriteResult' }
+    delete:
+      tags: [users]
+      summary: 批量移除成员
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_ids]
+              properties:
+                user_ids:
+                  type: array
+                  maxItems: 100
+                  items: { type: string }
+      responses:
+        '204': { description: 已移除 }
+  /apps:
+    get:
+      tags: [apps]
+      summary: 应用列表（按可见性过滤）
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 应用列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/App' }
+                  total: { type: integer }
+    post:
+      tags: [apps]
+      summary: 创建应用（自动生成默认表）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+                description: { type: string, maxLength: 1000 }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/App' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /apps/{app_id}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    get:
+      tags: [apps]
+      summary: 应用详情
+      responses:
+        '200':
+          description: 应用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/App' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [apps]
+      summary: 更新应用
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 100 }
+                description: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: 更新后应用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/App' }
+    delete:
+      tags: [apps]
+      summary: 软删除应用
+      responses:
+        '204': { description: 已删除 }
+  /apps/{app_id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    post:
+      tags: [apps]
+      summary: 恢复被删除的应用
+      responses:
+        '200':
+          description: 恢复后应用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/App' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /apps/{app_id}/tables:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    get:
+      tags: [tables]
+      summary: 数据表列表
+      responses:
+        '200':
+          description: 表列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Table' }
+    post:
+      tags: [tables]
+      summary: 创建数据表
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+                fields:
+                  type: array
+                  items: { $ref: '#/components/schemas/Field' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Table' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /tables/{table_id}:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    get:
+      tags: [tables]
+      summary: 表详情
+      responses:
+        '200':
+          description: 表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Table' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [tables]
+      summary: 表改名
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 100 }
+      responses:
+        '200':
+          description: 更新后表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Table' }
+    delete:
+      tags: [tables]
+      summary: 软删除表
+      responses:
+        '204': { description: 已删除 }
+  /tables/{table_id}/fields:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    get:
+      tags: [fields]
+      summary: 字段列表
+      responses:
+        '200':
+          description: 字段列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Field' }
+    post:
+      tags: [fields]
+      summary: 新增字段
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, type]
+              properties:
+                name: { type: string, maxLength: 100 }
+                type: { $ref: '#/components/schemas/FieldType' }
+                description: { type: string }
+                required: { type: boolean }
+                unique: { type: boolean }
+                options:
+                  type: array
+                  items: { $ref: '#/components/schemas/SelectOption' }
+                property:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Field' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /tables/{table_id}/fields/{field_id}:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+      - $ref: '#/components/parameters/FieldId'
+    patch:
+      tags: [fields]
+      summary: 更新字段（类型变更走白名单转换）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 100 }
+                description: { type: string }
+                required: { type: boolean }
+                unique: { type: boolean }
+                type: { $ref: '#/components/schemas/FieldType' }
+                options:
+                  type: array
+                  items: { $ref: '#/components/schemas/SelectOption' }
+                property:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: 更新后字段
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Field' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [fields]
+      summary: 删除字段（值归档 30 天）
+      responses:
+        '204': { description: 已删除 }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /tables/{table_id}/fields/reorder:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [fields]
+      summary: 调整字段顺序
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [field_ids]
+              properties:
+                field_ids:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: 新顺序
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Field' }
+  /tables/{table_id}/records:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    get:
+      tags: [records]
+      summary: 记录列表（简单筛选，复杂查询用 :query）
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 记录列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Record' }
+                  total: { type: integer }
+                  next_cursor: { type: string }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [records]
+      summary: 新增记录
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecordWrite' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Record' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /tables/{table_id}/records/{record_id}:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+      - $ref: '#/components/parameters/RecordId'
+    get:
+      tags: [records]
+      summary: 读取记录（字段级权限裁剪）
+      parameters:
+        - name: fields
+          in: query
+          schema:
+            type: array
+            items: { type: string }
+      responses:
+        '200':
+          description: 记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Record' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [records]
+      summary: 更新记录（乐观锁）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecordWrite' }
+      responses:
+        '200':
+          description: 更新后记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Record' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [records]
+      summary: 软删除记录
+      responses:
+        '204': { description: 已删除 }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /tables/{table_id}/records/{record_id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+      - $ref: '#/components/parameters/RecordId'
+    post:
+      tags: [records]
+      summary: 恢复被删除记录
+      responses:
+        '200':
+          description: 恢复后记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Record' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /tables/{table_id}/records:batchCreate:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [records]
+      summary: 批量新增（≤1000，全成功或全失败）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [records]
+              properties:
+                records:
+                  type: array
+                  maxItems: 1000
+                  items: { $ref: '#/components/schemas/RecordWrite' }
+      responses:
+        '200':
+          description: 批量结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchWriteResult' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /tables/{table_id}/records:batchUpdate:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [records]
+      summary: 批量更新（每条独立版本校验）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [records]
+              properties:
+                records:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    allOf:
+                      - $ref: '#/components/schemas/RecordWrite'
+                      - type: object
+                        required: [id]
+                        properties:
+                          id: { type: string }
+      responses:
+        '200':
+          description: 批量结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchWriteResult' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /tables/{table_id}/records:batchDelete:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [records]
+      summary: 批量删除
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  maxItems: 1000
+                  items: { type: string }
+      responses:
+        '200':
+          description: 批量结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchWriteResult' }
+  /tables/{table_id}/records:query:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [records]
+      summary: 复杂查询（筛选 DSL + 排序 + 分页）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecordQuery' }
+      responses:
+        '200':
+          description: 查询结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Record' }
+                  total: { type: integer }
+                  next_cursor: { type: string }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /tables/{table_id}/records:aggregate:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [records]
+      summary: 聚合统计
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AggregateQuery' }
+      responses:
+        '200':
+          description: 聚合结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  buckets:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: object, additionalProperties: true }
+                        values: { type: object, additionalProperties: true }
+  /tables/{table_id}/records:search:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    get:
+      tags: [records]
+      summary: 全表搜索
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 命中记录
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Record' }
+  /tables/{table_id}/records:validate:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [records]
+      summary: 写入干跑校验（不落库）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecordWrite' }
+      responses:
+        '200':
+          description: 校验通过
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  errors:
+                    type: array
+                    items: { $ref: '#/components/schemas/ErrorResponse' }
+  /tables/{table_id}/views:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    get:
+      tags: [views]
+      summary: 视图列表
+      responses:
+        '200':
+          description: 视图列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/View' }
+    post:
+      tags: [views]
+      summary: 创建视图
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, type]
+              properties:
+                name: { type: string, maxLength: 100 }
+                type: { type: string, enum: [grid, kanban, calendar, gantt, form] }
+                config: { $ref: '#/components/schemas/ViewConfig' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/View' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /views/{view_id}:
+    parameters:
+      - $ref: '#/components/parameters/ViewId'
+    get:
+      tags: [views]
+      summary: 视图详情
+      responses:
+        '200':
+          description: 视图
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/View' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [views]
+      summary: 更新视图配置（筛选/排序/分组/字段/行高/表单）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 100 }
+                config: { $ref: '#/components/schemas/ViewConfig' }
+                version: { type: integer, description: '并发编辑时必填' }
+      responses:
+        '200':
+          description: 更新后视图
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/View' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [views]
+      summary: 删除视图（保留至少一个）
+      responses:
+        '204': { description: 已删除 }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /views/{view_id}/duplicate:
+    parameters:
+      - $ref: '#/components/parameters/ViewId'
+    post:
+      tags: [views]
+      summary: 复制视图
+      responses:
+        '201':
+          description: 新视图
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/View' }
+  /views/{view_id}/records:
+    parameters:
+      - $ref: '#/components/parameters/ViewId'
+    get:
+      tags: [views]
+      summary: 按视图取数（叠加行级权限）
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 记录列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Record' }
+                  total: { type: integer }
+                  next_cursor: { type: string }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /views/{view_id}/form:
+    parameters:
+      - $ref: '#/components/parameters/ViewId'
+    get:
+      tags: [views]
+      summary: 表单配置
+      responses:
+        '200':
+          description: 表单配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FormConfig' }
+    patch:
+      tags: [views]
+      summary: 更新表单配置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FormConfig' }
+      responses:
+        '200':
+          description: 更新后表单配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FormConfig' }
+  /views/{view_id}/sharing:
+    parameters:
+      - $ref: '#/components/parameters/ViewId'
+    patch:
+      tags: [views]
+      summary: 设置视图可见性
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [visibility]
+              properties:
+                visibility: { type: string, enum: [public, personal, restricted] }
+                subjects:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      type: { type: string, enum: [user, group] }
+                      id: { type: string }
+      responses:
+        '200':
+          description: 更新后视图
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/View' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /apps/{app_id}/roles:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    get:
+      tags: [permissions]
+      summary: 角色列表
+      responses:
+        '200':
+          description: 角色列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Role' }
+    post:
+      tags: [permissions]
+      summary: 创建自定义角色
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Role' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Role' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /apps/{app_id}/roles/{role_id}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - name: role_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [permissions]
+      summary: 角色详情
+      responses:
+        '200':
+          description: 角色
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Role' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [permissions]
+      summary: 更新角色（权限点/行级谓词/字段权限）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Role' }
+      responses:
+        '200':
+          description: 更新后角色
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Role' }
+    delete:
+      tags: [permissions]
+      summary: 删除角色（存在绑定时拒绝）
+      responses:
+        '204': { description: 已删除 }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /apps/{app_id}/role-bindings:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    get:
+      tags: [permissions]
+      summary: 授权记录列表
+      responses:
+        '200':
+          description: 绑定列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/RoleBinding' }
+    post:
+      tags: [permissions]
+      summary: 新增授权（幂等）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleBinding' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoleBinding' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /apps/{app_id}/role-bindings/{binding_id}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - name: binding_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [permissions]
+      summary: 解除授权
+      responses:
+        '204': { description: 已解除 }
+  /records/{record_id}/comments:
+    parameters:
+      - $ref: '#/components/parameters/RecordId'
+    get:
+      tags: [comments]
+      summary: 记录评论列表
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 评论列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Comment' }
+    post:
+      tags: [comments]
+      summary: 发表评论（支持 @提及）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string, maxLength: 10000 }
+                parent_id: { type: string, nullable: true }
+                mentions:
+                  type: array
+                  items: { type: string }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Comment' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /comments/{comment_id}:
+    parameters:
+      - name: comment_id
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [comments]
+      summary: 更新评论（解决标记/正文）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body: { type: string }
+                resolved: { type: boolean }
+      responses:
+        '200':
+          description: 更新后评论
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Comment' }
+    delete:
+      tags: [comments]
+      summary: 删除评论（软删除）
+      responses:
+        '204': { description: 已删除 }
+  /records/{record_id}/history:
+    parameters:
+      - $ref: '#/components/parameters/RecordId'
+    get:
+      tags: [comments]
+      summary: 记录变更历史
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: actor_id
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 历史列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/HistoryEntry' }
+  /tables/{table_id}/history:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    get:
+      tags: [comments]
+      summary: 表级变更历史
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 历史列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/HistoryEntry' }
+  /tables/{table_id}/history:restore:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [comments]
+      summary: 恢复到指定时间点/操作序号（生成新写入）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                to_seq: { type: integer }
+                to_time: { type: string, format: date-time }
+                record_ids:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: 恢复结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /notifications:
+    get:
+      tags: [notifications]
+      summary: 我的通知
+      parameters:
+        - name: unread
+          in: query
+          schema: { type: boolean }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 通知列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Notification' }
+                  unread_count: { type: integer }
+  /notifications:read:
+    post:
+      tags: [notifications]
+      summary: 标记已读
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  items: { type: string }
+                all: { type: boolean }
+      responses:
+        '204': { description: 已标记 }
+  /notification-subscriptions:
+    get:
+      tags: [notifications]
+      summary: 我的订阅
+      responses:
+        '200':
+          description: 订阅列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        events: { type: array, items: { type: string } }
+                        resource_type: { type: string }
+                        resource_id: { type: string }
+    post:
+      tags: [notifications]
+      summary: 新增订阅
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  items: { type: string, enum: [mention, assigned, record_changed, workflow] }
+                resource_type: { type: string }
+                resource_id: { type: string }
+      responses:
+        '201': { description: 已订阅 }
+  /tables/{table_id}/imports:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    get:
+      tags: [io]
+      summary: 导入任务列表
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Job' }
+    post:
+      tags: [io]
+      summary: 创建导入任务（CSV/xlsx，可干跑）
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, format]
+              properties:
+                file: { type: string, format: binary }
+                format: { type: string, enum: [csv, xlsx] }
+                mapping:
+                  type: object
+                  additionalProperties: { type: string }
+                dry_run: { type: boolean, default: false }
+      responses:
+        '202':
+          description: 任务已接受
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '413': { description: 文件超限 }
+  /imports/{import_id}:
+    parameters:
+      - name: import_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [io]
+      summary: 导入任务详情（含错误报告）
+      responses:
+        '200':
+          description: 任务详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+  /tables/{table_id}/exports:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [io]
+      summary: 创建导出任务（csv/json/xlsx）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [format]
+              properties:
+                format: { type: string, enum: [csv, json, xlsx] }
+                view_id: { type: string }
+                filter: { $ref: '#/components/schemas/Filter' }
+                fields:
+                  type: array
+                  items: { type: string }
+      responses:
+        '202':
+          description: 任务已接受
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+  /exports/{export_id}:
+    parameters:
+      - name: export_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [io]
+      summary: 导出任务详情（含下载地址）
+      responses:
+        '200':
+          description: 任务详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '410': { description: 产物已过期 }
+  /jobs/{job_id}/cancel:
+    parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [io]
+      summary: 取消任务
+      responses:
+        '202': { description: 已请求取消 }
+  /public/forms/{form_id}:
+    parameters:
+      - name: form_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [io]
+      summary: 公开表单定义（无需登录）
+      security: []
+      responses:
+        '200':
+          description: 表单定义
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FormConfig' }
+        '403': { description: 表单已关闭（form.closed） }
+  /public/forms/{form_id}/submissions:
+    parameters:
+      - name: form_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [io]
+      summary: 表单提交（可匿名，受限次/时间窗约束）
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FormSubmission' }
+      responses:
+        '201': { description: 已提交 }
+        '409': { description: 已提交过（form.already_submitted） }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /apps/{app_id}/workflows:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    get:
+      tags: [workflows]
+      summary: 工作流列表
+      responses:
+        '200':
+          description: 工作流列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Workflow' }
+    post:
+      tags: [workflows]
+      summary: 创建工作流
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Workflow' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workflow' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /workflows/{workflow_id}:
+    parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [workflows]
+      summary: 工作流详情
+      responses:
+        '200':
+          description: 工作流
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workflow' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [workflows]
+      summary: 更新工作流
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Workflow' }
+      responses:
+        '200':
+          description: 更新后工作流
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workflow' }
+    delete:
+      tags: [workflows]
+      summary: 删除工作流
+      responses:
+        '204': { description: 已删除 }
+  /workflows/{workflow_id}/trigger:
+    parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      tags: [workflows]
+      summary: 设置触发器
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WorkflowTrigger' }
+      responses:
+        '200':
+          description: 更新后工作流
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workflow' }
+  /workflows/{workflow_id}/runs:
+    parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [workflows]
+      summary: 运行记录
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 运行列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/WorkflowRun' }
+  /workflows/{workflow_id}:enable:
+    parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [workflows]
+      summary: 启用工作流
+      responses:
+        '204': { description: 已启用 }
+  /workflows/{workflow_id}:disable:
+    parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [workflows]
+      summary: 停用工作流
+      responses:
+        '204': { description: 已停用 }
+  /runs/{run_id}:
+    parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [workflows]
+      summary: 运行详情（含节点日志）
+      responses:
+        '200':
+          description: 运行详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkflowRun' }
+  /runs/{run_id}/retry:
+    parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [workflows]
+      summary: 重试运行
+      responses:
+        '202': { description: 已重新入队 }
+  /hooks/{hook_id}:
+    parameters:
+      - name: hook_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [workflows]
+      summary: 入站 Webhook 触发（签名校验）
+      security: []
+      parameters:
+        - name: X-Signature
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '202': { description: 已触发 }
+        '401': { description: 签名无效 }
+  /apps/{app_id}/dashboards:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    get:
+      tags: [dashboards]
+      summary: 仪表盘列表
+      responses:
+        '200':
+          description: 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Dashboard' }
+    post:
+      tags: [dashboards]
+      summary: 创建仪表盘
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dashboard' }
+  /dashboards/{dashboard_id}:
+    parameters:
+      - name: dashboard_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [dashboards]
+      summary: 仪表盘详情
+      responses:
+        '200':
+          description: 仪表盘
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dashboard' }
+    patch:
+      tags: [dashboards]
+      summary: 更新仪表盘（名称/布局）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Dashboard' }
+      responses:
+        '200':
+          description: 更新后仪表盘
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dashboard' }
+    delete:
+      tags: [dashboards]
+      summary: 删除仪表盘
+      responses:
+        '204': { description: 已删除 }
+  /dashboards/{dashboard_id}/widgets:
+    parameters:
+      - name: dashboard_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [dashboards]
+      summary: 添加组件
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Widget' }
+      responses:
+        '201':
+          description: 已添加
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Widget' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /widgets/{widget_id}:
+    parameters:
+      - name: widget_id
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [dashboards]
+      summary: 更新组件
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Widget' }
+      responses:
+        '200':
+          description: 更新后组件
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Widget' }
+    delete:
+      tags: [dashboards]
+      summary: 删除组件
+      responses:
+        '204': { description: 已删除 }
+  /widgets/{widget_id}/data:
+    parameters:
+      - name: widget_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [dashboards]
+      summary: 组件取数（按访问者权限）
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, example: '30d' }
+      responses:
+        '200':
+          description: 组件数据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WidgetData' }
+  /tables/{table_id}/ai:run:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [ai]
+      summary: 对记录批量执行 AI 动作
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiRunRequest' }
+      responses:
+        '202':
+          description: 任务已接受
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '501': { description: AI 未配置（ai.disabled） }
+  /apps/{app_id}/ai:ask:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    post:
+      tags: [ai]
+      summary: 智能问答（只读）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question: { type: string }
+      responses:
+        '200':
+          description: 回答与引用
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  answer: { type: string }
+                  citations:
+                    type: array
+                    items: { type: string }
+        '501': { description: AI 未配置 }
+  /apps/{app_id}/pages:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    get:
+      tags: [pages]
+      summary: 页面列表
+      responses:
+        '200':
+          description: 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Page' }
+    post:
+      tags: [pages]
+      summary: 创建页面
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+  /pages/{page_id}:
+    parameters:
+      - name: page_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [pages]
+      summary: 页面详情
+      responses:
+        '200':
+          description: 页面
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+    patch:
+      tags: [pages]
+      summary: 更新页面
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Page' }
+      responses:
+        '200':
+          description: 更新后页面
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+    delete:
+      tags: [pages]
+      summary: 删除页面
+      responses:
+        '204': { description: 已删除 }
+  /pages/{page_id}/components:
+    parameters:
+      - name: page_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      tags: [pages]
+      summary: 覆盖页面组件树
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [components]
+              properties:
+                components:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+      responses:
+        '200':
+          description: 更新后页面
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /pages/{page_id}:publish:
+    parameters:
+      - name: page_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [pages]
+      summary: 发布页面（生成版本快照）
+      responses:
+        '200':
+          description: 发布后页面
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /pages/{page_id}:rollback:
+    parameters:
+      - name: page_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [pages]
+      summary: 回滚到上一个发布版本
+      responses:
+        '200':
+          description: 回滚后页面
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+  /pages/{page_id}/sharing:
+    parameters:
+      - name: page_id
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [pages]
+      summary: 设置页面可见性
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                subjects:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      type: { type: string, enum: [user, group] }
+                      id: { type: string }
+      responses:
+        '200':
+          description: 更新后页面
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+  /admin/config:
+    get:
+      tags: [admin]
+      summary: 读取生效配置（含来源）
+      responses:
+        '200':
+          description: 配置项列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ConfigEntry' }
+    put:
+      tags: [admin]
+      summary: 写入配置（即时热生效）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/ConfigEntry' }
+      responses:
+        '200':
+          description: 生效后配置
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ConfigEntry' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /admin/tenants/{tenant_id}/config:
+    parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [admin]
+      summary: 读取租户覆盖配置
+      responses:
+        '200':
+          description: 租户配置
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ConfigEntry' }
+    put:
+      tags: [admin]
+      summary: 写入租户覆盖配置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/ConfigEntry' }
+      responses:
+        '200':
+          description: 生效后配置
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /admin/config/versions:
+    get:
+      tags: [admin]
+      summary: 配置版本历史
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 版本列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        version: { type: integer }
+                        created_at: { type: string, format: date-time }
+                        actor_id: { type: string }
+  /admin/config:rollback:
+    post:
+      tags: [admin]
+      summary: 回滚配置到指定版本
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer }
+      responses:
+        '200':
+          description: 回滚后配置
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /admin/features:
+    get:
+      tags: [admin]
+      summary: 功能开关状态
+      responses:
+        '200':
+          description: 开关映射
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        feature: { type: string, enum: [ai, workflow, dashboard, public_form, spreadsheet_io] }
+                        enabled: { type: boolean }
+    put:
+      tags: [admin]
+      summary: 设置功能开关
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [feature, enabled]
+              properties:
+                feature: { type: string }
+                enabled: { type: boolean }
+      responses:
+        '204': { description: 已生效 }
+  /admin/usage:
+    get:
+      tags: [admin]
+      summary: 用量统计（应用/表/字段/记录/连接）
+      responses:
+        '200':
+          description: 用量
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  apps: { type: integer }
+                  tables: { type: integer }
+                  records: { type: integer }
+                  collab_connections: { type: integer }
+  /admin/limits:
+    get:
+      tags: [admin]
+      summary: 读取限额
+      responses:
+        '200':
+          description: 限额映射
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: { type: integer }
+    put:
+      tags: [admin]
+      summary: 更新限额
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: { type: integer }
+      responses:
+        '204': { description: 已生效 }
+  /admin/audit:
+    get:
+      tags: [admin]
+      summary: 审计查询
+      parameters:
+        - name: actor_id
+          in: query
+          schema: { type: string }
+        - name: resource_type
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 审计列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditEntry' }
+  /admin/audit/exports:
+    post:
+      tags: [admin]
+      summary: 导出审计（异步任务）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                from: { type: string, format: date-time }
+                to: { type: string, format: date-time }
+      responses:
+        '202':
+          description: 任务已接受
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+  /admin/alerts:
+    get:
+      tags: [admin]
+      summary: 告警事件列表
+      parameters:
+        - name: level
+          in: query
+          schema: { type: string, enum: [warning, error, critical] }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 告警列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Alert' }
+  /admin/alerts/{alert_id}:ack:
+    parameters:
+      - name: alert_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [admin]
+      summary: 确认告警
+      responses:
+        '204': { description: 已确认 }
+  /admin/diagnostics:
+    get:
+      tags: [admin]
+      summary: 运维诊断（脱敏）
+      responses:
+        '200':
+          description: 诊断信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string }
+                  migration_version: { type: string }
+                  db_pool: { type: object, additionalProperties: true }
+                  queues: { type: object, additionalProperties: true }
+                  slow_queries:
+                    type: array
+                    items: { type: string }
+  /admin/diagnostics/bundles:
+    post:
+      tags: [admin]
+      summary: 生成脱敏诊断包
+      responses:
+        '202':
+          description: 任务已接受
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+  /admin/backups:
+    get:
+      tags: [admin]
+      summary: 备份记录
+      responses:
+        '200':
+          description: 备份列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Job' }
+  /admin/backups:run:
+    post:
+      tags: [admin]
+      summary: 立即执行备份
+      responses:
+        '202':
+          description: 任务已接受
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+  /admin/extensions:
+    get:
+      tags: [admin]
+      summary: 扩展点登记列表
+      responses:
+        '200':
+          description: 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        kind: { type: string, enum: [dashboard_widget, workflow_node, ai_action] }
+                        name: { type: string }
+    post:
+      tags: [admin]
+      summary: 登记扩展点
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, kind, name]
+              properties:
+                id: { type: string }
+                kind: { type: string, enum: [dashboard_widget, workflow_node, ai_action] }
+                name: { type: string }
+      responses:
+        '201': { description: 已登记 }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /admin/extensions/{ext_id}:
+    parameters:
+      - name: ext_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [admin]
+      summary: 注销扩展点
+      responses:
+        '204': { description: 已注销 }
+  /admin/ai/providers:
+    get:
+      tags: [ai]
+      summary: AI Provider 列表（不含密钥）
+      responses:
+        '200':
+          description: 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        endpoint: { type: string }
+                        model: { type: string }
+                        active: { type: boolean }
+    put:
+      tags: [ai]
+      summary: 配置 Provider
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, endpoint, model]
+              properties:
+                id: { type: string }
+                endpoint: { type: string, format: uri }
+                model: { type: string }
+                secret_env: { type: string, description: '读取密钥的环境变量名，密钥不入库' }
+                active: { type: boolean }
+      responses:
+        '204': { description: 已保存 }
+  /admin/ai/providers/{provider_id}:test:
+    parameters:
+      - name: provider_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [ai]
+      summary: 连通性测试
+      responses:
+        '200':
+          description: 测试结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  latency_ms: { type: integer }
+                  error: { type: string, nullable: true }
+  /admin/ai/settings:
+    get:
+      tags: [ai]
+      summary: AI 开关与额度
+      responses:
+        '200':
+          description: 设置
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+                  monthly_quota: { type: integer }
+                  used: { type: integer }
+    patch:
+      tags: [ai]
+      summary: 更新 AI 开关与额度
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                monthly_quota: { type: integer }
+      responses:
+        '204': { description: 已生效 }
+  /api-keys:
+    get:
+      tags: [admin]
+      summary: API Key 列表（不返回明文）
+      responses:
+        '200':
+          description: 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ApiKey' }
+    post:
+      tags: [admin]
+      summary: 创建 API Key（仅本次返回明文）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string }
+                scopes:
+                  type: array
+                  items: { type: string }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key: { $ref: '#/components/schemas/ApiKey' }
+                  secret: { type: string, description: '仅本次返回' }
+  /api-keys/{key_id}:
+    parameters:
+      - name: key_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [admin]
+      summary: 吊销 API Key
+      responses:
+        '204': { description: 已吊销 }
+  /event-subscriptions:
+    get:
+      tags: [admin]
+      summary: 事件订阅列表
+      responses:
+        '200':
+          description: 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/EventSubscription' }
+    post:
+      tags: [admin]
+      summary: 新增事件订阅
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EventSubscription' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription: { $ref: '#/components/schemas/EventSubscription' }
+                  secret: { type: string, description: '仅本次返回，用于校验签名' }
+  /healthz:
+    get:
+      tags: [admin]
+      summary: 存活检查
+      security: []
+      responses:
+        '200':
+          description: 存活
+          content:
+            text/plain:
+              schema: { type: string, example: ok }
+  /readyz:
+    get:
+      tags: [admin]
+      summary: 就绪检查（依赖不可用返回 503）
+      security: []
+      responses:
+        '200':
+          description: 就绪
+          content:
+            text/plain:
+              schema: { type: string, example: ok }
+        '503':
+          description: 依赖未就绪
+          content:
+            text/plain:
+              schema: { type: string }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, maxLength: 64 }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+    Offset:
+      name: offset
+      in: query
+      required: false
+      schema: { type: integer, minimum: 0, default: 0 }
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema: { type: string }
+    AppId:
+      name: app_id
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[0-9A-HJKMNP-TV-Z]{26}$' }
+    TableId:
+      name: table_id
+      in: path
+      required: true
+      schema: { type: string }
+    RecordId:
+      name: record_id
+      in: path
+      required: true
+      schema: { type: string }
+    ViewId:
+      name: view_id
+      in: path
+      required: true
+      schema: { type: string }
+    FieldId:
+      name: field_id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Unauthorized:
+      description: 未认证或令牌失效
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Forbidden:
+      description: 已认证但无权限
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Conflict:
+      description: 版本冲突、名称冲突或状态冲突
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Unprocessable:
+      description: 参数或数据校验失败
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    TooManyRequests:
+      description: 触发限流或限额
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ServerError:
+      description: 服务端错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: { type: string, example: record.version_conflict }
+            message: { type: string }
+            request_id: { type: string }
+            details:
+              type: object
+              additionalProperties: true
+    PageInfo:
+      type: object
+      properties:
+        total: { type: integer, description: '仅 offset 分页返回' }
+        next_cursor: { type: string, description: '仅 cursor 分页返回' }
+    Tenant:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [active, suspended] }
+        created_at: { type: string, format: date-time }
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        tenant_id: { type: string }
+        username: { type: string }
+        email: { type: string, format: email }
+        status: { type: string, enum: [active, disabled] }
+        scopes: { type: array, items: { type: string, enum: [platform_admin, tenant_admin, member] } }
+        external_id: { type: string, nullable: true, description: 'OIDC sub，预留' }
+        idp: { type: string, nullable: true, description: 'OIDC issuer，预留' }
+    Group:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        member_count: { type: integer }
+    App:
+      type: object
+      properties:
+        id: { type: string }
+        tenant_id: { type: string }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        deleted_at: { type: string, format: date-time, nullable: true }
+    Table:
+      type: object
+      properties:
+        id: { type: string }
+        app_id: { type: string }
+        name: { type: string }
+        seq: { type: integer, description: '表级协同序号' }
+        field_count: { type: integer }
+        record_count: { type: integer }
+    FieldType:
+      type: string
+      description: 'M1 支持的类型：text/number/single_select/multi_select/date/checkbox/user/phone/url/auto_number/created_time/created_by/updated_time/updated_by；M1 末 link；M2 duplex_link/lookup；M3 formula。attachment/location/stage/button 未排期。'
+      enum: [text, number, single_select, multi_select, date, checkbox, user, phone, url, auto_number, created_time, created_by, updated_time, updated_by, link, duplex_link, lookup, formula, attachment, location, stage, button]
+    Field:
+      type: object
+      properties:
+        id: { type: string }
+        table_id: { type: string }
+        name: { type: string }
+        type: { $ref: '#/components/schemas/FieldType' }
+        description: { type: string, nullable: true }
+        is_primary: { type: boolean }
+        position: { type: integer }
+        required: { type: boolean }
+        unique: { type: boolean }
+        options: { type: array, items: { $ref: '#/components/schemas/SelectOption' } }
+        property:
+          type: object
+          additionalProperties: true
+          description: '类型相关属性：number 的 precision、date 的 format、user 的 multiple、link 的 target_table_id 等'
+    SelectOption:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        color: { type: string }
+    Filter:
+      type: object
+      description: '筛选 DSL：逻辑节点 and/or/not，叶子节点 field/op/value'
+      oneOf:
+        - $ref: '#/components/schemas/FilterGroup'
+        - $ref: '#/components/schemas/FilterLeaf'
+    FilterGroup:
+      type: object
+      required: [and]
+      properties:
+        and:
+          type: array
+          items: { $ref: '#/components/schemas/Filter' }
+        or:
+          type: array
+          items: { $ref: '#/components/schemas/Filter' }
+        not:
+          $ref: '#/components/schemas/Filter'
+    FilterLeaf:
+      type: object
+      required: [field, op]
+      properties:
+        field: { type: string, description: '字段 ID' }
+        op:
+          type: string
+          enum: [eq, neq, contains, starts_with, ends_with, gt, gte, lt, lte, between, is_empty, is_not_empty, has_member, has_any, has_all]
+        value:
+          description: '标量、数组或 {from,to} 区间'
+          nullable: true
+    SortKey:
+      type: object
+      required: [field, direction]
+      properties:
+        field: { type: string }
+        direction: { type: string, enum: [asc, desc] }
+    Record:
+      type: object
+      properties:
+        id: { type: string }
+        table_id: { type: string }
+        data:
+          type: object
+          additionalProperties: true
+          description: '字段 ID → 值；无权限字段整体省略'
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        deleted_at: { type: string, format: date-time, nullable: true }
+        fields_omitted: { type: array, items: { type: string }, description: '因权限被裁剪的字段 ID' }
+    RecordWrite:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: true
+        version: { type: integer, description: '更新时必填（乐观锁）' }
+    RecordQuery:
+      type: object
+      properties:
+        filter: { $ref: '#/components/schemas/Filter' }
+        sort:
+          type: array
+          maxItems: 3
+          items: { $ref: '#/components/schemas/SortKey' }
+        offset: { type: integer, minimum: 0 }
+        cursor: { type: string }
+        limit: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+        fields: { type: array, items: { type: string } }
+    AggregateQuery:
+      type: object
+      properties:
+        filter: { $ref: '#/components/schemas/Filter' }
+        group_by:
+          type: array
+          maxItems: 2
+          items: { type: string }
+        metrics:
+          type: array
+          items:
+            type: object
+            required: [field, fn]
+            properties:
+              field: { type: string }
+              fn: { type: string, enum: [count, sum, avg, min, max] }
+    BatchWriteResult:
+      type: object
+      properties:
+        succeeded: { type: boolean }
+        applied: { type: integer }
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              index: { type: integer }
+              status: { type: string, enum: [ok, error] }
+              record: { $ref: '#/components/schemas/Record' }
+              error: { $ref: '#/components/schemas/ErrorResponse' }
+    ViewConfig:
+      type: object
+      properties:
+        filter: { $ref: '#/components/schemas/Filter' }
+        sort:
+          type: array
+          items: { $ref: '#/components/schemas/SortKey' }
+        group:
+          type: array
+          items: { type: string }
+        fields:
+          type: array
+          description: '字段显隐与顺序'
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              hidden: { type: boolean }
+              width: { type: integer }
+        row_height: { type: string, enum: [short, medium, tall] }
+        form:
+          $ref: '#/components/schemas/FormConfig'
+    View:
+      type: object
+      properties:
+        id: { type: string }
+        table_id: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [grid, kanban, calendar, gantt, form] }
+        visibility: { type: string, enum: [public, personal, restricted] }
+        config: { $ref: '#/components/schemas/ViewConfig' }
+    FormConfig:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        title: { type: string }
+        description: { type: string }
+        fields: { type: array, items: { type: string } }
+        require_login: { type: boolean }
+        limit_once: { type: boolean }
+        submit_limit: { type: integer, nullable: true }
+        open_at: { type: string, format: date-time, nullable: true }
+        close_at: { type: string, format: date-time, nullable: true }
+    Role:
+      type: object
+      properties:
+        id: { type: string }
+        app_id: { type: string }
+        name: { type: string }
+        system: { type: boolean }
+        permissions:
+          type: object
+          description: '资源类型 → 动作集合'
+          additionalProperties:
+            type: array
+            items: { type: string }
+        row_predicate: { $ref: '#/components/schemas/Filter' }
+        field_perms:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              read: { type: boolean }
+              write: { type: boolean }
+    RoleBinding:
+      type: object
+      properties:
+        id: { type: string }
+        role_id: { type: string }
+        principal_type: { type: string, enum: [user, group] }
+        principal_id: { type: string }
+        resource_type: { type: string, enum: [app, table, view, dashboard, page] }
+        resource_id: { type: string }
+    Comment:
+      type: object
+      properties:
+        id: { type: string }
+        record_id: { type: string }
+        parent_id: { type: string, nullable: true }
+        author_id: { type: string }
+        body: { type: string }
+        mentions: { type: array, items: { type: string } }
+        resolved: { type: boolean }
+        created_at: { type: string, format: date-time }
+    HistoryEntry:
+      type: object
+      properties:
+        seq: { type: integer }
+        record_id: { type: string }
+        field_id: { type: string }
+        actor_id: { type: string }
+        before: { nullable: true }
+        after: { nullable: true }
+        request_id: { type: string }
+        at: { type: string, format: date-time }
+    Notification:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [mention, assigned, record_changed, workflow, system] }
+        title: { type: string }
+        body: { type: string }
+        resource: { type: string, nullable: true }
+        read: { type: boolean }
+        created_at: { type: string, format: date-time }
+    Job:
+      type: object
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [import, export, backup, diagnostics] }
+        status: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
+        progress: { type: integer, minimum: 0, maximum: 100 }
+        error: { type: string, nullable: true }
+        download_url: { type: string, nullable: true }
+    FormSubmission:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: true
+    Workflow:
+      type: object
+      properties:
+        id: { type: string }
+        app_id: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [enabled, disabled] }
+        trigger: { $ref: '#/components/schemas/WorkflowTrigger' }
+        nodes: { type: array, items: { $ref: '#/components/schemas/WorkflowNode' } }
+    WorkflowTrigger:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [record_created, record_updated, schedule, webhook] }
+        table_id: { type: string }
+        watch_fields: { type: array, items: { type: string } }
+        cron: { type: string }
+    WorkflowNode:
+      type: object
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [action, condition, delay, loop] }
+        config:
+          type: object
+          additionalProperties: true
+    WorkflowRun:
+      type: object
+      properties:
+        id: { type: string }
+        workflow_id: { type: string }
+        status: { type: string, enum: [running, succeeded, failed, skipped] }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, nullable: true }
+        error: { type: string, nullable: true }
+    Dashboard:
+      type: object
+      properties:
+        id: { type: string }
+        app_id: { type: string }
+        name: { type: string }
+        widgets: { type: array, items: { $ref: '#/components/schemas/Widget' } }
+    Widget:
+      type: object
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [metric, bar, line, pie, table] }
+        title: { type: string }
+        source: { type: string, description: '视图或数据表 ID' }
+        config:
+          type: object
+          additionalProperties: true
+    WidgetData:
+      type: object
+      properties:
+        truncated: { type: boolean }
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              label: { type: string }
+              value: { type: number }
+    Page:
+      type: object
+      properties:
+        id: { type: string }
+        app_id: { type: string }
+        name: { type: string }
+        published: { type: boolean }
+        components: { type: array, items: { type: object, additionalProperties: true } }
+        version: { type: integer }
+    AiRunRequest:
+      type: object
+      required: [action, records]
+      properties:
+        action: { type: string, enum: [classify, extract, summarize, translate] }
+        records: { type: array, maxItems: 1000, items: { type: string } }
+        target_field: { type: string }
+        instruction: { type: string }
+    ConfigEntry:
+      type: object
+      properties:
+        key: { type: string }
+        value: {}
+        source: { type: string, enum: [default, tenant_override, global] }
+        updated_at: { type: string, format: date-time }
+    Alert:
+      type: object
+      properties:
+        id: { type: string }
+        level: { type: string, enum: [warning, error, critical] }
+        source: { type: string }
+        summary: { type: string }
+        count: { type: integer }
+        acknowledged: { type: boolean }
+        created_at: { type: string, format: date-time }
+    AuditEntry:
+      type: object
+      properties:
+        id: { type: string }
+        actor_id: { type: string }
+        action: { type: string }
+        resource_type: { type: string }
+        resource_id: { type: string }
+        before: { nullable: true }
+        after: { nullable: true }
+        request_id: { type: string }
+        at: { type: string, format: date-time }
+    ApiKey:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        scopes: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time, nullable: true }
+    EventSubscription:
+      type: object
+      properties:
+        id: { type: string }
+        events: { type: array, items: { type: string, enum: [record.created, record.updated, record.deleted, schema.changed] } }
+        target_url: { type: string, format: uri }
+        secret_set: { type: boolean }
+        active: { type: boolean }
