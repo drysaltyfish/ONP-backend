@@ -102,6 +102,7 @@ func TestViewConfigValidation(t *testing.T) {
 	_, tableID := h.newApp(tenant, owner, "Alpha")
 	primary := h.primaryField(tenant, owner, tableID)
 	extra := h.addField(tenant, owner, tableID, data.FieldInput{Name: "extra", Type: fieldtype.Text})
+	third := h.addField(tenant, owner, tableID, data.FieldInput{Name: "third", Type: fieldtype.Text})
 
 	cases := []struct {
 		name   string
@@ -123,7 +124,7 @@ func TestViewConfigValidation(t *testing.T) {
 		{"too-many-sort-keys", map[string]any{"sort": []any{
 			map[string]any{"field": primary.ID, "direction": "asc"},
 			map[string]any{"field": extra.ID, "direction": "asc"},
-			map[string]any{"field": "created_at", "direction": "asc"},
+			map[string]any{"field": third.ID, "direction": "asc"},
 			map[string]any{"field": primary.ID, "direction": "desc"},
 		}}, "validation.invalid"},
 		{"unknown-section", map[string]any{"colours": true}, "validation.invalid"},
@@ -137,8 +138,21 @@ func TestViewConfigValidation(t *testing.T) {
 		}
 	}
 
-	// A valid configuration with three sort keys, widths, a filter and a row
-	// height is stored as sent.
+	// Three sort keys are the cap, and they are stored as sent.
+	sorted := h.createView(tableID, tenant, owner, map[string]any{
+		"name": "三键排序", "type": "grid",
+		"config": map[string]any{"sort": []any{
+			map[string]any{"field": primary.ID, "direction": "asc"},
+			map[string]any{"field": extra.ID, "direction": "desc"},
+			map[string]any{"field": third.ID, "direction": "asc"},
+		}},
+	})
+	if sorted.status != http.StatusCreated {
+		t.Fatalf("three sort keys = %d %s", sorted.status, sorted.raw)
+	}
+
+	// A valid configuration with widths, a filter and a row height is stored
+	// as sent.
 	ok := h.createView(tableID, tenant, owner, map[string]any{
 		"name": "合法", "type": "grid",
 		"config": map[string]any{
