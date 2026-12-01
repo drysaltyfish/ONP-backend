@@ -16,6 +16,7 @@
 | L3 | [docs/deployment.md](../deployment.md) · [docs/testing.md](../testing.md) | 部署运维、测试方法 | 运维、贡献者 |
 | L4 | [GLOSSARY.md](../../GLOSSARY.md) · [docs/adr/](../adr/) | 领域语言、架构决策 | 所有人、审计者 |
 | L4 | [CHANGELOG.md](../../CHANGELOG.md) · [SECURITY.md](../../SECURITY.md) | 变更记录、安全模型与报告 | 维护者、升级者、安全研究者 |
+| L4 | [docs/third-party.md](../third-party.md) | 直接依赖与许可清单（合规审阅） | 维护者、审计者 |
 | L4 | [docs/agents/](.) · [docs/retro/](../retro/) | 工程约定、历史留档 | 代理与维护者 |
 
 原则：README 是**分发枢纽，不是手册**；架构文档属于 `ARCHITECTURE.md`，接口细节属于 `docs/api/`。
