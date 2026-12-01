@@ -3,7 +3,6 @@ package records
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"sort"
 	"time"
@@ -159,14 +158,6 @@ type JobService interface {
 	Submit(ctx context.Context, in jobs.SubmitInput) (jobs.Job, error)
 }
 
-// SetJobs installs the job framework after composition. A nil service makes a
-// table-level restore a 500: the endpoint exists but cannot queue anything.
-func (s *Service) SetJobs(j JobService) {
-	if j != nil {
-		s.jobs = j
-	}
-}
-
 // restorePoint is the resolved point of one replay: either a sequence or an
 // instant. The instant form is inclusive, so a target equal to a write time
 // replays that write.
@@ -302,9 +293,6 @@ func (s *Service) PlanTableRestore(ctx context.Context, tableID string, in Resto
 // job. The job carries the target, not the plan: the worker resolves the
 // affected records again inside its own transaction.
 func (s *Service) SubmitTableRestore(ctx context.Context, tableID string, in RestoreInput) (jobs.Job, error) {
-	if s.jobs == nil {
-		return jobs.Job{}, errs.Internal(errors.New("records: job service is not configured"))
-	}
 	if _, err := s.PlanTableRestore(ctx, tableID, in); err != nil {
 		return jobs.Job{}, err
 	}

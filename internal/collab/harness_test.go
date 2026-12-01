@@ -23,9 +23,11 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -141,16 +143,26 @@ func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harne
 	// field types are immutable, so nothing registers them later.
 	registry := fieldtype.M1()
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
-	dataSvc := data.New(data.Deps{
+	dataSvc, err := data.New(data.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Policy: policySvc, Config: cfg,
 		Registry: registry,
 	})
+	if err != nil {
+		t.Fatalf("data service: %v", err)
+	}
 	alert := &recordingAlert{}
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
-	recordsSvc := records.New(records.Deps{
+	recordsSvc, err := records.New(records.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Alert: alert,
 		Policy: policySvc, Config: cfg, Tables: dataSvc, Registry: registry,
+		// This hand-assembled graph exercises collaboration only, so the three
+		// acyclic seams are explicit no-ops instead of nil (ticket 08).
+		Relations: collabNoRelations{}, Jobs: collabNoJobs{}, Search: collabNoSearch{},
 	})
+	if err != nil {
+		t.Fatalf("records service: %v", err)
+	}
+	recordsSvc.BindFieldValidator(collabNoValidator{})
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfg, Records: recordsSvc, Registry: registry,
@@ -192,7 +204,7 @@ func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harne
 		},
 	})
 	h.collab = cs
-	recordsSvc.SetPublisher(cs)
+	recordsSvc.BindPublisher(cs)
 	// The composition root wires the view configuration channel; this harness
 	// repeats that seam because it assembles the slices itself (ticket 12).
 	cs.SetViewAccess(func(ctx context.Context, tenantID, userID string, ev collab.ViewEvent) bool {
@@ -938,4 +950,34 @@ func (f frame) obj(key string) map[string]any {
 func (f frame) list(key string) []any {
 	v, _ := f.body[key].([]any)
 	return v
+}
+
+// The three acyclic record seams are explicit no-ops here (ticket 08): this
+// harness hand-assembles the collaboration graph, which exercises neither
+// relation derivation, nor the job framework, nor the search index. Leaving the
+// seams nil would make the record service refuse construction.
+type collabNoRelations struct{}
+
+func (collabNoRelations) Prepare(context.Context, data.Table, []data.Field) (records.RelationMaintenance, error) {
+	return nil, nil
+}
+
+type collabNoJobs struct{}
+
+func (collabNoJobs) Submit(context.Context, jobs.SubmitInput) (jobs.Job, error) {
+	return jobs.Job{}, errors.New("collab harness: no job framework")
+}
+
+type collabNoSearch struct{}
+
+func (collabNoSearch) IndexRecord(context.Context, db.Querier, string, string, []data.Field, map[string]any, time.Time) error {
+	return nil
+}
+
+func (collabNoSearch) DropRecord(context.Context, db.Querier, string, string) error { return nil }
+
+type collabNoValidator struct{}
+
+func (collabNoValidator) Prepare(context.Context, data.Table, []data.Field) (records.FieldValueCheck, error) {
+	return nil, nil
 }

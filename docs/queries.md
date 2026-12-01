@@ -118,7 +118,8 @@ type Snapshot struct { TableID string; Seq int64; Items []records.Record; Total 
 ### 结果装饰器（11）
 
 字段类型需要在响应里给出"读取形态"时（11 的 link 把存储 ID 变成 `{id,label,dangling}`），
-用 `query.Deps.Decorator`（或 `SetDecorator`）注入一个后置装饰器：
+用 `query.Deps.Decorator` 注入（生产装配直接给构造输入；`SetDecorator` 只保留给语句计数用例替换
+querier）。搜索接缝 `query.Deps.Searcher` 同样是无环构造输入（票 08）。
 
 ```go
 type ResultDecorator interface {

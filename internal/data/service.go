@@ -11,7 +11,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -52,8 +51,20 @@ type Service struct {
 	registry *fieldtype.Registry
 }
 
-// New builds the service with production defaults for anything omitted.
-func New(d Deps) *Service {
+// New builds the service. The pool, the authorization layer and the field type
+// registry are constructor input: a composition that forgets one fails here
+// instead of answering 500 on the first request that authorizes or validates
+// (ticket 08).
+func New(d Deps) (*Service, error) {
+	if d.Pool == nil {
+		return nil, errors.New("data: a database pool is required")
+	}
+	if d.Policy == nil {
+		return nil, errors.New("data: the policy service is required")
+	}
+	if d.Registry == nil {
+		return nil, errors.New("data: a field type registry is required")
+	}
 	clk := clock.Or(d.Clock)
 	ids := idgen.Or(d.IDs)
 	log := d.Log
@@ -61,11 +72,10 @@ func New(d Deps) *Service {
 		log = slog.Default()
 	}
 	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
-	registry := fieldtype.Require(d.Registry)
 	return &Service{
 		pool: d.Pool, clock: clk, ids: ids, auditor: auditor, log: log,
-		policy: d.Policy, config: d.Config, hooks: d.Hooks, registry: registry,
-	}
+		policy: d.Policy, config: d.Config, hooks: d.Hooks, registry: d.Registry,
+	}, nil
 }
 
 // SetHooks installs the late-bound seams (default views, link validation).
@@ -79,9 +89,6 @@ func (s *Service) Registry() *fieldtype.Registry { return s.registry }
 // --- authorization ---
 
 func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
-	if s.policy == nil {
-		return policy.Subject{}, errs.Internal(errors.New("data: policy service is not configured"))
-	}
 	return s.policy.SubjectFrom(ctx)
 }
 
@@ -97,18 +104,12 @@ func tableResource(table Table) policy.Resource {
 }
 
 func (s *Service) authorize(ctx context.Context, res policy.Resource, perm policy.Permission) (policy.Subject, error) {
-	if s.policy == nil {
-		return policy.Subject{}, errs.Internal(errors.New("data: policy service is not configured"))
-	}
 	return s.policy.Authorize(ctx, res, perm)
 }
 
 // authorizeAny allows the operation when any of the permissions is granted,
 // which is how the ticket expresses "table:create or table:manage".
 func (s *Service) authorizeAny(ctx context.Context, res policy.Resource, perms ...policy.Permission) (policy.Subject, error) {
-	if s.policy == nil {
-		return policy.Subject{}, errs.Internal(errors.New("data: policy service is not configured"))
-	}
 	sub, err := s.policy.SubjectFrom(ctx)
 	if err != nil {
 		return policy.Subject{}, err
