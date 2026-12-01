@@ -15,6 +15,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/identity"
+	"github.com/bitnp/onp-backend/internal/io"
 	"github.com/bitnp/onp-backend/internal/link"
 	"github.com/bitnp/onp-backend/internal/notifications"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
@@ -83,6 +84,9 @@ type Runtime struct {
 	// Jobs is the asynchronous task framework (import, export, restore,
 	// reindex). Its worker pool is started by the composition root.
 	Jobs *jobs.Service
+	// Imports is the CSV import slice: the upload endpoint, the dry-run report
+	// and the single-transaction write, all on top of the job framework.
+	Imports *io.Service
 	// Identity issues and validates sessions; callers need it for Bootstrap.
 	Identity *identity.Service
 	// Link is the relation repair task of ticket 02. The root composition runs it
@@ -254,6 +258,14 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
 	})
 
+	// The import slice reuses the record write path (BulkCreate/BulkValidate)
+	// and the job framework; it owns only the upload transport, the header
+	// mapping and the report artifact.
+	ioSvc := io.New(io.Deps{
+		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
+		Jobs: jobsSvc, Records: recordsSvc, Config: cfgSvc, Dir: d.ArtifactDir,
+	})
+
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
@@ -277,6 +289,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Notifications: notificationsSvc,
 		Collab:        collabSvc,
 		Jobs:          jobsSvc,
+		Imports:       ioSvc,
 		Identity:      ident,
 		Link:          linkRepair,
 		Bus:           bus,
@@ -313,6 +326,7 @@ func (r *Runtime) Routes() httpx.Routes {
 		r.Config.Routes,
 		r.Audit.Routes,
 		r.Jobs.Routes,
+		r.Imports.Routes,
 	} {
 		routes = append(routes, source()...)
 	}
