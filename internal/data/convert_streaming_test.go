@@ -67,11 +67,15 @@ func TestTypeConversionStreamsBatchesWithinMemoryBudget(t *testing.T) {
 	// The conversion service is rebuilt on the assembled graph only to capture
 	// its progress log; the conversion implementation is the production one.
 	logs := &bytes.Buffer{}
-	svc := data.New(data.Deps{
+	// seam: 用例要一份带独立 logger 的 data 服务来断言分批进度，Stack 只给完整图
+	svc, err := data.New(data.Deps{
 		Pool: h.pool, Clock: h.clock, Policy: h.policy, Config: h.config,
 		Registry: h.svc.Registry(), Hooks: h.hooks,
 		Log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 	})
+	if err != nil {
+		t.Fatalf("data service: %v", err)
+	}
 
 	// Aggressive collection makes a whole-table load stand out from the
 	// per-batch garbage; the budget itself is generous.
