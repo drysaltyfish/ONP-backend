@@ -22,6 +22,8 @@ func (s *Service) Routes() []httpx.Route {
 		httpx.Delete("/views/{view_id}", httpx.Endpoint(s.handleDelete)),
 		httpx.Post("/views/{view_id}/duplicate", httpx.Endpoint(s.handleDuplicate)),
 		httpx.Get("/views/{view_id}/records", httpx.Endpoint(s.handleRecords)),
+		httpx.Get("/views/{view_id}/form", httpx.Endpoint(s.handleGetFormConfig)),
+		httpx.Patch("/views/{view_id}/form", httpx.Endpoint(s.handleUpdateFormConfig)),
 		httpx.Get("/views/{view_id}/sharing", httpx.Endpoint(s.handleGetSharing)),
 		httpx.Patch("/views/{view_id}/sharing", httpx.Endpoint(s.handleUpdateSharing)),
 		httpx.Post("/views/{view_id}/sharing/tokens", httpx.Endpoint(s.handleCreateShareToken)),
