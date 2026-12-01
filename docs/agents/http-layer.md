@@ -62,7 +62,8 @@ body」，`ReadBody(r)` 是带 413 语义的整块读，`LimitedBody(r)` 是给�
 
 ## 3. 错误
 
-- 错误唯一写出点是 errs.Write；httpx 适配器内部走 errs.LogWrite（未预期错误仍打 error 日志）。
+- 错误唯一写出点是 errs.Write；httpx 适配器内部走 errs.LogWrite。日志口径：未 typed 的错误，以及任何渲染为 5xx 的 typed 错误，都记一条 error 并带 code / status / cause；4xx 是业务答案，不进错误日志。
+- 服务端错误必须由 errs.IO / errs.Codec / errs.Port / errs.Internal 四个具名构造之一产生，构造点即来源声明（详见 persistence.md §3）。
 - 错误响应体固定为 {"error":{code,message,request_id,details}}。
 - 错误需要携带响应头时（例如 auth.account_locked 的 Retry-After），放进 errs.Error.Header，由构造点设置。适配器不得按错误码做特判。
 

@@ -11,15 +11,29 @@
 
 ## 2. 错误分类
 
-- 单行读取：`db.One(resource, value, err)`，优先级固定为 nil→值、`*errs.Error` 原样透传、`pgx.ErrNoRows`→404 `resource.not_found`、其余→500 `internal.error`。
+- 单行读取：`db.One(resource, value, err)`。优先级固定为 nil→值、`*errs.Error` 原样透传、`pgx.ErrNoRows`→404 `resource.not_found`、其余交给 `db.Classify`（500 `internal.error`，保留 cause）。
+- 无值读取：`db.Classify(err)` 只回答「这是什么错误」，不产生值。列表读、计数、DML 与事务结果用它——一次集合读没有「这一行」可以找不到，所以 `pgx.ErrNoRows` 在这里是 500 而不是 404。
+- `db.One` 只用于真正的单行读取（`QueryRow(...).Scan(...)`）。不拿占位值（`Type{}`、`[]string{}`、计数变量）借用它的分类能力：那会把一次失败的集合读标成 `resource.not_found`，信封里的 resource 还指向一个没读的资源。门禁 `db-one-single-row` 按「丢掉返回值」这一判据数这类用法，只减不增。
 - 列表扫描：`db.Collect(rows, scan)` 负责 `rows.Err()` 与 scan 失败；**不 Close rows**，调用方仍 `defer rows.Close()`。
 - 并发写冲突：`db.UniqueViolation(err)` 只负责取出约束名；约束名到业务错误码的映射留在各切片（那是领域知识）。
+- 字段/行拒绝码是规格码，不是各切片的私有文案：`policy.FieldForbidden(fields)` 与 `policy.RowForbidden()` 是唯一产地，消费包只传数据不拼码。
 
-## 3. `errs.Internal` 白名单
+## 3. 服务端错误的具名构造
 
-数据库来源的错误一律经 `db.One` / `db.Collect` / `db.InTx` 归类，**不得**再手写 `errs.Internal(err)`。
+`internal.error`（500）只有四个构造，名字就是来源，门禁 `errs-internal-budget` 按名字检查：
 
-只允许非数据库来源保留：文件 IO、json 编解码、time 解析、crypto/bcrypt、端口调用（跨切片接口）与 `db` 包自身的分类器。白名单只减不增；新增一条要在本文件登记来源。
+| 构造 | 来源 |
+|---|---|
+| `errs.IO(err)` | 文件/文件系统故障 |
+| `errs.Codec(err)` | 编码/解码故障（json、xlsx、csv） |
+| `errs.Port(err)` | 端口（跨切片接口）调用失败 |
+| `errs.Internal(err)` | 数据库与其他未预期的进程内故障 |
+
+四个构造共用同一信封（`internal.error` / 500 / `internal server error`），差异只在来源。客户端看到的永远是同一句话，原因只进 cause：`Error` 保留 cause 并实现 `Unwrap()`，写出点 `errs.LogWrite` 对渲染为 5xx 的 typed 错误记 code / status / cause——没有这条链，线上 500 只是一个状态码。
+
+数据库来源的错误一律经 `db.One` / `db.Classify` / `db.Collect` / `db.InTx` 归类，**不得**再手写 `errs.Internal(err)`；新增一个非数据库来源时用具名构造，不再往 `errs.Internal` 上堆。`errs.Internal(` 的总数是 ratchet，只能下降。
+
+手写 `errs.New("internal.error", …)` 只允许出现在门禁 `RAW_INTERNAL_ERROR_SOURCES` 登记的、属于其他票的文件里；登记表只减不增。
 
 ## 4. 构造默认值
 
