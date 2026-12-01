@@ -1,7 +1,7 @@
 # 记录写入、校验与序号（07）
 
 本文说明 `internal/records` 的接口、写路径与已知取舍，对应工单
-`.scratch/m1-core/issues/07-record-write-path.md`（F-REC-001/003/004/005/010、F-MDL-012）。
+`FEATURES.md` §10「记录与查询」（F-REC-001/003/004/005/010、F-MDL-012）。
 
 ## 端点
 

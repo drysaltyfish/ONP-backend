@@ -542,11 +542,11 @@
 
 ## 17. 调研过程原始材料（保留，未删除）
 
-本文件的采集底稿保留在仓库 `.scratch/feishu-bitable/` 目录下，均为本次调研的一手摘录与可达性记录：
+本文件的采集底稿与本文件同目录保留，均为本次调研的一手摘录与可达性记录：
 
-- `.scratch/feishu-bitable/api-data-presentation.md` — 字段/视图/记录 API 能力与文档可达性矩阵
-- `.scratch/feishu-bitable/autoai-collab-limits.md` — 自动化、AI、高级权限、事件与集成的 API 细节
-- `.scratch/feishu-bitable/value-positioning.md` — 定位文案、版本定价、客户案例与认可
+- `api-data-presentation.md` — 字段/视图/记录 API 能力与文档可达性矩阵
+- `autoai-collab-limits.md` — 自动化、AI、高级权限、事件与集成的 API 细节
+- `value-positioning.md` — 定位文案、版本定价、客户案例与认可
 
 ---
 

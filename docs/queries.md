@@ -1,7 +1,7 @@
 # 查询、筛选与分页（08）
 
 本文说明 `internal/query` 的接口、编译规则与已知取舍，对应工单
-`.scratch/m1-core/issues/08-query-pagination.md`（F-REC-002/006/007）。
+`FEATURES.md` §10「记录与查询」（F-REC-002/006/007）。
 
 ## 端点
 

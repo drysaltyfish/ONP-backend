@@ -50,6 +50,7 @@ _Avoid_: 企业、组织、workspace
 
 **主体（Principal）**：
 可被授予权限的对象，取值为用户或用户组。
+代码标识：policy 层用 Subject 表示同一概念（策略判定的主体），identity 层用 user/group。
 _Avoid_: 协作者、成员、账号
 
 **角色绑定（Role Binding）**：
@@ -82,10 +83,12 @@ _Avoid_: 首列、标题列、索引字段
 
 **表序号（Table Sequence）**：
 单张数据表内单调递增、无空洞的协同序号，用于广播排序与断线补齐。
+代码标识：数据表字段 seq（tables.seq），协同侧由 hub 推进。
 _Avoid_: 全局序号、操作 ID
 
 **授权纪元（Authorization Epoch）**：
 租户内的授权缓存版本；角色、绑定或组变更时递增，使各实例立即失效旧判定。
+代码标识：identity.AuthEpoch（使会话与令牌失效）与 policy 判定缓存的 epoch（使判定失效）是同一概念的两处落点。
 _Avoid_: 缓存版本、权限版本
 
 **保留窗口（Retention Window）**：

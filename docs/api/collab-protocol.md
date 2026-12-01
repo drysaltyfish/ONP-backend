@@ -3,7 +3,7 @@
 协同通道独立于 REST，不在 `docs/api/openapi.yaml` 描述。决策背景见
 `docs/adr/0002-server-authoritative-collaboration.md`；实现见 `internal/collab`。
 
-M1 的广播是**进程内、单实例**实现（见 `docs/deployment.md` 的说明）：多实例部署时，同一表的两个
+M1 的广播是**进程内、单实例**实现（单实例约束与替换 Publisher 的做法见 `docs/adr/0002-server-authoritative-collaboration.md`）：多实例部署时，同一表的两个
 客户端若连到不同实例，只有通过 `resume` 才能拿到对方实例写入的增量。
 
 ## 建连与握手

@@ -1,7 +1,7 @@
 # 数据模型（应用、数据表与字段）
 
 本文说明 `internal/data` 与 `internal/fieldtype` 的接口、接线方式与已知取舍，对应工单
-`.scratch/m1-core/issues/06-data-model.md`（F-MDL-001…008）。
+`FEATURES.md` §9「数据模型」（F-MDL-001…008）。
 
 ## 端点
 
@@ -136,9 +136,8 @@ dataSvc := data.New(data.Deps{
 `BenchmarkConvertFieldType`（默认播种 10k 行，`conversionRows` 常量可提到工单要求的 10 万行）：
 
 ```
-go test ./internal/data/ -run '^
-
- -bench . -benchtime 10x
+go test ./internal/data/ -run '^$' \
+  -bench 'BenchmarkCreateTable|BenchmarkCreateField|BenchmarkConvertFieldType' -benchtime 10x
 ```
 
 参考值（Windows/16 核，embedded PostgreSQL）：建表约 4.7 ms、建字段约 3.2 ms、10k 行数字→文本转换约
