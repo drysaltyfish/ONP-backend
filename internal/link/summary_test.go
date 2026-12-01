@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/bitnp/onp-backend/internal/link"
 	"github.com/bitnp/onp-backend/internal/query"
@@ -109,7 +110,7 @@ func TestSummarySurvivesAHardCleanedTarget(t *testing.T) {
 	created := h.mustCreate(f.sourceTable, f.tenant, f.admin, map[string]any{f.linkField: f.targetRecord})
 	recordID, _ := created["id"].(string)
 
-	if _, err := h.pool.Exec(context.Background(), "DELETE FROM records WHERE id=$1", f.targetRecord); err != nil {
+	if _, err := h.Pool.Exec(context.Background(), "DELETE FROM records WHERE id=$1", f.targetRecord); err != nil {
 		t.Fatalf("hard delete target: %v", err)
 	}
 	summary := h.summaryOf(h.getRecord(f.sourceTable, recordID, f.tenant, f.admin), f.linkField)
@@ -180,7 +181,7 @@ func TestViewMaskedLinkFieldIsNotExpanded(t *testing.T) {
 	primary := h.primaryField(f.tenant, f.admin, f.sourceTable)
 
 	h.counter.reset()
-	page, err := h.query.Page(h.ctx(f.tenant, f.admin), f.sourceTable, query.Request{
+	page, err := h.Runtime.Query.Page(h.ctx(f.tenant, f.admin), f.sourceTable, query.Request{
 		Mask: []string{primary.ID},
 	})
 	if err != nil {
@@ -226,8 +227,8 @@ func (h *harness) seedLinkedRecords(f linkFixture, count int) {
 	statement := "INSERT INTO records (id, tenant_id, table_id, data, version, created_at, created_by, updated_at, updated_by) " +
 		"SELECT $1 || lpad(g::text, 20, '0'), $2, $3, jsonb_build_object($4::text, $5::text), 1, $6, $7, $6, $7 " +
 		"FROM generate_series(1, $8) AS g"
-	if _, err := h.pool.Exec(context.Background(), statement,
-		"01SEED", f.tenant, f.sourceTable, f.linkField, f.targetRecord, h.clock.Now(), f.admin, count); err != nil {
+	if _, err := h.Pool.Exec(context.Background(), statement,
+		"01SEED", f.tenant, f.sourceTable, f.linkField, f.targetRecord, time.Now().UTC(), f.admin, count); err != nil {
 		h.t.Fatalf("seed records: %v", err)
 	}
 }
