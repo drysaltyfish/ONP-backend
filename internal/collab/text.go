@@ -223,6 +223,11 @@ func (s *session) handleTextOp(in opFrame, record records.Record, field data.Fie
 		report.DegradedReason = reason
 		report.Warnings = []string{textWarning(reason)}
 	}
+	if reason == TextBaselineUnavailable {
+		// The update referred to characters the server no longer holds: the peer
+		// is stuck on a lineage that was rebuilt, and only a resync repairs it.
+		s.svc.alertTextDegraded(s.ctx, s.tenantID, key, reason)
+	}
 	merged := false
 	if reason != "" && in.Value != nil {
 		// The update could not be placed; the submitted text can still be merged
