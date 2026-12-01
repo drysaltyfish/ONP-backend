@@ -54,7 +54,7 @@ const (
 var serviceConstructors = map[string]bool{
 	"audit": true, "configsvc": true, "policy": true, "data": true,
 	"records": true, "query": true, "views": true, "collab": true,
-	"identity": true, "jobs": true,
+	"identity": true, "jobs": true, "io": true,
 }
 
 type site struct {
