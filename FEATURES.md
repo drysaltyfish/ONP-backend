@@ -621,7 +621,7 @@ gantt
 ### F-PRM-006 视图级权限
 - 里程碑：M2
 - 行为：视图动作 `view:read`/`view:manage` 按**应用 → 数据表 → 视图**三级绑定继承（`manage` 蕴含 `read`）；视图绑定的资源是 `{type: view, id: view_id, table_id}`，只覆盖它指名的那一个视图，创建与列表没有具体视图（资源不带视图 ID），因此视图绑定不能授予「建视图」。视图绑定只能声明 `view` 家族，携带行谓词或字段权限是 422 `validation.permission_scope`。判定顺序固定为**可见性 → 视图动作 → 记录与字段权限**：个人视图对非创建者 404、`restricted` 视图对非白名单主体 403 `view.forbidden`、随后才判 `view:read`/`view:manage`，最后 `GET /views/{id}/records` 仍要求 `record:read` 并施加行谓词与字段裁剪。共享令牌只解锁视图的可见性与配置，不放宽记录权限。
-- 验收：Given 视图对角色隐藏，Then 列表不含且直连 403 `view.forbidden`；Given 视图可读不可改，Then PATCH 403 而 GET 正常；Given 视图绑定携带行谓词或字段权限，Then 422 `validation.permission_scope`；Given 撤销视图绑定，Then 下一个请求即 403 `perm.denied`（无缓存窗口）；Given 持有共享令牌但无 `record:read`，Then 403 `perm.denied`。
+- 验收：Given 视图对角色隐藏，Then 列表不含且直连 403 `view.forbidden`；Given 视图可读不可改，Then PATCH 403 而 GET 正常；Given 视图绑定携带行谓词或字段权限，Then 422 `validation.permission_scope`；Given 撤销视图绑定，Then 下一个请求即 403 `perm.denied`（同一实例无缓存窗口；跨实例经 `authz.changed` 通知失效，漏通知时兜底 ≤5 秒，即 `policy.DefaultCacheTTL`，见 ADR-0003）；Given 持有共享令牌但无 `record:read`，Then 403 `perm.denied`。
 - API：随视图接口生效（`POST /v1/apps/{app_id}/role-bindings` 的 `resource_type=view`）｜数据：`views.visibility`、`view_subjects`、`role_bindings`｜权限：系统
 
 ### F-PRM-007 管理面作用域

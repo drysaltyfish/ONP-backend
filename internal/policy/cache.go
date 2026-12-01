@@ -7,8 +7,12 @@ import (
 	"time"
 )
 
-// DefaultCacheTTL is the reconciliation interval of the decision cache. A
-// missed notification is corrected within this window (spec.md §3).
+// DefaultCacheTTL is the reconciliation interval of the decision cache. It is
+// the cross-instance bound, not the revocation latency: on the instance that
+// performed the change the cache is invalidated after commit, so the next
+// request already sees it (F-PRM-006, F-PRM-008); another instance relies on
+// the authz.changed notification and a missed notification is corrected within
+// this window (ADR-0003, spec.md §3).
 const DefaultCacheTTL = 5 * time.Second
 
 // defaultCacheCapacity bounds process memory. Eviction is LRU and never
