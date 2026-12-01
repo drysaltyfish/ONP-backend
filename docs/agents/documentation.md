@@ -9,9 +9,10 @@
 | L1 | [README.md](../../README.md) | 入口：是什么、为什么、5 分钟跑起来、导航 | 首次到访者、评估者 |
 | L2 | [ARCHITECTURE.md](../../ARCHITECTURE.md) | 系统组成、请求流水线、模块职责、关键决策索引 | 准备深入使用或贡献的人 |
 | L2 | [CONTRIBUTING.md](../../CONTRIBUTING.md) | 环境、测试、门禁、提交/PR、milestone 文档更新 | 贡献者 |
-| L3 | [FEATURES.md](../../FEATURES.md) · [docs/m1-acceptance.md](../m1-acceptance.md) | 产品契约、里程碑矩阵、验收证据 | 产品、验收、评估者 |
+| L3 | [FEATURES.md](../../FEATURES.md) · [docs/m1-acceptance.md](../m1-acceptance.md) · [docs/m2-acceptance.md](../m2-acceptance.md) | 产品契约、里程碑矩阵、验收证据 | 产品、验收、评估者 |
 | L3 | [docs/api/overview.md](../api/overview.md) · [openapi.yaml](../api/openapi.yaml) · [routes.md](../api/routes.md) · [collab-protocol.md](../api/collab-protocol.md) | 接口契约与协议 | 集成者 |
 | L3 | [data-model](../data-model.md) · [records](../records.md) · [queries](../queries.md) · [views](../views.md) · [link-field](../link-field.md) · [audit-alerts](../audit-alerts.md) | 数据与读写语义 | 集成者、贡献者 |
+| L3 | [comments](../comments.md) · [crdt](../crdt.md) · [imports-exports](../imports-exports.md) · [jobs](../jobs.md) · [lookup](../lookup.md) · [search](../search.md) | M2 协作、进出与检索语义 | 集成者、贡献者 |
 | L3 | [docs/deployment.md](../deployment.md) · [docs/testing.md](../testing.md) | 部署运维、测试方法 | 运维、贡献者 |
 | L4 | [GLOSSARY.md](../../GLOSSARY.md) · [docs/adr/](../adr/) | 领域语言、架构决策 | 所有人、审计者 |
 | L4 | [CHANGELOG.md](../../CHANGELOG.md) · [SECURITY.md](../../SECURITY.md) | 变更记录、安全模型与报告 | 维护者、升级者、安全研究者 |
@@ -55,7 +56,7 @@ milestone 的最后一个 feature 合入后，除历史线性化（[git-history]
 | `SECURITY.md` | 认证/授权/密钥/已知风险变化时 |
 | `docs/deployment.md` | 部署方式、环境变量、备份/升级流程变化时 |
 | `docs/api/` | 契约变化：openapi、overview、routes、collab 协议 |
-| `docs/adr/` | 任何难以回退的设计决策 |
+| `docs/adr/` | 任何难以回退的设计决策（M2：0008–0013） |
 | `GLOSSARY.md` | 新的领域术语 |
 | `AGENTS.md` / `docs/agents/*` | 新的长期工程约定 |
 | `docs/retro/<date>-<milestone>.md` | 里程碑留档（含被消除的 merge、被重锚定的提交、复盘项） |
@@ -66,7 +67,10 @@ milestone 的最后一个 feature 合入后，除历史线性化（[git-history]
 
 `scripts/check_conventions.py` 的文档检查：
 
-- 必需文件存在：README、ARCHITECTURE、CONTRIBUTING、CHANGELOG、SECURITY、FEATURES、GLOSSARY、docs/api/overview.md、docs/api/openapi.yaml、docs/deployment.md、docs/agents/documentation.md。
+- 必需文件存在：README、ARCHITECTURE、CONTRIBUTING、CHANGELOG、SECURITY、FEATURES、GLOSSARY、docs/api/overview.md、docs/api/openapi.yaml、docs/deployment.md、docs/agents/documentation.md（脚本里的 `REQUIRED_DOCS`）。
+- README ≤260 行，小节顺序固定（为什么 → 核心能力 → 快速开始 → 配置 → 已知限制 → 文档导航 → License），License 必须是最后一节。
+- 上述文档中的相对链接必须存在（`LINK_CHECKED_DOCS`，防止重构后链接腐烂）。
+- **人工但要遵守的约定**：里程碑验收文档（`docs/m<n>-acceptance.md`）与它引用的能力文档必须同时出现在 §1 金字塔里；脚本不校验这一步，所以新增能力文档时由作者补齐 §1 与 README 的导航，评审时检查。
 - README ≤260 行，且小节顺序符合上面的结构（License 必须是最后一节）。
 - 上述文档中的相对链接必须存在（防止重构后链接腐烂）。
 

@@ -2,10 +2,21 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本遵循语义化版本；API 版本见 [docs/api/openapi.yaml](docs/api/openapi.yaml) 的 `info.version`。
 
-## [Unreleased]
+## [Unreleased] — M2 呈现与协作
+
+M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的产品闭环：五种视图、评论与历史、导入导出、双向关联与查找引用、字符级协同与全表搜索。规格与验收证据见 [docs/m2-acceptance.md](docs/m2-acceptance.md)。
 
 ### Added
 
+- 视图：表格/看板/日历/甘特/表单五种类型与逐类型配置校验；一或两个维度分组并在取数时返回 `groups` 摘要；分组 + cursor 返回 422。
+- 视图共享：`restricted` 可见性与主体白名单（`view_subjects`）、共享令牌（`view_share_tokens`，只存哈希、撤销即时失效、仍需登录）、视图级绑定 `BindView`；表单视图配置读写（公开提交仍属 M3）；视图配置协同（独立版本空间 + `view_op`/`view_deleted` 帧，补齐语义为快照一致）。
+- 评论：记录与单元格评论、一层回复、解决标记、软删除、单记录 1,000 上限；`comment:create`/`comment:manage` 动作族；结构化 @提及与通知收件箱（`GET /v1/notifications`、`POST /v1/notifications:read`），无读权限的被提及者不产生通知。
+- 历史：记录级与表级字段变更历史（谁、何时、旧值→新值、`request_id` 归组），字段可读性裁剪 + `fields_omitted`；`history.retention_days`（默认 180）与 `collab.resume_max_ops` 拆成两个窗口；记录级同步恢复与表级异步恢复（10,000 条上限、`suppressed` + 摘要帧、超窗口 422 `validation.history_unavailable`）。
+- 数据进出：CSV/JSON/xlsx 导入（干跑逐行错误报告、表头映射、整次单事务、失败/取消整体回滚）与按视图或筛选导出（CSV/JSON/xlsx，xlsx 保留数字与日期原生类型与列宽）；异步任务基座（`jobs`/`job_artifacts`、状态机、租约回收、取消/重试、产物 7 天过期 → 410、流式下载）；异步审计导出。
+- 关系与检索：`duplex_link` 双向关联（自动镜像字段、联动删除）、`record_links` 边表为唯一事实源（可重入回填 + 每日自动修复）、`lookup` 查找引用（单跳、只读、可筛选、不可排序/聚合）；`POST /v1/tables/{id}/records:aggregate`（count/sum/avg/min/max、≤2 维分组、桶上限 1,000）与 `GET /v1/tables/{id}/records:search`（中文分词、高亮、`search_model` 自检 + reindex）。
+- 协同：字符级 CRDT（`reearth/ygo`，Yjs V1/V2 线格式兼容）、单元格式文档粒度、状态向量补齐、快照压缩（200 条或 512 KiB）、四类降级告警。
+- 平台：`jobs.workers`/`jobs.tenant_concurrency`/`limit.import_file_bytes`/`limit.import_rows`/`history.retention_days`/`search.model` 配置键；`POST /v1/admin/search:reindex`（platform_admin）。
+- 文档：新增 [docs/m2-acceptance.md](docs/m2-acceptance.md)、`docs/comments.md`、`docs/crdt.md`、`docs/imports-exports.md`、`docs/jobs.md`、`docs/lookup.md`、`docs/search.md` 与 ADR 0008–0013；README/ARCHITECTURE/SECURITY/GLOSSARY/部署文档同步到 M2。
 - 文档金字塔：README 分层重写，新增 ARCHITECTURE/CONTRIBUTING/SECURITY/CHANGELOG、`docs/deployment.md`、`docs/api/overview.md` 与 `docs/agents/documentation.md`。
 - `docs/agents/git-history.md` 与 `scripts/flatten-history.sh`：milestone 收尾线性化历史（≤3 列、不 squash、保留元数据）。
 - `scripts/check_conventions.py` 与 `make conventions`：机械约定门禁；CI 增加 Convention gate。
@@ -13,7 +24,24 @@
 
 ### Changed
 
+- 文本合并从段落级三段合并升级为字符级 CRDT；`merge3` 只保留为降级与旧客户端兼容路径。
+- 视图判定的资源 ID 从 `table.ID` 改为 `view_id`；新增 `view` 绑定层级，判定顺序为表级 → 视图级（视图级只能收窄或授予 `view:read`/`view:manage`）。
+- 关联写路径改为「边表 → 派生」：`records.data` 的关联值不再是第二事实源。
+- 导入语义从「分批提交且可回滚整次」改为「整次单事务，失败/取消整体回滚」。
+- 产物下载统一为 `GET /v1/artifacts/{id}/content`（不再有按业务资源的下载 URL）；审计导出新增异步形态。
 - `make milestone-check` 聚合 spec / harness ratchet / conventions / history / vet，作为 milestone 收尾闸门。
+- harness ratchet 在 M2 收尾按实测重新冻结：support 153,600 B（实测 152,923 B）、construction seams 32（实测 32）。
+
+### Fixed
+
+- 视图分组配置引用已删字段/主体时按降级 + warning 处理，不再让整张视图不可读。
+- 搜索在分词模型不一致时返回 409 而不是给出与索引不同空间的结果。
+
+### Security
+
+- 共享令牌只解锁视图，不放宽记录与字段权限；令牌只存哈希，明文仅在创建响应出现一次。
+- multipart 上传端点在白名单内单独限流与体积上限，文件名不参与磁盘路径；产物路径只由服务端签发的 ID 组成。
+- 历史、导出、干跑报告与通知正文一律按字段可读性裁剪。
 
 ## [1.0.0] - 2026-12-01
 
