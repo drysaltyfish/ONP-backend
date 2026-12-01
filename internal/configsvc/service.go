@@ -476,10 +476,11 @@ func (s *Service) normalize(items []Item, tenantScope bool) (map[string]any, *er
 
 // tenantCeilingViolations reports every limit key whose requested tenant value
 // is above the effective global value. A tenant may only lower a limit, so the
-// global value is the ceiling of every override; the check runs at write time
-// rather than clamping the resolved snapshot, and the ceiling travels with the
-// diagnostics so a rejected write says which global value it collided with
-// (spec ticket 16, decision D9).
+// global value is the ceiling of every override. The check runs at write time
+// so an over-ceiling value is never stored; a pre-existing override that a
+// later lowering overtook is resolved to the global value on read instead of
+// being rewritten, and the ceiling travels with the diagnostics so a rejected
+// write says which global value it collided with (spec ticket 16, D9).
 func (s *Service) tenantCeilingViolations(target map[string]any) *errs.Error {
 	fields := []map[string]any{}
 	ceilings := map[string]any{}

@@ -86,9 +86,9 @@ type Spec struct {
 	Enum              []string
 	TenantOverridable bool
 	// CappedByGlobal marks a limit-shaped key: a tenant override may only lower
-	// the effective global value, never raise it (FEATURES §5.4, F-PLT-004).
-	// The ceiling is the global value of the key, so it moves with the platform
-	// configuration and is read at write time (spec ticket 16, decision D9).
+	// the effective global value, never raise it (FEATURES §6.1, F-PLT-004).
+	// A write above the ceiling is rejected, and a pre-existing override above a
+	// lowered global resolves to the global value on read (spec ticket 16, D9).
 	CappedByGlobal bool
 }
 
