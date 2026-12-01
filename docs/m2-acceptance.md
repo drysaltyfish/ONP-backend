@@ -44,7 +44,7 @@
 
 - openapi 中 `x-reason: M2` 残留数 = **0**（`grep -c 'x-reason: M2' docs/api/openapi.yaml`）；M2 的 19 个占位 operation 已全部翻转为 `x-milestone: true`，新增 operation 与 §6.1 一致。
 - 每个列表 operation 的 `x-pagination` 与 FEATURES.md §5.4 一致：新增的 imports/exports/jobs/notifications/comments/表级 history 为 `offset`，`records:search` 与 `records:aggregate` 为 `none`，分组视图取数只允许 offset（带 cursor 返回 422）。
-- 非 JSON 端点白名单两条：`POST /v1/tables/{table_id}/imports`（multipart）与 `GET /v1/artifacts/{artifact_id}/content`（流式下载），登记在 [agents/http-layer.md](agents/http-layer.md) 与 [api/routes.md](api/routes.md)。
+- 非 JSON 端点白名单**五行**（全量口径以 [agents/http-layer.md](agents/http-layer.md) §2 为准）：`POST /v1/tables/{table_id}/imports`（multipart 上传）与 `GET /v1/artifacts/{artifact_id}/content`（流式下载）是请求/响应体口径上的两个；另有 `GET /v1/admin/audit/export`（流式 CSV）、`GET /v1/collab`（WebSocket 升级）与 `GET /healthz`、`GET /readyz`（纯文本探针），各自跳过 JSON 适配器的理由不同，逐个理由见该表与 [api/routes.md](api/routes.md)。
 
 ### harness 重冻结
 
