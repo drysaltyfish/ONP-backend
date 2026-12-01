@@ -26,7 +26,7 @@ type hunk struct {
 // (base-to-server) and returns the result plus the paragraphs that conflicted.
 // Newlines are normalized to "\n" so a CRLF client and an LF server compare
 // equal instead of reporting every line as changed.
-func merge3(baseText, serverText, clientText string) (string, []mergeConflict) {
+func merge3(baseText, serverText, clientText string) (string, []MergeConflict) {
 	baseText = normalizeNewlines(baseText)
 	serverText = normalizeNewlines(serverText)
 	clientText = normalizeNewlines(clientText)
@@ -49,9 +49,9 @@ func merge3(baseText, serverText, clientText string) (string, []mergeConflict) {
 
 // applyMerge applies two hunk lists to one base. Overlapping hunks are
 // conflicts and keep the server lines.
-func applyMerge(base []string, clientHunks, serverHunks []hunk) (string, []mergeConflict) {
+func applyMerge(base []string, clientHunks, serverHunks []hunk) (string, []MergeConflict) {
 	out := make([]string, 0, len(base)+4)
-	conflicts := make([]mergeConflict, 0, 2)
+	conflicts := make([]MergeConflict, 0, 2)
 	bi, ci, si := 0, 0, 0
 
 	flushTo := func(index int) {
@@ -116,7 +116,7 @@ func applyMerge(base []string, clientHunks, serverHunks []hunk) (string, []merge
 		flushTo(start)
 		out = append(out, serverLines...)
 		bi = end
-		conflicts = append(conflicts, mergeConflict{
+		conflicts = append(conflicts, MergeConflict{
 			Paragraph: start,
 			Base:      strings.Join(base[start:end], "\n"),
 			Client:    strings.Join(clientLines, "\n"),
