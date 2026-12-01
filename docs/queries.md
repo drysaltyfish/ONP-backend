@@ -10,6 +10,7 @@
 | GET | `/v1/tables/{id}/records` | `record:read` | 无筛选列表；`limit` + `offset` 或 `cursor`（二选一） |
 | POST | `/v1/tables/{id}/records:query` | `record:read` | 筛选 DSL + 排序 + 分页 + `fields` |
 | GET | `/v1/tables/{id}/records/{rid}` | `record:read` | 单条读取；`fields` 显式选字段 |
+| POST | `/v1/tables/{id}/records:aggregate` | `record:read` | 聚合与分组（见「聚合与分组」）；`x-pagination: none` |
 
 响应外壳：
 
@@ -30,6 +31,7 @@
 
 - `validation.invalid`（422）：AST 形状/深度/节点数、`fields` 格式非法、排序方向非法、`offset`/`cursor` 同时出现、参数同时出现在查询串与请求体。
 - `validation.operator_not_supported`（422）：算子不在该字段类型的白名单。
+- `validation.aggregate_not_supported`（422）：字段类型不能参与聚合（lookup/formula、非数字字段的数值指标），或指标函数不在白名单。
 - `validation.sort_not_supported`（422）：多选、复选框排序。
 - `field.forbidden`（403）：字段不存在或不可读（筛选、排序、`fields` 一律同码，避免探测）。
 - `limit.page_size_exceeded`（422）：超过 `limit.page_size` 或协议上限 1000。
@@ -124,6 +126,11 @@ type ResultDecorator interface {
 
 - `records_list_idx (table_id, created_at, id) WHERE deleted_at IS NULL`：默认列表顺序与游标顺序（迁移 0008）。
 - 字段表达式索引（06 维护）现为 `(table_id, <表达式>) WHERE deleted_at IS NULL`，GIN 索引同样 partial：读取路径永远按表过滤活跃行，前缀列让筛选与排序直接走索引。
+- 聚合分组索引（迁移 0012）：单值分组字段（单选、日期、复选框、人员、关联）多建一条 jsonb 表达式 btree
+  `(table_id, (data->'<字段>')) WHERE deleted_at IS NULL`，让一维分组走上有序扫描而不是先全排后聚合。
+  文本字段不建：单元格上限 10 万字符，超过 btree 条目上限，建索引会在写入时报错；文本分组按哈希聚合。
+  多值字段（多选、多值人员、双向关联）按数组整体分组，已有的 GIN 索引服务成员筛选，本迁移不重复创建。
+  迁移按 `fields` 里已存在的字段建索引；之后新建的字段由 06 的字段索引生命周期负责。
 - 数字/日期之外的文本包含/前缀/后缀匹配在 M1 无索引，属预期。
 
 ## 性能
@@ -159,3 +166,69 @@ if err != nil { return err }
 - 自动编号排序按数值，但其索引是文本形态，排序不会命中索引（索引由 06 的类型策略决定）。
 - 值以 `json.Number` 解码；超过 15 位有效数字的十进制输入仍由 `CanonicalDecimal` 精确处理，但客户端若先转 float64 会失真。
 - 行谓词引用已删除字段时视为不可求值 → 返回空页并记 warning。
+## 聚合与分组（03）
+
+`POST /v1/tables/{id}/records:aggregate`（`x-pagination: none`）在同一个读管道里编译分组与指标，
+行谓词与字段可读性照旧生效。
+
+```json
+{
+  "filter": { "field": "<字段>", "op": "eq", "value": "..." },
+  "group_by": ["<字段>"],
+  "metrics": [ { "fn": "count" }, { "field": "<数字字段>", "fn": "sum" } ]
+}
+```
+
+```json
+{
+  "buckets": [ { "key": { "<字段>": "值" }, "metrics": { "count": 2, "sum:<字段>": 30 } } ],
+  "truncated": false
+}
+```
+
+- `metrics` 必填且非空；`fn` 白名单为 `count`/`sum`/`avg`/`min`/`max`，大小写不敏感。
+- 指标键：不带字段的整表 `count` 为 `count`；带字段的指标为 `<fn>:<字段ID>`（同一个字段可以同时求和与求平均）。
+- `sum`/`avg`/`min`/`max` 只允许数字字段；`count` 允许任意**存储**字段（对字段计数即跳过空值）。
+- 指标结果：`count` 是整数；其余按精确 numeric 计算后以规范十进制**数字**返回（`12.5`，不是字符串），
+  与 07 的「数字单元格存 JSON 字符串」不同——聚合值是计算结果，不参与写回。无值时为 `null`。
+- `group_by` 最多 2 个字段，白名单为文本、单选、多选、日期、复选框、人员、关联；
+  数字、自动编号、创建/更新人与 lookup/formula 返回 422 `validation.aggregate_not_supported`。
+- 分组键取**存储值整体**：多选/多值人员/双向关联按数组分组，`[]` 与 `[a]` 是不同桶；
+  键缺失或为 `null` 的行单独成桶，`key` 里该字段映射到 `null`。桶按分组键升序（jsonb 全序）、空值最后。
+- 桶上限 1000：SQL 侧多取一行判定，超出返回前 1000 个桶并置 `truncated: true`，同时记一条
+  `aggregate reached the bucket limit` warning（不静默截断）。
+- 空表：无 `group_by` 时仍返回一个桶（整表 `count` 为 0）；有 `group_by` 时返回空数组。
+
+### 安全锚点
+
+- 行谓词与调用方 `filter` 由 `catalog.scopeClause` 编成同一段 `WHERE`（与列表查询同一注入点），
+  因此聚合不可能统计到调用者看不到的行；谓词无法求值时按「无行命中」返回空桶并记 warning。
+- 字段可读性在「取哪一列」阶段判定：`group_by`、`metrics[].field` 与 `filter` 引用不可读字段一律 403 `field.forbidden`。
+- 未知字段与格式错误的字段 ID 是 422 `validation.invalid`（与不可读字段的 403 区分开）。
+
+### 编译与 SQL 形状
+
+字段 ID 经 ULID 校验后作为 `data->'<id>'` 的 JSON 路径字面量；一切取值（筛选、谓词、指标）都是参数。
+语句形如：
+
+```sql
+SELECT (data->'<g1>'), (data->'<g2>'), count(*), (sum((data->>'<n>')::numeric))::text
+  FROM records
+ WHERE table_id = $1 AND tenant_id = $2 AND deleted_at IS NULL AND <filter> AND <row predicate>
+ GROUP BY (data->'<g1>'), (data->'<g2>')
+ ORDER BY (data->'<g1>') ASC NULLS LAST, (data->'<g2>') ASC NULLS LAST
+ LIMIT 1001
+```
+
+`internal/query/aggregate_internal_test.go` 断言这段形状：`LIMIT` 是最后一个参数、分组表达式是字段字面量、
+调用方值与谓词值各自占位（两个片段分别从 `$1` 编号，拼接前必须重编号）。
+
+### 性能
+
+嵌入式 PostgreSQL、10 万行单表、单选 × 日期 2 维分组（730 个桶，`count` + `sum`）：
+
+| 场景 | p95 |
+|---|---|
+| `BenchmarkAggregate100k` / `TestAggregate100kP95` | ~270 ms（目标 ≤ 400 ms） |
+
+`go test ./internal/query -run TestAggregate100kP95 -v` 输出实测值；`-bench BenchmarkAggregate100k` 可重复测量。
