@@ -1,6 +1,7 @@
 package httpx_test
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -37,6 +38,24 @@ func TestRecoverWrites500(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "internal.error") {
 		t.Fatalf("body = %s", rec.Body.String())
+	}
+}
+
+// A decimal that float64 cannot represent must reach the caller as its exact
+// JSON literal: handlers decode into map[string]any and store the text.
+func TestDecodeKeepsExactNumbers(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"min":0.1234567890123456789}`))
+	rec := httptest.NewRecorder()
+	var dst map[string]any
+	if err := httpx.Decode(rec, req, &dst); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	number, ok := dst["min"].(json.Number)
+	if !ok {
+		t.Fatalf("decoded value type = %T, want json.Number", dst["min"])
+	}
+	if number.String() != "0.1234567890123456789" {
+		t.Fatalf("number = %s", number.String())
 	}
 }
 

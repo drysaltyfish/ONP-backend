@@ -533,13 +533,8 @@ func (s *Service) checkPropertyTransition(current, target Field) error {
 }
 
 func precisionOf(property map[string]any) int64 {
-	if value, ok := property["precision"].(int64); ok {
-		return value
-	}
-	if value, ok := property["precision"].(float64); ok {
-		return int64(value)
-	}
-	return 0
+	value, _ := fieldtype.NumberOf(property["precision"])
+	return value
 }
 
 // validateFieldDefinition checks and canonicalizes everything a field
