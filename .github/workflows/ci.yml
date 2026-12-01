@@ -1,8 +1,10 @@
 name: ci
 
+# Every branch runs the gate. The previous filter was `push: [main]`, so the
+# integration branches (m2-integration, refactor-07/integration) never ran CI at
+# all — the branch that collects everyone's work was the one nobody checked.
 on:
   push:
-    branches: [main]
   pull_request:
 
 concurrency:
@@ -61,6 +63,48 @@ jobs:
           total=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
           awk -v t="$total" 'BEGIN { if (t+0 < 70) { print "coverage below 70%: " t; exit 1 } }'
 
+  # The one-command milestone gate, as its own job: a green PR must not be the
+  # only evidence. It runs the same recipes as the steps above (spec, harness,
+  # conventions, history, fmt, mod, vet, default-concurrency test) in one
+  # `make milestone-check` invocation, so a recipe removed from the Makefile is
+  # a red job here too.
+  milestone:
+    name: Milestone check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The history gate reads the whole graph.
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyyaml
+      - name: Skip when module not initialised
+        id: probe
+        run: |
+          if [ ! -f go.mod ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; else echo 'skip=false' >> "$GITHUB_OUTPUT"; fi
+      - name: make milestone-check
+        if: steps.probe.outputs.skip == 'false'
+        run: make milestone-check
+
+  # Independent job on purpose (spec §10.4): the history gate used to live outside
+  # CI, and ticket 32 cannot be closed by hand. It reads git history only, so it
+  # needs the full clone and no Go toolchain.
+  history:
+    name: History linearization
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: git log --graph columns (limit 3)
+        run: bash scripts/flatten-history.sh --check
+
   lint:
     name: Go lint
     runs-on: ubuntu-latest
@@ -74,10 +118,14 @@ jobs:
         id: probe
         run: |
           if [ ! -f go.mod ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; else echo 'skip=false' >> "$GITHUB_OUTPUT"; fi
+      # Pinned (spec D13). $version: latest made the job follow upstream: the v2
+      # rewrite of .golangci.yml would have turned a green branch red in the
+      # config-loading step, with no code change to point at. The v2 migration is
+      # its own ticket; until then this job runs the v1 line.
       - uses: golangci/golangci-lint-action@v6
         if: steps.probe.outputs.skip == 'false'
         with:
-          version: latest
+          version: v1.64.8
           args: --timeout=5m
 
   image:
