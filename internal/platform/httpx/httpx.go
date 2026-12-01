@@ -19,6 +19,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
 )
 
 // RequestID accepts a caller-provided ID or generates a ULID.
@@ -116,11 +117,14 @@ func Recover(log *slog.Logger, alert func(context.Context, string, string)) func
 }
 
 // Timeout limits handler execution. It is applied only to request/response
-// routes; long-lived WebSocket routes are mounted outside it.
+// routes; the collaboration WebSocket session outlives its request, so that
+// one route is exempt. The exemption is decided by the route plus a real
+// upgrade handshake, never by a client-supplied header: any other request,
+// whatever it advertises, keeps its deadline.
 func Timeout(d time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || strings.HasPrefix(r.URL.Path, "/v1/collab") {
+			if r.URL.Path == "/v1/collab" && websocket.IsWebSocketUpgrade(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
