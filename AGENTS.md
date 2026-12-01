@@ -22,6 +22,10 @@ JSON 端点必须走 `httpx.Endpoint`，路径参数、解码、分页、错误�
 
 事务、错误映射与审计写入只有一处落点：`db.InTx` / `db.One` / `db.Collect` 与 `ports.Auditor`。详见 `docs/agents/persistence.md`。
 
+### Git history
+
+每个 milestone 的最后一步是把该里程碑的历史扁平化、线性化：`git log --graph` 并行轨道 ≤3、不 squash、保留全部原子提交的 message/author/date。详见 `docs/agents/git-history.md`。
+
 ### Test harness
 
 服务装配只有 `app.Build` 一个来源，测试统一用 `testutil.NewStack`。详见 `docs/agents/test-harness.md`。
