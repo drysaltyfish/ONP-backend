@@ -553,6 +553,11 @@ func (sess *writeSession) writeRestore(ctx context.Context, record Record, chang
 	if err := updateRecordRow(ctx, sess.tx, record); err != nil {
 		return Record{}, 0, err
 	}
+	// seam: 恢复也是一次记录写入（spec D7.3 把「恢复」列入搜索索引维护点），
+	// 所以它和其余写路径一样在同一事务内重建派生索引。
+	if err := sess.maintainSearchIndex(ctx, record); err != nil {
+		return Record{}, 0, err
+	}
 	for _, fieldID := range sortedKeys(changed) {
 		sess.addOp(Operation{
 			RecordID: record.ID, FieldID: fieldID, BaseVersion: oldVersion, ResultVersion: record.Version,
