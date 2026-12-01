@@ -25,7 +25,7 @@
 {"format": "csv", "view_id": "01HX…", "filter": {"and": []}, "fields": ["01HX…"]}
 ~~~
 
-- `format` 只接受 `csv` / `json`；`xlsx` 属工单 16。
+- `format` 接受 `csv` / `json` / `xlsx`（xlsx 见 §17）。
 - `view_id` 与 `filter` 互斥：同时出现 422 `validation.invalid`。
 - `fields` 是显式的列选择；选了不可读字段 403 `field.forbidden`（不区分「不存在」与
   「无权限」，因此不能用来探测表结构）。
@@ -58,6 +58,8 @@
   `` 开头时加单引号前缀，避免被表格软件当公式执行；数字字段不做此前缀，以免破坏负号。
 - **JSON**：一个数组，每行一个对象，键为字段 id；每一列都出现在每个对象里（无值为 `null`），
   因此 JSON 与 CSV 描述同一个形状。
+- **xlsx**：表头是字段名并加粗；数字写数值单元格、日期写日期单元格并带格式（§17），
+  其余值仍是字符串单元格（因此不需要 CSV 的公式前缀：字符串单元格不是公式）。
 
 ## 4. 产物、进度与过期
 
@@ -90,7 +92,8 @@ CSV。两者共用同一套 `audit.Filter` 与同样的行（同一排序、同�
 
 ## 7. 已知边界
 
-- `xlsx` 导出（原生数字/日期类型、列宽）属工单 16；本票对 `xlsx` 返回 422。
+- `xlsx` 导出的原生类型与列宽见 §17；它只在编码层与 CSV 不同，行谓词、字段裁剪与
+  产物规则完全一致。
 - 导出不包含记录 id 列：列只来自字段。需要记录标识时请把主字段用于对齐。
 - 大数据量导出占用一个 worker：默认单租户并发 1，租户内其他任务会排队。
 
@@ -111,7 +114,8 @@ CSV。两者共用同一套 `audit.Filter` 与同样的行（同一排序、同�
 | 字段 | 类型 | 缺省 | 说明 |
 |---|---|---|---|
 | `file` | 文件 | 必填 | UTF-8 CSV；允许 BOM；兼容 CRLF |
-| `format` | 字符串 | `csv` | 本里程碑只有 `csv`；`xlsx` 由 xlsx 工单加入 |
+| `format` | 字符串 | `csv` | `csv` 或 `xlsx`（见 §18） |
+| `sheet` | 字符串 | 单工作表文件自动选择 | xlsx 的工作表名；多工作表必须指定，否则 `422 validation.sheet_required` |
 | `mapping` | JSON 对象字符串 | 按字段名匹配表头 | `{"表头": "field_id"}`，也接受字段名 |
 | `dry_run` | 布尔 | `false` | 只校验并产出报告，不写记录 |
 | `ignore_unknown_headers` | 布尔 | `false` | 忽略映射不到字段的表头 |
@@ -211,3 +215,65 @@ row,column,code,reason
   每次上传开始时顺带清理 24 小时前的残留（进程崩溃或任务在排队时被取消的情形）。
 - 磁盘：`staging/` 只应有进行中的导入；长期有文件说明清理失败，日志里有 warn。
 - 想重跑一次失败导入：`POST /v1/jobs/{job_id}/retry`（新任务、沿用同一份参数），不要改库。
+
+## 17. xlsx 导出（工单 16）
+
+`format=xlsx` 与 CSV/JSON 共用同一次导出：同样的行谓词、字段裁剪、视图 mask、进度、
+产物与过期规则；只有编码层不同（`internal/io/xlsx_write.go`，excelize 的
+`StreamWriter`）。
+
+- **工作表**：单工作表 `数据`；首行是字段名并加粗。
+- **原生类型**（这是 xlsx 的意义：文件能直接交给业务方）：
+
+| 字段类型 | 单元格 | 数字格式 |
+|---|---|---|
+| number | 数值（整数写成整数，其余写成浮点） | General |
+| date（`format=date`） | 日期（Excel 日期序列 + 日期格式） | `yyyy-mm-dd` |
+| date（`format=datetime`）、created_time、updated_time | 日期时间 | `yyyy-mm-dd hh:mm:ss` |
+| checkbox | 布尔 | — |
+| 其他（text/phone/url/选项/人员/关联…） | 字符串 | — |
+
+- 文本**不转数值**：`00123` 仍是文本 `00123`。字符串单元格不是公式，因此不需要 CSV 里
+  的 `'` 前缀，导出值原样保留。
+- 多值单元格（多选、多值人员、双向关联）与 CSV 一致：逗号连接的 ID 串。
+- **列宽**：按表头与前 200 行内容估算（CJK 记两列），夹在 6–60 字符之间再加一格内边距。
+  上限保证一列长备注不会把其它列推到屏幕外；采样窗口之后的超长值只影响显示，单元格
+  内容完整。
+- **内存**：行逐条交给流式 writer（工作表 XML 超过 16 MB 落临时文件），编码器只留 200 行
+  采样窗口；最终 `.xlsx` 压缩包由 excelize 在内存中组装后写入产物。
+- 产物 `Content-Type`：`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`。
+
+## 18. xlsx 导入（工单 16）
+
+`format=xlsx` 与 CSV 共用**同一套**表头映射（`mapping`）、干跑、单事务写入、行数与体积
+上限、审计与 `table_changed` 广播；只有解析层不同（`internal/io/xlsx.go`，excelize 的
+`Rows()` 流式读取）。
+
+### 18.1 工作表选择
+
+| 情形 | 结果 |
+|---|---|
+| 工作簿只有一个工作表 | 自动选它 |
+| 多个工作表、未传 `sheet` | `422 validation.sheet_required`（`details.sheets` 列出全部名字），不产生任务 |
+| `sheet` 指向不存在的工作表 | `422 validation.invalid`（`details.sheets` 列出可用名字） |
+| `sheet` 指向存在的工作表 | 只读该工作表 |
+
+### 18.2 行与单元格
+
+- 首行是表头；表头之后的**空行整体跳过**（不占数据行号、不计入 `limit.import_rows`）。
+- 一行比表头宽 → `422 validation.invalid`（带行号与原因），不静默截断。
+- 单元格按**字段类型**解释，而不是按显示文本：
+
+| 字段类型 | 单元格 | 读入 |
+|---|---|---|
+| date（`format=date`） | 数字且落在 1–2958465 内 | 视为 Excel 日期序列 → `YYYY-MM-DD` |
+| date（`format=datetime`） | 同上 | 序列 → RFC3339 |
+| date | 文本 `2024-01-02` / RFC3339 | 原样交给字段校验器 |
+| number | 数字单元格 | 规范十进制（指数形式展开，文本原样） |
+| checkbox | 原生布尔（`1`/`0`）或 `true`/`false` | 布尔 |
+| 文本框 | 文本 | **保持文本**：`00123` 不会变成 `123` |
+
+- 1904 日期系统的工作簿按其 `date1904` 属性换算。
+- 干跑报告与 CSV **完全同格式**（`row,column,code,reason`），行号是数据行的一基序号。
+- 除解析层外的一切（单事务、失败整体回滚、`suppressed` 操作、一条 `table_changed`）与
+  §9–§12 相同，不再重复。
