@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/go-chi/chi/v5"
@@ -91,5 +92,67 @@ func TestDecodeRejectsTrailingJSON(t *testing.T) {
 	var dst map[string]any
 	if err := httpx.Decode(rec, req, &dst); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// TestDecodeOptionalAcceptsAnEmptyBody pins the reason the optional entry
+// exists: a handler whose body is optional (logout) must treat "no body" as a
+// valid request, not as the validation failure Decode reports.
+func TestDecodeOptionalAcceptsAnEmptyBody(t *testing.T) {
+	for _, body := range []string{"", "  \n\t"} {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		var dst struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := httpx.DecodeOptional(rec, req, &dst); err != nil {
+			t.Fatalf("body %q: %v", body, err)
+		}
+	}
+	// A request without a body reader at all is empty too.
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Body = nil
+	var dst struct{}
+	if err := httpx.DecodeOptional(httptest.NewRecorder(), req, &dst); err != nil {
+		t.Fatalf("nil body: %v", err)
+	}
+}
+
+// TestDecodeOptionalKeepsDecodeSemantics: the optional entry differs from
+// Decode only on an empty body. Exact numbers, the single-value rule and the
+// 413 mapping stay shared.
+func TestDecodeOptionalKeepsDecodeSemantics(t *testing.T) {
+	rec := httptest.NewRecorder()
+
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"min":0.1234567890123456789}`))
+	var numbers map[string]any
+	if err := httpx.DecodeOptional(rec, req, &numbers); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if number, ok := numbers["min"].(json.Number); !ok || number.String() != "0.1234567890123456789" {
+		t.Fatalf("decoded value = %#v, want the exact json.Number", numbers["min"])
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"a":1}{"b":2}`))
+	var dst map[string]any
+	err := httpx.DecodeOptional(rec, req, &dst)
+	if err == nil {
+		t.Fatal("trailing JSON must be rejected")
+	}
+	if e, ok := errs.As(err); !ok || e.Message != "request body must contain a single JSON value" {
+		t.Fatalf("trailing error = %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"a":`))
+	err = httpx.DecodeOptional(rec, req, &dst)
+	if e, ok := errs.As(err); !ok || e.Code != "validation.invalid" {
+		t.Fatalf("invalid JSON error = %v, want validation.invalid", err)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"refresh_token":"a-long-token"}`))
+	req.Body = http.MaxBytesReader(rec, req.Body, 4)
+	err = httpx.DecodeOptional(rec, req, &dst)
+	if e, ok := errs.As(err); !ok || e.Code != "request.too_large" || e.Status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized error = %v, want 413 request.too_large", err)
 	}
 }

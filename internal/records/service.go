@@ -2,7 +2,6 @@ package records
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -13,12 +12,9 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
-	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
-	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -145,22 +141,6 @@ func (s *Service) authorize(ctx context.Context, sub policy.Subject, table data.
 }
 
 // --- auditing and idempotency ---
-
-// completeIdempotency stores the response snapshot inside the caller's
-// transaction, so a crash after commit cannot re-run the write.
-func (s *Service) completeIdempotency(ctx context.Context, tx pgx.Tx, status int, payload any) error {
-	if reqctx.Idem(ctx) == nil {
-		return nil
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	if err := idempotency.CompleteInTx(ctx, tx, status, body); err != nil {
-		return err
-	}
-	return nil
-}
 
 // --- limits and time ---
 

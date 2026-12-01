@@ -22,7 +22,7 @@ import (
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-var testIDs = idgen.NewULID()
+var testIDs = idgen.Or(nil)
 
 // errorCode extracts the typed API error code of an error.
 func errorCode(err error) string {

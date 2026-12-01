@@ -19,7 +19,7 @@ import (
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-var testIDs = idgen.NewULID()
+var testIDs = idgen.Or(nil)
 
 // harness is the package-local view of the shared stack: the service graph and
 // the HTTP surface come from testutil.NewStack (app.Build and the production

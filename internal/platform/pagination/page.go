@@ -16,6 +16,16 @@ func NewOffsetPage[T any](items []T, total int) Page[T] {
 	return Page[T]{Items: items, Total: &total}
 }
 
+// NewBothPage builds the page of a resource that serves both forms. The
+// members the service filled decide the shape: a keyset page reports only
+// NextCursor, while an offset page reports Total and may also carry
+// NextCursor. That hand-over — an offset first page that returns next_cursor
+// as well, so a client can continue with the cursor walk — is the contract
+// clients already rely on, so the constructor keeps both members as given.
+func NewBothPage[T any](items []T, total *int, next string) Page[T] {
+	return Page[T]{Items: items, Total: total, NextCursor: next}
+}
+
 // NewItemsPage builds the envelope of a list that has never reported a total
 // or a cursor. Only Items is set, so the JSON keeps exactly the shape those
 // resources already returned; a total must not appear just because the

@@ -19,6 +19,24 @@ type LimitProvider interface {
 	PageLimit(tenantID string) int
 }
 
+// Both is the pagination state of a resource that serves both forms: the
+// request picks one, never both.
+type Both struct {
+	Limit  int
+	Offset int
+	Cursor string
+	// Keyset reports that the request selected the keyset entry by carrying a
+	// cursor. Otherwise it selected the offset entry.
+	Keyset bool
+
+	// offsetGiven records whether the request carried a non-empty offset. The
+	// service layer takes an optional offset, and an absent offset differs from
+	// ?offset=0: a both-form resource whose request carries neither parameter
+	// stays on its keyset first page, while ?offset=0 counts an offset window.
+	// Only ForBoth fills it, through OffsetPointer.
+	offsetGiven bool
+}
+
 // OffsetRequest is the pagination state of a resource that pages by offset.
 type OffsetRequest struct {
 	Limit  int
@@ -65,11 +83,53 @@ func Keyset(r *http.Request, provider LimitProvider, tenantID string) (KeysetReq
 	return KeysetRequest{Limit: limit, Cursor: q.Get("cursor")}, nil
 }
 
+// ForBoth resolves the page size and the form of a list that serves both
+// offset and keyset paging. A request carrying both parameters is a validation
+// failure: there is no priority rule. A cursor selects the keyset entry and its
+// validation, anything else the offset entry.
+func ForBoth(r *http.Request, provider LimitProvider, tenantID string) (Both, error) {
+	q := r.URL.Query()
+	if q.Has("offset") && q.Has("cursor") {
+		return Both{}, errs.Invalid("offset and cursor are mutually exclusive")
+	}
+	if q.Has("cursor") {
+		keyset, err := Keyset(r, provider, tenantID)
+		if err != nil {
+			return Both{}, err
+		}
+		return Both{Limit: keyset.Limit, Cursor: keyset.Cursor, Keyset: true}, nil
+	}
+	offsetPage, err := Offset(r, provider, tenantID)
+	if err != nil {
+		return Both{}, err
+	}
+	return Both{
+		Limit: offsetPage.Limit, Offset: offsetPage.Offset,
+		offsetGiven: q.Get("offset") != "",
+	}, nil
+}
+
+// OffsetPointer reports the requested offset as the optional value the service
+// layer takes: nil when the request carried no offset, so a both-form resource
+// starts on its keyset first page, and a pointer to zero when it carried
+// ?offset=0, which is an offset window like any other.
+func (b Both) OffsetPointer() *int {
+	if !b.offsetGiven {
+		return nil
+	}
+	offset := b.Offset
+	return &offset
+}
+
 // CursorUnsupported builds the 422 a resource returns when the request asked
 // for a pagination form that resource does not implement. param names the
-// offending query parameter.
+// offending query parameter, which details.fields reports so a client knows
+// which parameter to drop (ADR-0007).
 func CursorUnsupported(param string) *errs.Error {
-	return errs.New("pagination.cursor_unsupported", http.StatusUnprocessableEntity, param+" pagination is not supported by this resource")
+	reason := param + " pagination is not supported by this resource"
+	e := errs.New("pagination.cursor_unsupported", http.StatusUnprocessableEntity, reason)
+	e.Details = map[string]any{"fields": []map[string]any{errs.FieldError(param, reason)}}
+	return e
 }
 
 // resolveLimit is the single page-size resolver behind Offset and Keyset:
