@@ -86,6 +86,16 @@ _Avoid_: 灰度、白名单、权限
 数据表的索引列，建表时自动创建，决定记录在表格中的标识与默认展示；不可删除、不可移动。
 _Avoid_: 首列、标题列、索引字段
 
+**字段类型声明（Field Type Registration）**：
+一种字段类型的完整声明：显示名、值形态、属性校验、取值归一化、可与哪些类型互转、能否作主字段/唯一/必填，以及它如何被索引。注册表由组合根构造一次后不可变，读写两条路径都从同一份声明取值。
+代码标识：`fieldtype.Registration`、`fieldtype.Registry`（`fieldtype.New(...)`）；关系类型由 `link.Registrations()` 追加。
+_Avoid_: 类型表、注册全局、Register 方法
+
+**索引策略（Index Spec）**：
+字段类型声明里「这一列怎么建表达式索引」的那一项：索引用哪种形态（文本 btree / numeric btree / 日期 btree / GIN，或完全不建），以及是否额外建分组索引。数据层只负责把策略渲染成 DDL，不再按类型写分支。
+代码标识：`fieldtype.IndexSpec`（`Index.Kind` + `Index.Grouped`），渲染点 `data.fieldIndexDDL`。
+_Avoid_: 索引类型 switch、硬编码索引
+
 **表序号（Table Sequence）**：
 单张数据表内单调递增、无空洞的协同序号，用于广播排序与断线补齐。
 代码标识：数据表字段 seq（tables.seq），协同侧由 hub 推进。

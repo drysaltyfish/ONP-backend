@@ -30,7 +30,7 @@ func (s *Service) onTableCreated(ctx context.Context, tx pgx.Tx, table data.Tabl
 	view := View{
 		ID: s.ids.New(), TenantID: table.TenantID, TableID: table.ID,
 		Name: DefaultViewName, Type: TypeGrid, Visibility: VisibilityPublic,
-		CreatedBy: actorID(ctx), Config: defaultConfig(fields),
+		CreatedBy: actorID(ctx), Config: defaultConfig(fields, s.registry),
 		Version: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if _, err := db.One("view", view, insertView(ctx, tx, view)); err != nil {
@@ -57,7 +57,7 @@ func (s *Service) onFieldsReordered(ctx context.Context, tx pgx.Tx, table data.T
 	}
 	now := s.now()
 	for _, view := range views {
-		view.Config = rewriteFieldOrder(fields, view.Config)
+		view.Config = rewriteFieldOrder(fields, view.Config, s.registry)
 		view.UpdatedAt = now
 		if _, err := db.One("view", view, updateViewRow(ctx, tx, view)); err != nil {
 			return err
