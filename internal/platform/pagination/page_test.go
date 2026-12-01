@@ -115,3 +115,42 @@ func TestNewItemsPageOmitsTotalAndCursor(t *testing.T) {
 		t.Fatalf("items = %#v", items)
 	}
 }
+
+// TestNewBothPageReportsTotalAndCursor pins the both-form envelope: an offset
+// first page hands the keyset walk its cursor, so both members appear together.
+func TestNewBothPageReportsTotalAndCursor(t *testing.T) {
+	total := 3
+	page := pagination.NewBothPage([]row{{ID: "a"}}, &total, "cursor-1")
+
+	if page.Total == nil || *page.Total != 3 {
+		t.Fatalf("total = %v, want 3", page.Total)
+	}
+	if page.NextCursor != "cursor-1" {
+		t.Fatalf("next_cursor = %q, want cursor-1", page.NextCursor)
+	}
+
+	body := decodePage(t, page)
+	if _, ok := body["total"]; !ok {
+		t.Fatal("total must be present")
+	}
+	if _, ok := body["next_cursor"]; !ok {
+		t.Fatal("next_cursor must be present")
+	}
+}
+
+// TestNewBothPageKeepsAbsentMembersAbsent: a keyset page has no total to
+// report, so the constructor must not invent one.
+func TestNewBothPageKeepsAbsentMembersAbsent(t *testing.T) {
+	page := pagination.NewBothPage([]row{{ID: "a"}}, nil, "cursor-2")
+
+	if page.Total != nil {
+		t.Fatalf("total = %d, want nil", *page.Total)
+	}
+	body := decodePage(t, page)
+	if _, ok := body["total"]; ok {
+		t.Fatalf("total must be absent: %s", body["total"])
+	}
+	if _, ok := body["next_cursor"]; !ok {
+		t.Fatal("next_cursor must be present")
+	}
+}
