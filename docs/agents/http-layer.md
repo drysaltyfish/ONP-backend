@@ -35,9 +35,15 @@
 
 `httpx.Route` 的 `Body` 与 `MaxBody` 决定 `httpx.Mount` 给该路由挂什么中间件，并**发布**给路由链之外的层。
 `httpx.Mount` 注册路由的同时把每条路由声明的策略编进 `httpx.PolicyFor` 可查询的匹配表；
-`server.New` 不再全局挂 `BodyLimit`/`RequireJSON`，也不再有进程级可变上限，只把组合默认
+`server.New` 不再全局挂 `BodyLimit`/`RequireJSON`，也不再读进程级可变上限，只把组合默认
 （`MaxBodyBytes`，1 MiB）通过 `httpx.BodyDefault` 发布到请求上（装在 `/v1` 链首）。
 因此一个路由的 body 策略只由路由表描述。
+
+这张策略表**仍是进程级状态**：它是 `Mount` 期写入的进程级快照，`PolicyFor` 在服务期只读。
+快照按 `method + path` 去重、先注册者胜——同一进程里挂第二张路由表时，同 `method + path`
+的后挂声明会被**忽略**，不会覆盖第一张表。前提是「同一进程只有一个组装点」（所有挂载都来自
+同一份路由声明）；测试里多个 `testutil.NewStack` 共享进程却仍正确，正是因为它们声明的是同一张表。
+要在同进程挂多张不同路由表，得先把策略表从包级变量改成按路由器实例持有。
 
 | `Body` | 构造 | 媒体类型校验 | 请求体上限 |
 |---|---|---|---|
@@ -79,7 +85,8 @@ body」，`ReadBody(r)` 是带 413 语义的整块读，`LimitedBody(r)` 是给�
 - 路径参数用 httpx.PathParam(r, name)，不再直接写 chi.URLParam。
 - 分页解析用 pagination.Offset(...) 或 pagination.Keyset(...)，用哪个由该资源支持的形态决定。不支持 cursor 的资源收到 cursor 必须返回 422 pagination.cursor_unsupported，不得静默按 offset 处理。分页语义属于 pagination 包，httpx 不吸收它。
 - 同时支持两种形态的资源用 `pagination.ForBoth`：请求带 cursor 走 keyset 入口，否则走 offset 入口，两者同时出现仍是 422 `validation.invalid`。响应统一由 `pagination.NewOffsetPage` / `NewKeysetPage` / `NewBothPage` / `NewItemsPage` 构造，不手写 `pagination.Page` 字面量。
-- 服务层只接受 `pagination.Form`：`OffsetRequest` / `KeysetRequest` / `Both` 各自提供 `Form()`，列表方法返回 `pagination.Page[T]`，切片不再声明自己的 `PageParams`。对已加载切片开窗用 `pagination.Slice(items, form)`，不要手写 `min` 钳制：越界 offset 是空页而不是 422，total 是整份列表。
+- 服务层分页入参已迁移到 `pagination.Form`：`OffsetRequest` / `KeysetRequest` / `Both` 各自提供 `Form()`，列表方法返回 `pagination.Page[T]`，切片不再声明自己的 `PageParams`。已迁移：views、audit、notifications、comments；query 用自身 `Request` 携带 `Limit` / `Offset` / `Cursor`，handler 只做 `ForBoth → Request` 的字段搬运、同样没有第二份 `PageParams`，也按已迁移记。对已加载切片开窗用 `pagination.Slice(items, form)`，不要手写 `min` 钳制：越界 offset 是空页而不是 422，total 是整份列表。
+- 待迁：identity 的三个列表（`ListTenants` / `ListUsers` / `ListGroups`）、`data.ListApps`、`jobs.List`。判据是服务方法的形状，不是包名：列表方法仍把 `limit` 与 `offset` 作为独立参数（jobs 塞在 `jobs.Filter{Limit, Offset}` 里）、返回 `([]T, int, error)`，调用方拆出两个 int 再拼 `NewOffsetPage`，分页语义就还留了一半在 HTTP 层。迁移终点是「一个分页入参 + `Page[T]` 出参」。
 - `Form.Offset` 为 `nil` 表示请求没带 offset 窗口（both 形态停在 keyset 首页，不数 total），指向 0 表示 `?offset=0` 是 offset 窗口；`Form.Keyset` 是解析结果的权威（both 形态下包含「两者都没带」的首页），不要再用 `Offset == nil` 反推形态。
 - 默认页大小随租户上限收敛：不带 `limit` 的请求取 `min(pagination.DefaultSize, 有效上限)`，不判上限；只有请求显式传入的 `limit` 超过有效上限才是 422 `limit.page_size_exceeded`（`details.current`/`details.limit` 分别是请求值与有效上限）。所以租户下调 `limit.page_size` 不得让不带 `limit` 的列表请求失败。
 
