@@ -17,6 +17,5 @@ import (
 func lockTenantQuota(ctx context.Context, q db.Querier, tenantID string) error {
 	var id string
 	err := q.QueryRow(ctx, "SELECT id FROM tenants WHERE id=$1 FOR UPDATE", tenantID).Scan(&id)
-	_, err = db.One("tenant", id, err)
-	return err
+	return db.Classify(err)
 }
