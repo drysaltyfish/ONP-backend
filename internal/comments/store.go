@@ -137,6 +137,27 @@ func lockRecordTarget(ctx context.Context, q db.Querier, tenantID, recordID stri
 	return target, err
 }
 
+// mentionRow is one stored mention: the principal the author named and whether
+// that mention produced a notification. The row is structural, not textual: the
+// comment body keeps the plain @ text.
+type mentionRow struct {
+	ID            string
+	CommentID     string
+	PrincipalType string
+	PrincipalID   string
+	Notified      bool
+	CreatedAt     time.Time
+}
+
+// insertMention appends one mention of a comment.
+func insertMention(ctx context.Context, q db.Querier, mention mentionRow) error {
+	_, err := q.Exec(ctx, "INSERT INTO mentions (id, comment_id, principal_type, principal_id, notified, created_at) "+
+		"VALUES ($1,$2,$3,$4,$5,$6)",
+		mention.ID, mention.CommentID, mention.PrincipalType, mention.PrincipalID,
+		mention.Notified, mention.CreatedAt)
+	return err
+}
+
 // fieldExistsInTable reports whether fieldID is an active field of the table.
 func fieldExistsInTable(ctx context.Context, q db.Querier, tableID, fieldID string) (bool, error) {
 	var exists bool
