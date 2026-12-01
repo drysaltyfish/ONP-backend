@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
-	"fmt"
 
 	"github.com/bitnp/onp-backend/internal/cellform"
 	"github.com/bitnp/onp-backend/internal/data"
@@ -63,11 +62,11 @@ func (e *csvEncoder) row(columns []data.Field, record records.Record) error {
 
 func (e *csvEncoder) write(record []string) error {
 	if err := e.writer.Write(record); err != nil {
-		return errs.Internal(fmt.Errorf("encode csv row: %w", err))
+		return errs.Codec(err)
 	}
 	e.writer.Flush()
 	if err := e.writer.Error(); err != nil {
-		return errs.Internal(fmt.Errorf("encode csv row: %w", err))
+		return errs.Codec(err)
 	}
 	return nil
 }
@@ -103,7 +102,7 @@ func (e *jsonEncoder) row(columns []data.Field, record records.Record) error {
 	}
 	raw, err := json.Marshal(item)
 	if err != nil {
-		return errs.Internal(fmt.Errorf("encode json row: %w", err))
+		return errs.Codec(err)
 	}
 	if e.first {
 		e.first = false
