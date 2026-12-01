@@ -52,7 +52,7 @@ func NewStackWith(tb testing.TB, opts StackOptions) *Stack {
 	}
 	pool := Pool(tb)
 	runtime, err := app.Build(context.Background(), app.Deps{
-		Pool: pool, Log: log, Clock: opts.Clock, IDs: idgen.NewULID(),
+		Pool: pool, Log: log, Clock: opts.Clock, IDs: idgen.Or(nil),
 		CursorSecret: []byte(testSecret), JWTSecret: testSecret,
 	})
 	if err != nil {
