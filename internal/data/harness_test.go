@@ -25,7 +25,7 @@ import (
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-var testIDs = idgen.NewULID()
+var testIDs = idgen.Or(nil)
 
 // harness is a thin adapter over testutil.Stack: the Stack owns the database,
 // the assembled service graph and the server, including the production view

@@ -10,10 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/config"
 	"github.com/bitnp/onp-backend/internal/platform/db"
-	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 )
 
@@ -45,7 +43,7 @@ func Run() error {
 	}
 
 	rt, err := Build(ctx, Deps{
-		Pool: pool, Log: log, Clock: clock.System{}, IDs: idgen.NewULID(),
+		Pool: pool, Log: log,
 		CursorSecret: cfg.CursorSecret, JWTSecret: string(cfg.JWTSecret),
 	})
 	if err != nil {

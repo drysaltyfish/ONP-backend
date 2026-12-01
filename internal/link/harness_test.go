@@ -34,7 +34,7 @@ func TestMain(m *testing.M) {
 	testutil.Main(m)
 }
 
-var testIDs = idgen.NewULID()
+var testIDs = idgen.Or(nil)
 
 // countingQuerier counts the statements the read summary issues, so a test can
 // prove the summary is grouped instead of issued per record.

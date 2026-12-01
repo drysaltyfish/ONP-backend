@@ -73,7 +73,7 @@ func NewStack(t *testing.T) *Stack {
 	pool := Pool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	runtime, err := app.Build(context.Background(), app.Deps{
-		Pool: pool, Log: log, IDs: idgen.NewULID(),
+		Pool: pool, Log: log, IDs: idgen.Or(nil),
 		CursorSecret: []byte(testSecret), JWTSecret: testSecret,
 	})
 	if err != nil {

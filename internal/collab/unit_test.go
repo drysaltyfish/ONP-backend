@@ -217,7 +217,7 @@ func newTestService(t testing.TB) *Service {
 	svc := New(Deps{
 		Log:       slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})),
 		Clock:     &clock.Fixed{T: time.Unix(0, 0).UTC()},
-		IDs:       idgen.NewULID(),
+		IDs:       idgen.Or(nil),
 		GapFlush:  50 * time.Millisecond,
 		Heartbeat: time.Hour,
 	})
