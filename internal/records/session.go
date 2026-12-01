@@ -26,8 +26,13 @@ import (
 // once → append per-cell operations → append audit → complete idempotency →
 // commit → broadcast.
 type writeSession struct {
-	s     *Service
-	tx    pgx.Tx
+	s *Service
+	// tx is the write transaction; a preview session has none and reads through
+	// q (the pool) instead, which is what makes a dry run unable to write.
+	tx pgx.Tx
+	// q is the querier of this session: the transaction for a write, the pool
+	// for a preview. Every read of the shared write path goes through it.
+	q     db.Querier
 	table data.Table
 	set   fieldSet
 	sub   policy.Subject
@@ -109,7 +114,7 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 			writable[fieldID] = struct{}{}
 		}
 		session := &writeSession{
-			s: s, tx: tx, table: locked, set: set, sub: sub, desc: desc, now: s.now(),
+			s: s, tx: tx, q: tx, table: locked, set: set, sub: sub, desc: desc, now: s.now(),
 			requestID: reqctx.RequestID(ctx), writable: writable, fieldCheck: check,
 			relations: relations,
 		}

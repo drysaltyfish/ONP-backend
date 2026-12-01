@@ -275,12 +275,16 @@ func (s *Service) PlanTableRestore(ctx context.Context, tableID string, in Resto
 	if err != nil {
 		return TableRestorePlan{}, err
 	}
+	histories, err := recordHistories(ctx, s.pool, table.ID, in.RecordIDs)
+	if err != nil {
+		return TableRestorePlan{}, err
+	}
 	plan := TableRestorePlan{}
 	for _, record := range records {
 		if !matchesPredicate(s.registry, set.byID, record.Data, desc.RowPredicate) {
 			continue
 		}
-		changed, _, err := s.replayChanges(ctx, s.pool, scope, record, replay[record.ID])
+		changed, _, err := s.replayChanges(ctx, s.pool, scope, record, replay[record.ID], histories[record.ID])
 		if err != nil {
 			return TableRestorePlan{}, err
 		}
@@ -415,11 +419,15 @@ func (sess *writeSession) replayRecord(ctx context.Context, recordID string, poi
 	if !sess.matchesRow(record.Data) {
 		return Record{}, nil, nil, errRowForbidden()
 	}
-	replay, err := replayStates(ctx, sess.tx, sess.table.ID, point, []string{recordID})
+	replay, err := replayStates(ctx, sess.q, sess.table.ID, point, []string{recordID})
 	if err != nil {
 		return Record{}, nil, nil, err
 	}
-	changed, warnings, err := sess.s.replayChanges(ctx, sess.tx, sess.scope(), record, replay[recordID])
+	histories, err := recordHistories(ctx, sess.q, sess.table.ID, []string{recordID})
+	if err != nil {
+		return Record{}, nil, nil, err
+	}
+	changed, warnings, err := sess.s.replayChanges(ctx, sess.q, sess.scope(), record, replay[recordID], histories[recordID])
 	if err != nil {
 		return Record{}, nil, nil, err
 	}
@@ -441,7 +449,11 @@ func (sess *writeSession) restoreAll(ctx context.Context, point restorePoint, in
 	if err != nil {
 		return TableRestoreResult{}, err
 	}
-	replay, err := replayStates(ctx, sess.tx, sess.table.ID, point, in.RecordIDs)
+	replay, err := replayStates(ctx, sess.q, sess.table.ID, point, in.RecordIDs)
+	if err != nil {
+		return TableRestoreResult{}, err
+	}
+	histories, err := recordHistories(ctx, sess.q, sess.table.ID, in.RecordIDs)
 	if err != nil {
 		return TableRestoreResult{}, err
 	}
@@ -451,7 +463,7 @@ func (sess *writeSession) restoreAll(ctx context.Context, point restorePoint, in
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		if err := sess.restoreAllOne(ctx, scope, record, replay[record.ID], &result); err != nil {
+		if err := sess.restoreAllOne(ctx, scope, record, replay[record.ID], histories[record.ID], &result); err != nil {
 			return result, err
 		}
 		if progress != nil {
@@ -472,11 +484,11 @@ func (sess *writeSession) restoreAll(ctx context.Context, point restorePoint, in
 
 // restoreAllOne replays one record of a table restore and accumulates its
 // outcome.
-func (sess *writeSession) restoreAllOne(ctx context.Context, scope restoreScope, record Record, state map[string]any, result *TableRestoreResult) error {
+func (sess *writeSession) restoreAllOne(ctx context.Context, scope restoreScope, record Record, state map[string]any, history historySpan, result *TableRestoreResult) error {
 	if !matchesPredicate(sess.s.registry, scope.set.byID, record.Data, scope.desc.RowPredicate) {
 		return nil
 	}
-	changed, warnings, err := sess.s.replayChanges(ctx, sess.tx, scope, record, state)
+	changed, warnings, err := sess.s.replayChanges(ctx, sess.q, scope, record, state, history)
 	if err != nil {
 		return err
 	}
@@ -575,7 +587,20 @@ func (sess *writeSession) writeRestore(ctx context.Context, record Record, chang
 // union of the fields holding a current value and the fields the replay has a
 // target value for, minus the ones already equal. Fields the replay cannot
 // write are returned as warnings instead of failing the whole restore.
-func (s *Service) replayChanges(ctx context.Context, q db.Querier, scope restoreScope, record Record, state map[string]any) (map[string]any, []RestoreWarning, error) {
+//
+// A record whose retained operations no longer cover its history is skipped
+// whole and reported as RestoreHistoryIncomplete: the replay cannot tell "the
+// cell was empty at the target point" from "the write that set it was purged",
+// and guessing empty is how a restore clears a record nobody touched.
+func (s *Service) replayChanges(ctx context.Context, q db.Querier, scope restoreScope, record Record, state map[string]any, history historySpan) (map[string]any, []RestoreWarning, error) {
+	if !history.completeSince(s.historyCutoff(scope.table.TenantID)) {
+		if !s.holdsRestorableCells(scope, record.Data) {
+			// Nothing the replay could clear: skipping is not worth a warning.
+			return nil, nil, nil
+		}
+		return nil, []RestoreWarning{restoreWarning("", RestoreHistoryIncomplete,
+			"the retained history of this record is incomplete, so its cells are left unchanged")}, nil
+	}
 	writes := make(map[string]any, len(record.Data)+len(state))
 	for fieldID := range record.Data {
 		field, known := scope.set.byID[fieldID]
@@ -636,6 +661,22 @@ func (s *Service) replayChanges(ctx context.Context, q db.Querier, scope restore
 	}
 	sortRestoreWarnings(warnings)
 	return changed, warnings, nil
+}
+
+// holdsRestorableCells reports whether one record holds a value a replay would
+// otherwise clear: a client-writable cell that is not empty. A record without
+// one cannot be damaged by an incomplete history, so it is skipped silently.
+func (s *Service) holdsRestorableCells(scope restoreScope, data map[string]any) bool {
+	for fieldID, value := range data {
+		field, known := scope.set.byID[fieldID]
+		if !known || field.System || s.registry.IsServerAssigned(field.Type) {
+			continue
+		}
+		if !isEmptyValue(value) {
+			return true
+		}
+	}
+	return false
 }
 
 // restoreWarning builds one warning entry.
