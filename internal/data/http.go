@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -15,27 +14,27 @@ import (
 // registered as a flattened path so the root composition can mount several
 // slices on the same prefixes.
 func (s *Service) Mount(r chi.Router) {
-	r.Get("/apps", s.handleListApps)
-	r.Post("/apps", s.handleCreateApp)
-	r.Get("/apps/{app_id}", s.handleGetApp)
-	r.Patch("/apps/{app_id}", s.handleUpdateApp)
-	r.Delete("/apps/{app_id}", s.handleDeleteApp)
-	r.Post("/apps/{app_id}/restore", s.handleRestoreApp)
+	r.Get("/apps", httpx.Endpoint(s.handleListApps))
+	r.Post("/apps", httpx.Endpoint(s.handleCreateApp))
+	r.Get("/apps/{app_id}", httpx.Endpoint(s.handleGetApp))
+	r.Patch("/apps/{app_id}", httpx.Endpoint(s.handleUpdateApp))
+	r.Delete("/apps/{app_id}", httpx.Endpoint(s.handleDeleteApp))
+	r.Post("/apps/{app_id}/restore", httpx.Endpoint(s.handleRestoreApp))
 
-	r.Get("/apps/{app_id}/tables", s.handleListTables)
-	r.Post("/apps/{app_id}/tables", s.handleCreateTable)
+	r.Get("/apps/{app_id}/tables", httpx.Endpoint(s.handleListTables))
+	r.Post("/apps/{app_id}/tables", httpx.Endpoint(s.handleCreateTable))
 
-	r.Get("/tables/{table_id}", s.handleGetTable)
-	r.Patch("/tables/{table_id}", s.handleUpdateTable)
-	r.Delete("/tables/{table_id}", s.handleDeleteTable)
-	r.Post("/tables/{table_id}/restore", s.handleRestoreTable)
+	r.Get("/tables/{table_id}", httpx.Endpoint(s.handleGetTable))
+	r.Patch("/tables/{table_id}", httpx.Endpoint(s.handleUpdateTable))
+	r.Delete("/tables/{table_id}", httpx.Endpoint(s.handleDeleteTable))
+	r.Post("/tables/{table_id}/restore", httpx.Endpoint(s.handleRestoreTable))
 
-	r.Get("/tables/{table_id}/fields", s.handleListFields)
-	r.Post("/tables/{table_id}/fields", s.handleCreateField)
-	r.Post("/tables/{table_id}/fields/reorder", s.handleReorderFields)
-	r.Patch("/tables/{table_id}/fields/{field_id}", s.handleUpdateField)
-	r.Delete("/tables/{table_id}/fields/{field_id}", s.handleDeleteField)
-	r.Post("/tables/{table_id}/fields/{field_id}/restore", s.handleRestoreField)
+	r.Get("/tables/{table_id}/fields", httpx.Endpoint(s.handleListFields))
+	r.Post("/tables/{table_id}/fields", httpx.Endpoint(s.handleCreateField))
+	r.Post("/tables/{table_id}/fields/reorder", httpx.Endpoint(s.handleReorderFields))
+	r.Patch("/tables/{table_id}/fields/{field_id}", httpx.Endpoint(s.handleUpdateField))
+	r.Delete("/tables/{table_id}/fields/{field_id}", httpx.Endpoint(s.handleDeleteField))
+	r.Post("/tables/{table_id}/fields/{field_id}/restore", httpx.Endpoint(s.handleRestoreField))
 }
 
 type appListResponse struct {
@@ -51,14 +50,6 @@ type fieldListResponse struct {
 	Items []Field `json:"items"`
 }
 
-func (s *Service) fail(w http.ResponseWriter, r *http.Request, err error) {
-	errs.LogWrite(r.Context(), s.log, w, r, err)
-}
-
-func appIDOf(r *http.Request) string   { return chi.URLParam(r, "app_id") }
-func tableIDOf(r *http.Request) string { return chi.URLParam(r, "table_id") }
-func fieldIDOf(r *http.Request) string { return chi.URLParam(r, "field_id") }
-
 // pageLimits returns the page cap provider of the configuration service.
 func (s *Service) pageLimits() pagination.LimitProvider {
 	if s.config == nil {
@@ -69,11 +60,10 @@ func (s *Service) pageLimits() pagination.LimitProvider {
 
 // --- apps ---
 
-func (s *Service) handleListApps(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleListApps(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	p, err := pagination.Parse(r, s.pageLimits(), reqctx.TenantID(r.Context()))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	offset := 0
 	if p.Offset != nil {
@@ -81,64 +71,56 @@ func (s *Service) handleListApps(w http.ResponseWriter, r *http.Request) {
 	}
 	apps, total, err := s.ListApps(r.Context(), p.Limit, offset)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, appListResponse{Items: apps, Total: total})
+	return httpx.Result{Status: http.StatusOK, Body: appListResponse{Items: apps, Total: total}}, nil
 }
 
-func (s *Service) handleCreateApp(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleCreateApp(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in AppInput
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	app, err := s.CreateApp(r.Context(), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusCreated, app)
+	return httpx.Result{Status: http.StatusCreated, Body: app}, nil
 }
 
-func (s *Service) handleGetApp(w http.ResponseWriter, r *http.Request) {
-	app, err := s.GetApp(r.Context(), appIDOf(r))
+func (s *Service) handleGetApp(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	app, err := s.GetApp(r.Context(), httpx.PathParam(r, "app_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, app)
+	return httpx.Result{Status: http.StatusOK, Body: app}, nil
 }
 
-func (s *Service) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleUpdateApp(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var patch AppPatch
 	if err := httpx.Decode(w, r, &patch); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	app, err := s.UpdateApp(r.Context(), appIDOf(r), patch)
+	app, err := s.UpdateApp(r.Context(), httpx.PathParam(r, "app_id"), patch)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, app)
+	return httpx.Result{Status: http.StatusOK, Body: app}, nil
 }
 
-func (s *Service) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
-	if err := s.DeleteApp(r.Context(), appIDOf(r)); err != nil {
-		s.fail(w, r, err)
-		return
+func (s *Service) handleDeleteApp(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	if err := s.DeleteApp(r.Context(), httpx.PathParam(r, "app_id")); err != nil {
+		return httpx.Result{}, err
 	}
-	httpx.NoContent(w)
+	return httpx.Result{Status: http.StatusNoContent}, nil
 }
 
-func (s *Service) handleRestoreApp(w http.ResponseWriter, r *http.Request) {
-	app, err := s.RestoreApp(r.Context(), appIDOf(r))
+func (s *Service) handleRestoreApp(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	app, err := s.RestoreApp(r.Context(), httpx.PathParam(r, "app_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, app)
+	return httpx.Result{Status: http.StatusOK, Body: app}, nil
 }
 
 // unusedConfigsvc keeps the import meaningful when the limits provider is
