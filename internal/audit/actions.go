@@ -182,7 +182,16 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "field.convert", ResourceType: "field", Fields: []string{"table_id", "name", "type", "from_type", "to_type"}},
 		ActionSpec{Name: "field.reorder", ResourceType: "field", Fields: []string{"table_id", "field_ids"}},
 		ActionSpec{Name: "view.create", ResourceType: "view", Fields: []string{"table_id", "name", "type"}},
-		ActionSpec{Name: "view.update", ResourceType: "view", Fields: []string{"table_id", "name"}},
+		// view.update records the configuration diff (F-VEW-007): the version and
+		// every configuration section a write changed, each on both sides. The
+		// whitelist must name each section Config can carry, otherwise
+		// summarizeValue drops the diff before it is stored — the same defect
+		// ticket 15 fixed for the config.write actions.
+		ActionSpec{Name: "view.update", ResourceType: "view", Fields: []string{
+			"table_id", "name", "version",
+			"filter", "sort", "group", "fields", "row_height",
+			"date_field", "start_field", "end_field", "form",
+		}},
 		ActionSpec{Name: "view.delete", ResourceType: "view", Fields: []string{"table_id", "name"}},
 		// M2 ticket 07 appends the comment actions here; the merge into
 		// m2-integration re-sorts the registry as a whole. The body itself is
