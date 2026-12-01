@@ -162,36 +162,39 @@ SELECT link_backfill_record_links($1, $2);        -- 只回填某张表的一个
 ## 接线（`internal/app` 已接线，见下）
 
 ```go
-// 1) 注册类型：必须在 data.New / records.New / query.New 之前（它们默认取 fieldtype.Default()）。
-if err := link.Install(); err != nil {
-    return err
-}
+// 1) 关系维护器只依赖 registry + idgen，无环，先于 records 构造。
+relationMaintainer := link.NewMaintainer(link.Deps{Registry: registry, IDs: idgen.Or(ids)})
 
-// 2) 定义阶段 hook：与 09 的 hooks 组合，不要整体覆盖。
+// 2) 记录服务：无环接缝是构造输入；collab 反向依赖 records，所以 publisher 后置绑定。
+recordsSvc, err := records.New(records.Deps{
+    /* ... Pool/... */
+    Relations: relationMaintainer,
+})
+
+// 3) 写入阶段校验：Prepare 在写事务外解析目标表授权，Validate 在事务内查目标记录。
+//    link 反向 import records，所以这是唯一必须后置的接缝；records.Ready() 校验它。
+recordsSvc.BindFieldValidator(link.NewValueValidator(link.Deps{
+    Registry: registry, Targets: recordsSvc,
+}))
+
+// 4) 定义阶段 hook：与 09/17 的 hooks 组合成一份后只安装一次，不要整体覆盖。
 linkValidator := link.NewFieldValidator()
-hooks := viewsSvc.Hooks()                 // 09 的 TableCreated / FieldsReordered
+linkHooks := link.NewMirrorHooks()
+hooks := viewsSvc.Hooks()                       // 09 的 TableCreated / FieldsReordered
 hooks.ValidateField = linkValidator.ValidateField
 hooks.FieldCreated = linkHooks.FieldCreated     // 02：创建镜像字段
 hooks.FieldDeleting = linkHooks.FieldDeleting   // 02：联动删除对端与边
 hooks.FieldRestored = linkHooks.FieldRestored   // 02：恢复后回填边
 hooks.PurgeRelations = linkHooks.PurgeRelations // 02：清理过期边
+hooks.FieldDeleting = search.ChainFieldDeleting(hooks.FieldDeleting, searchSvc.FieldDeleting) // 17
+hooks.FieldRestored = search.ChainFieldRestored(hooks.FieldRestored, searchSvc.FieldRestored) // 17
 dataSvc.SetHooks(hooks)
 
-// 3) 写入阶段校验：Prepare 在写事务外解析目标表授权，Validate 在事务内查目标记录。
-recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
-    Registry: fieldtype.Default(), Targets: recordsSvc,
-}))
-
-// 4) 写入阶段关系维护：写/删边 → 按边重算派生快照。
-recordsSvc.SetRelationMaintainer(link.NewMaintainer(link.Deps{
-    Registry: fieldtype.Default(), IDs: idgen.Or(ids),
-}))
-
-// 5) 读取摘要：每个目标表两条查询，整页共享。
+// 5) 读取摘要：每个目标表两条查询，整页共享；作为 query.Deps.Decorator 构造输入。
 querySvc, err := query.New(query.Deps{
-    Pool: pool, Log: log, Records: recordsSvc, Config: cfgSvc.Limits(), CursorSecret: cfg.CursorSecret,
+    Pool: pool, Log: log, Records: recordsSvc, Config: cfgSvc, CursorSecret: cfg.CursorSecret,
     Decorator: link.NewDecorator(link.Deps{
-        Registry: fieldtype.Default(), Targets: recordsSvc, Querier: pool,
+        Registry: registry, Targets: recordsSvc, Querier: pool,
     }),
 })
 
@@ -199,12 +202,13 @@ querySvc, err := query.New(query.Deps{
 repair := link.NewRepairer(link.RepairDeps{Pool: pool, Alert: auditSvc, Log: log})
 ```
 
-`internal/app/app.go` 已按上述顺序接线（视图服务在 `data` 之后构造，hooks 在 `SetHooks` 前合并）；
-`link.Install()` 只在组合期调用一次——重复注册会返回错误，启动失败。
+`internal/app/build.go` 已按上述顺序接线：顺序由 `Deps` 类型保证（无环依赖是构造输入），
+不再由注释保证。`link.Install()` 已随票 06 删除，注册表在 `app.Build` 建一次。
 
-`records.SetFieldValidator`、`records.SetRelationMaintainer` 与 `query.SetDecorator` 是后置接缝：
-也可以在 `records.Deps` / `query.Deps` 里直接给出。`Targets` 只要求 `ReadScope(ctx, tableID)`，
-`*records.Service` 已实现。
+唯一的后置接缝是 `records.BindFieldValidator`（link 反向 import records，构造期给不出）；
+`app.Build` 在装配末尾用 `records.Ready()` 校验它。`query.Deps.Decorator` 直接作为构造输入，
+`query.SetDecorator` 只保留给语句计数用例替换 querier。`Targets` 只要求
+`ReadScope(ctx, tableID)`，`*records.Service` 已实现。
 
 ## 已知限制
 
