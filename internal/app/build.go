@@ -37,6 +37,14 @@ type retentionFunc func() int
 
 func (f retentionFunc) AuditRetentionDays() int { return f() }
 
+// pageLimitsFunc adapts a closure to pagination.LimitProvider. The audit slice
+// is built before the configuration service (their dependency cycle is broken
+// by a lazy provider), so its page cap resolves through this seam: a zero
+// answer keeps the protocol maximum until the configuration service exists.
+type pageLimitsFunc func(tenantID string) int
+
+func (f pageLimitsFunc) PageLimit(tenantID string) int { return f(tenantID) }
+
 type usageFunc func(ctx context.Context, tenantID string) (configsvc.Usage, error)
 
 func (f usageFunc) Usage(ctx context.Context, tenantID string) (configsvc.Usage, error) {
@@ -156,6 +164,12 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 			}
 			return int(cfgSvc.Limits().Limit("", configsvc.KeyAuditRetentionDays))
 		}),
+		PageLimits: pageLimitsFunc(func(tenantID string) int {
+			if cfgSvc == nil {
+				return 0
+			}
+			return cfgSvc.Limits().PageLimit(tenantID)
+		}),
 	})
 	cfgSvc = configsvc.New(configsvc.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk,
@@ -181,7 +195,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	checkers := data.NewCheckers(pool)
 	policySvc := policy.New(policy.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, CacheTTL: 5 * time.Second,
-		Fields: checkers, Resources: checkers,
+		Fields: checkers, Resources: checkers, PageLimits: cfgSvc.Limits(),
 	})
 	// The field type registry is the one declaration set of this build: the
 	// fourteen M1 types plus the relation types the link slice declares. Every
@@ -297,7 +311,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	dataSvc.SetHooks(hooks)
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
-		Limits: limitsAdapter{svc: cfgSvc},
+		Limits: limitsAdapter{svc: cfgSvc}, PageLimits: cfgSvc.Limits(),
 		GroupGuard: func(ctx context.Context, tenantID, groupID string) error {
 			bound, err := policySvc.GroupBound(ctx, tenantID, groupID)
 			if err != nil {

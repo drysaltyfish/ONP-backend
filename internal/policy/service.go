@@ -12,6 +12,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/jackc/pgx/v5"
@@ -52,6 +53,9 @@ type Deps struct {
 	// Resources lets the data-model slice validate app and table existence
 	// for bindings. Nil means "not available yet" (M1 has no apps table).
 	Resources ResourceChecker
+	// PageLimits resolves the tenant page cap of the list endpoints. Nil keeps
+	// the protocol maximum, which is what a single-slice composition gets.
+	PageLimits pagination.LimitProvider
 }
 
 // Service is the single authorization layer. Handlers ask it instead of
@@ -66,6 +70,7 @@ type Service struct {
 	cache     *decisionCache
 	fields    FieldChecker
 	resources ResourceChecker
+	limits    pagination.LimitProvider
 }
 
 // New builds the authorization service.
@@ -87,8 +92,14 @@ func New(d Deps) *Service {
 		cache:     newDecisionCache(d.CacheTTL, func() time.Time { return clk.Now() }),
 		fields:    d.Fields,
 		resources: d.Resources,
+		limits:    d.PageLimits,
 	}
 }
+
+// pageLimits is the page-size seam of the list endpoints. A composition without
+// a configuration service passes nil, and the pagination resolver keeps the
+// protocol cap then.
+func (s *Service) pageLimits() pagination.LimitProvider { return s.limits }
 
 // --- decisions ---
 
