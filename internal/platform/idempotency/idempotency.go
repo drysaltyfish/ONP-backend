@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/jackc/pgx/v5"
@@ -47,71 +48,73 @@ const ttl = 24 * time.Hour
 
 func (s *Store) Begin(ctx context.Context, tenantID, key, method, path, fingerprint string) (*Record, Outcome, error) {
 	now := s.now()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `INSERT INTO idempotency_keys
-		(tenant_id, key, method, path, request_hash, state, lease_until, expires_at)
-		VALUES ($1,$2,$3,$4,$5,'pending',$6,$7)
-		ON CONFLICT (tenant_id, key) DO NOTHING`,
-		tenantID, key, method, path, fingerprint, now.Add(lease), now.Add(ttl))
-	if err != nil {
-		return nil, 0, err
-	}
-	if tag.RowsAffected() == 1 {
-		if err := tx.Commit(ctx); err != nil {
-			return nil, 0, err
-		}
-		return &Record{TenantID: tenantID, Key: key, Fingerprint: fingerprint}, Proceed, nil
-	}
 	var (
-		state      string
-		storedHash string
-		status     int
-		body       []byte
-		leaseUntil *time.Time
-		expiresAt  time.Time
+		rec     *Record
+		outcome Outcome
 	)
-	err = tx.QueryRow(ctx, `SELECT state, request_hash, status_code, response_body, lease_until, expires_at
-		FROM idempotency_keys WHERE tenant_id=$1 AND key=$2 FOR UPDATE`, tenantID, key).
-		Scan(&state, &storedHash, &status, &body, &leaseUntil, &expiresAt)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, 0, errs.New("internal.error", http.StatusInternalServerError, "idempotency reservation lost")
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		for {
+			tag, err := tx.Exec(ctx, `INSERT INTO idempotency_keys
+				(tenant_id, key, method, path, request_hash, state, lease_until, expires_at)
+				VALUES ($1,$2,$3,$4,$5,'pending',$6,$7)
+				ON CONFLICT (tenant_id, key) DO NOTHING`,
+				tenantID, key, method, path, fingerprint, now.Add(lease), now.Add(ttl))
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 1 {
+				rec, outcome = &Record{TenantID: tenantID, Key: key, Fingerprint: fingerprint}, Proceed
+				return nil
+			}
+			var (
+				state      string
+				storedHash string
+				status     int
+				body       []byte
+				leaseUntil *time.Time
+				expiresAt  time.Time
+			)
+			err = tx.QueryRow(ctx, `SELECT state, request_hash, status_code, response_body, lease_until, expires_at
+				FROM idempotency_keys WHERE tenant_id=$1 AND key=$2 FOR UPDATE`, tenantID, key).
+				Scan(&state, &storedHash, &status, &body, &leaseUntil, &expiresAt)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errs.New("internal.error", http.StatusInternalServerError, "idempotency reservation lost")
+				}
+				return err
+			}
+			if now.After(expiresAt) {
+				// The reservation expired: reclaim it and reserve the key again in
+				// the same transaction. Deleting and reserving atomically cannot
+				// leave the key absent between the two statements.
+				if _, err := tx.Exec(ctx, "DELETE FROM idempotency_keys WHERE tenant_id=$1 AND key=$2", tenantID, key); err != nil {
+					return err
+				}
+				continue
+			}
+			if storedHash != fingerprint {
+				outcome = Reused
+				return nil
+			}
+			if state == "completed" {
+				rec, outcome = &Record{TenantID: tenantID, Key: key, Fingerprint: fingerprint, Status: status, Body: body}, Replay
+				return nil
+			}
+			if leaseUntil != nil && now.Before(*leaseUntil) {
+				outcome = InProgress
+				return nil
+			}
+			if _, err := tx.Exec(ctx, "UPDATE idempotency_keys SET lease_until=$1, updated_at=now() WHERE tenant_id=$2 AND key=$3", now.Add(lease), tenantID, key); err != nil {
+				return err
+			}
+			rec, outcome = &Record{TenantID: tenantID, Key: key, Fingerprint: fingerprint}, Proceed
+			return nil
 		}
-		return nil, 0, err
+	})
+	if txErr != nil {
+		return nil, 0, txErr
 	}
-	if now.After(expiresAt) {
-		if _, err := tx.Exec(ctx, "DELETE FROM idempotency_keys WHERE tenant_id=$1 AND key=$2", tenantID, key); err != nil {
-			return nil, 0, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, 0, err
-		}
-		return s.Begin(ctx, tenantID, key, method, path, fingerprint)
-	}
-	if storedHash != fingerprint {
-		return nil, Reused, nil
-	}
-	if state == "completed" {
-		rec := &Record{TenantID: tenantID, Key: key, Fingerprint: fingerprint, Status: status, Body: body}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, 0, err
-		}
-		return rec, Replay, nil
-	}
-	if leaseUntil != nil && now.Before(*leaseUntil) {
-		return nil, InProgress, nil
-	}
-	if _, err := tx.Exec(ctx, "UPDATE idempotency_keys SET lease_until=$1, updated_at=now() WHERE tenant_id=$2 AND key=$3", now.Add(lease), tenantID, key); err != nil {
-		return nil, 0, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, err
-	}
-	return &Record{TenantID: tenantID, Key: key, Fingerprint: fingerprint}, Proceed, nil
+	return rec, outcome, nil
 }
 
 // CompleteInTx writes the completed state in the caller's transaction.
