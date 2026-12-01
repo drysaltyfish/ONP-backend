@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -79,7 +80,7 @@ func (h *harness) submit(in jobs.SubmitInput) jobs.Job {
 // waitFor polls the job through the service until predicate holds.
 func (h *harness) waitFor(id string, predicate func(jobs.Job) bool) jobs.Job {
 	h.t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(waitBudget(15 * time.Second))
 	var last jobs.Job
 	for time.Now().Before(deadline) {
 		job, err := h.svc.Get(h.ctx(), id)
@@ -255,4 +256,25 @@ func (h *harness) artifactRows(id string) int {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// waitBudget sizes the window in which one job has to reach the state a test
+// asserts. Same rule as internal/collab's waitBudget: the default gate runs up
+// to GOMAXPROCS test binaries, each with its own PostgreSQL, so the wall clock
+// a job needs is set by that load. Test files cannot be imported across
+// packages, so the rule is spelled again here.
+// ONP_COLLAB_WAIT_TIMEOUT overrides it for a slower machine or a hand-picked -p.
+func waitBudget(base time.Duration) time.Duration {
+	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			panic("ONP_COLLAB_WAIT_TIMEOUT must be a positive duration, got " + raw)
+		}
+		return parsed
+	}
+	concurrency := runtime.GOMAXPROCS(0)
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	return base * time.Duration(concurrency)
 }

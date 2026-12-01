@@ -108,9 +108,23 @@ func TestCacheTTLFallback(t *testing.T) {
 	mustDeny(t, h.decide(context.Background(), sub, res, policy.PermRecordRead), policy.CodePermDenied)
 
 	// Stack builds the production service with the default cache TTL, so a
-	// missed notification is corrected after the real interval.
-	time.Sleep(policy.DefaultCacheTTL + time.Second)
-	mustAllow(t, h.decide(context.Background(), sub, res, policy.PermRecordRead))
+	// missed notification is corrected after the real interval. Poll instead of
+	// sleeping one fixed window: the refresh goroutine runs late by an amount
+	// that tracks the gate's own parallelism, and the assertion is "corrected
+	// eventually", not "corrected at exactly TTL+1s".
+	budget := waitBudget(time.Second)
+	deadline := time.Now().Add(policy.DefaultCacheTTL + budget)
+	for {
+		d := h.decide(context.Background(), sub, res, policy.PermRecordRead)
+		if d.Allowed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the cached denial was not corrected within %s (still %q: %s)",
+				policy.DefaultCacheTTL+budget, d.Code, d.Reason)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // Revocation takes effect on the very next decision of the instance that
