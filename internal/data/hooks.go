@@ -130,8 +130,14 @@ func (s *Service) attachPeerField(ctx context.Context, tx pgx.Tx, tenantID strin
 	// concurrent mirrors read the same max(position) and allocate the same
 	// position (fields has no unique constraint on it), which silently makes the
 	// display order non-deterministic.
-	target, err := s.LockTable(ctx, tx, tenantID, peer.TableID)
+	target, err := s.lockPeerTable(ctx, tx, tenantID, peer.TableID)
 	if err != nil {
+		if isDeadlock(err) {
+			// Two opposite relations take the two table locks in opposite order;
+			// the cycle is reported raw so the caller can retry the transaction.
+			return Field{}, err
+		}
+		_, err = db.One("table", Table{}, err)
 		return Field{}, err
 	}
 	if s.limits() != nil {
@@ -201,4 +207,23 @@ func updateFieldProperty(ctx context.Context, q db.Querier, fieldID string, prop
 	}
 	_, err = q.Exec(ctx, "UPDATE fields SET property=$1 WHERE id=$2", string(encoded), fieldID)
 	return err
+}
+
+// lockPeerTable locks the peer table of a relation inside the schema
+// transaction and validates that the table and its application are active. The
+// lock statement keeps its raw error: the two table locks of a bidirectional
+// relation are taken in the order the request discovers them (source first,
+// peer second), so two opposite requests can form a cycle that PostgreSQL
+// reports as deadlock_detected, and the caller must be able to recognize it to
+// retry instead of returning an opaque 500.
+func (s *Service) lockPeerTable(ctx context.Context, tx pgx.Tx, tenantID, tableID string) (Table, error) {
+	row, rowErr := tableForUpdate(ctx, tx, tenantID, tableID, false)
+	if rowErr != nil {
+		return Table{}, rowErr
+	}
+	appRow, appErr := appByID(ctx, tx, tenantID, row.AppID, false)
+	if _, err := db.One("table", appRow, appErr); err != nil {
+		return Table{}, err
+	}
+	return row, nil
 }
