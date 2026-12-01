@@ -150,6 +150,8 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"POST /tables/{table_id}/records",
 		"POST /tables/{table_id}/records/{record_id}/restore",
 		"POST /records/{record_id}/comments",
+		"POST /records/{record_id}/history:restore",
+		"POST /tables/{table_id}/history:restore",
 		"POST /tables/{table_id}/records:aggregate",
 		"POST /tables/{table_id}/records:batchCreate",
 		"POST /tables/{table_id}/records:batchDelete",

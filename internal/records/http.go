@@ -23,7 +23,8 @@ func (s *Service) Routes() []httpx.Route {
 		httpx.Post("/tables/{table_id}/records:batchDelete", httpx.Endpoint(s.handleBatchDelete)),
 		httpx.Post("/tables/{table_id}/records:validate", httpx.Endpoint(s.handleValidateRecords)),
 	}
-	return append(routes, s.historyRoutes()...)
+	routes = append(routes, s.historyRoutes()...)
+	return append(routes, s.restoreRoutes()...)
 }
 
 func (s *Service) handleCreateRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {

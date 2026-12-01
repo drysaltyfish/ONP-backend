@@ -74,6 +74,29 @@ func (s *session) handleOp(in opFrame) {
 		})
 		return
 	}
+	if len(in.TextUpdate) > 0 {
+		if recordErr != nil {
+			// A document cannot be merged into a record this caller cannot
+			// read: the update carries positions that only the current value
+			// can resolve. The write path's answer (record deleted, row
+			// predicate, permission) is the right one.
+			s.sendOpError(opID, recordErr)
+			return
+		}
+		if fieldKnown && field.Type == fieldtype.Text {
+			// A character-level update: the document of this cell arbitrates,
+			// not the paragraph merge. The write, the version, the sequence and
+			// the audit entry are still records.ApplyCell's.
+			s.handleTextOp(in, record, field, baseVersion)
+			return
+		}
+		if in.Value == nil {
+			s.sendError(CodeValidation, "text_update requires a text field", opID,
+				map[string]any{"field_id": in.FieldID})
+			return
+		}
+		// A non-text field ignores the binary member and keeps last-write-wins.
+	}
 	value := in.Value
 	var report *mergeReport
 	if recordErr == nil && fieldKnown && field.Type == fieldtype.Text {
@@ -92,6 +115,19 @@ func (s *session) handleOp(in opFrame) {
 	}); err != nil {
 		s.sendOpError(opID, err)
 		return
+	}
+	if recordErr == nil && fieldKnown && field.Type == fieldtype.Text {
+		// A paragraph-merged text write did not come from the document of the
+		// cell, so that document can no longer claim to be the baseline of the
+		// stored text: forget it. The next text op reseeds from the value.
+		key := textKey{TableID: s.tableID, RecordID: record.ID, FieldID: field.ID}
+		unlock := s.svc.lockText(key)
+		dropErr := s.svc.store.dropText(s.ctx, key)
+		unlock()
+		if dropErr != nil {
+			s.svc.log.WarnContext(s.ctx, "text document reset failed",
+				"table_id", key.TableID, "record_id", key.RecordID, "field_id", key.FieldID, "error", dropErr)
+		}
 	}
 	// ApplyCell's post-commit publisher normally wakes this connection (the
 	// initiator is a subscriber too). When it did not — a concurrent duplicate

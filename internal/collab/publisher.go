@@ -20,6 +20,34 @@ type opTraceContext struct{}
 
 type opTrace struct{ published bool }
 
+// textBroadcastContext carries the update of a text operation from the session
+// that integrated it to the publisher that renders the broadcast frame, so every
+// subscriber receives the characters and not only the rendered value. Like the
+// merge report it is transient: the update itself is persisted in
+// text_crdt_updates by the write path, not here.
+type textBroadcastContext struct{}
+
+// textBroadcast is the delta of one text operation.
+type textBroadcast struct {
+	RecordID string
+	FieldID  string
+	Update   []byte
+}
+
+// withTextBroadcast attaches the delta of a text operation to the write context.
+func withTextBroadcast(ctx context.Context, delta *textBroadcast) context.Context {
+	if delta == nil || len(delta.Update) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, textBroadcastContext{}, delta)
+}
+
+// textBroadcastOf reads the delta attached by the session handling the op.
+func textBroadcastOf(ctx context.Context) *textBroadcast {
+	delta, _ := ctx.Value(textBroadcastContext{}).(*textBroadcast)
+	return delta
+}
+
 // withMergeReport attaches the merge report to the write context.
 func withMergeReport(ctx context.Context, report *mergeReport) context.Context {
 	if report == nil {
@@ -54,7 +82,7 @@ func opTraceOf(ctx context.Context) *opTrace {
 func (s *Service) Publish(ctx context.Context, events []records.Event) error {
 	var firstErr error
 	for _, ev := range events {
-		frame, err := s.frameOf(ev, mergeReportOf(ctx))
+		frame, err := s.frameOf(ev, mergeReportOf(ctx), textBroadcastOf(ctx))
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -78,16 +106,21 @@ func (s *Service) Publish(ctx context.Context, events []records.Event) error {
 	return firstErr
 }
 
-// frameOf renders one committed operation as its protocol frame.
-func (s *Service) frameOf(ev records.Event, report *mergeReport) (any, error) {
+// frameOf renders one committed operation as its protocol frame. The delta is
+// attached only to the cell write it belongs to.
+func (s *Service) frameOf(ev records.Event, report *mergeReport, delta *textBroadcast) (any, error) {
 	switch ev.Kind {
 	case records.OpCellWrite:
-		return opAppliedFrame{
+		frame := opAppliedFrame{
 			Type: FrameOpApplied, Seq: ev.Seq, RecordID: ev.RecordID, FieldID: ev.FieldID,
 			Value: ev.Value, PreviousValue: ev.Before, Overwritten: ev.Overwritten,
 			Version: ev.Version, ActorID: ev.ActorID, OpID: ev.ClientOpID,
 			MergeReport: report, At: ev.At,
-		}, nil
+		}
+		if delta != nil && delta.RecordID == ev.RecordID && delta.FieldID == ev.FieldID {
+			frame.TextUpdate = delta.Update
+		}
+		return frame, nil
 	case records.OpRecordDeleted:
 		return recordEventFrame{
 			Type: FrameRecordDeleted, Seq: ev.Seq, RecordID: ev.RecordID,

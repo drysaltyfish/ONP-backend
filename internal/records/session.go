@@ -55,6 +55,13 @@ type writeSession struct {
 	// relations is the prepared relation maintenance of this transaction (ticket
 	// 02 edge table); nil when the table has no relation field.
 	relations RelationMaintenance
+	// restore is set by a history restore (ticket 08): its operations are
+	// inserted as suppressed and one table_changed summary frame is published
+	// after the commit instead of replaying every cell to the subscribers.
+	restore *TableChangedEvent
+	// restorePoint is the replayed point of a restore, recorded in its audit
+	// entry so an operator can tell which point produced the write.
+	restorePoint *restorePoint
 }
 
 // runWrite executes fn inside one write transaction and commits it. Any error
@@ -106,8 +113,20 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 		sess = session
 		return session.commit(ctx)
 	})
+	if txErr != nil && (errors.Is(txErr, context.Canceled) || errors.Is(txErr, context.DeadlineExceeded)) {
+		// A cancelled request is not an internal failure: the transaction was
+		// rolled back because the caller (or the job that ran it) went away, and
+		// that reason has to survive to the caller.
+		return txErr
+	}
 	if _, err := db.One("record", Record{}, txErr); err != nil {
 		return err
+	}
+	if sess.restore != nil {
+		// A bulk write tells the subscribers once, through a summary frame; its
+		// per-cell operations were inserted as suppressed.
+		sess.publishSummary(ctx)
+		return nil
 	}
 	sess.broadcast(ctx)
 	return nil
@@ -173,14 +192,20 @@ func (sess *writeSession) addOp(op Operation) {
 	sess.ops = append(sess.ops, op)
 }
 
-// addAudit appends one audit entry to be written inside the transaction.
+// addAudit appends one record audit entry to be written inside the transaction.
 func (sess *writeSession) addAudit(action string, before, after any, recordID string) {
+	sess.addAuditResource("record", action, before, after, recordID)
+}
+
+// addAuditResource appends one audit entry whose resource type the caller
+// names: a restore reports the table it replayed, a record write the record.
+func (sess *writeSession) addAuditResource(resourceType, action string, before, after any, resourceID string) {
 	sess.audits = append(sess.audits, ports.AuditEvent{
 		TenantID:     sess.table.TenantID,
 		ActorID:      sess.sub.UserID,
 		Action:       action,
-		ResourceType: "record",
-		ResourceID:   recordID,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
 		Before:       before,
 		After:        after,
 		RequestID:    sess.requestID,
@@ -210,6 +235,13 @@ func (sess *writeSession) commit(ctx context.Context) error {
 			for i := range sess.ops {
 				sess.ops[i].Seq = start + int64(i)
 			}
+		}
+	}
+	if sess.restore != nil {
+		// A suppressed bulk write is never replayed cell by cell, so its
+		// operations are stored with their final broadcast state up front.
+		for i := range sess.ops {
+			sess.ops[i].Broadcast = BroadcastSuppressed
 		}
 	}
 	if err := insertOperations(ctx, sess.tx, sess.ops); err != nil {
@@ -257,6 +289,35 @@ func (sess *writeSession) broadcast(ctx context.Context) {
 	if err := markBroadcast(bctx, sess.s.pool, sess.table.ID, seqs, status); err != nil {
 		sess.s.log.ErrorContext(bctx, "record broadcast state could not be stored",
 			"table_id", sess.table.ID, "status", status, "error", err)
+	}
+}
+
+// publishSummary delivers the summary frame of a committed bulk write. Like the
+// per-cell broadcast it runs after the commit and never changes the write
+// result: a failure is logged and alerted, and the client catches up on its next
+// read.
+func (sess *writeSession) publishSummary(ctx context.Context) {
+	publisher, ok := sess.s.publisher.(SummaryPublisher)
+	if !ok {
+		return
+	}
+	event := *sess.restore
+	if len(sess.ops) > 0 {
+		event.SeqFrom = sess.ops[0].Seq
+		event.SeqTo = sess.ops[len(sess.ops)-1].Seq
+	}
+	bctx := context.WithoutCancel(ctx)
+	if err := publisher.PublishTableChanged(bctx, event); err != nil {
+		sess.s.log.ErrorContext(bctx, "record summary broadcast failed",
+			"table_id", sess.table.ID, "reason", event.Reason,
+			"records_changed", event.RecordsChanged, "error", err)
+		sess.s.alert.Emit(bctx, ports.AlertEvent{
+			TenantID: sess.table.TenantID,
+			Level:    "error",
+			Source:   "records.broadcast",
+			Summary:  "a bulk write was committed but its summary frame was not broadcast",
+			Context:  map[string]any{"table_id": sess.table.ID, "reason": event.Reason},
+		})
 	}
 }
 
