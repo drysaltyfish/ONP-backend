@@ -50,3 +50,50 @@ func TestCreateRecordComment(t *testing.T) {
 		t.Fatalf("comment.create audit rows = %d, want 1", got)
 	}
 }
+
+// The comment list of one record pages by offset in thread order and refuses a
+// cursor: an offset resource cannot honour one, and silently serving the first
+// page would look like the end of the thread.
+func TestListRecordComments(t *testing.T) {
+	h := newHarness(t)
+	f := h.fixture()
+
+	first := h.postComment(f, f.OwnerID, map[string]any{"body": "第一条"})
+	if first.status != http.StatusCreated {
+		t.Fatalf("create first comment = %d %s", first.status, first.raw)
+	}
+	second := h.postComment(f, f.OwnerID, map[string]any{"body": "第二条"})
+	if second.status != http.StatusCreated {
+		t.Fatalf("create second comment = %d %s", second.status, second.raw)
+	}
+
+	res := h.listComments(f, f.OwnerID, "")
+	if res.status != http.StatusOK {
+		t.Fatalf("list comments = %d %s", res.status, res.raw)
+	}
+	if len(res.items()) != 2 {
+		t.Fatalf("items = %d, want 2: %s", len(res.items()), res.raw)
+	}
+	if got := res.item(0)["id"]; got != first.body["id"] || res.item(1)["id"] != second.body["id"] {
+		t.Fatalf("thread order = %v, want the creation order", res.raw)
+	}
+	if total, _ := res.body["total"].(float64); total != 2 {
+		t.Fatalf("total = %v, want 2", res.body["total"])
+	}
+
+	page := h.listComments(f, f.OwnerID, "limit=1&offset=1")
+	if page.status != http.StatusOK || len(page.items()) != 1 {
+		t.Fatalf("offset page = %d %s", page.status, page.raw)
+	}
+	if page.item(0)["id"] != second.body["id"] {
+		t.Fatalf("second page = %s, want the second comment", page.raw)
+	}
+	if total, _ := page.body["total"].(float64); total != 2 {
+		t.Fatalf("page total = %v, want the unpaged total 2", page.body["total"])
+	}
+
+	cursor := h.listComments(f, f.OwnerID, "cursor=abc")
+	if cursor.status != http.StatusUnprocessableEntity || cursor.code() != "pagination.cursor_unsupported" {
+		t.Fatalf("cursor page = %d %s, want 422 pagination.cursor_unsupported", cursor.status, cursor.raw)
+	}
+}

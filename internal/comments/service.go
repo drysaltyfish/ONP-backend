@@ -144,6 +144,34 @@ func (s *Service) Create(ctx context.Context, recordID string, in CreateInput) (
 	return created, nil
 }
 
+// List reads one page of the comments of a record the caller may read. The
+// total is the number of active comments of the record, so a client can page
+// through the thread without a second count.
+func (s *Service) List(ctx context.Context, recordID string, params PageParams) ([]Comment, int, error) {
+	sub, err := s.subject(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	target, err := s.target(ctx, s.pool, sub.TenantID, recordID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.readable(ctx, target, recordID); err != nil {
+		return nil, 0, err
+	}
+	listed, listErr := commentsByRecord(ctx, s.pool, sub.TenantID, recordID, params.Limit, params.Offset)
+	items, err := db.One("comment", listed, listErr)
+	if err != nil {
+		return nil, 0, err
+	}
+	counted, countErr := countActiveComments(ctx, s.pool, recordID)
+	total, err := db.One("comment", counted, countErr)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, int(total), nil
+}
+
 // --- helpers ---
 
 func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
