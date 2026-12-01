@@ -6,6 +6,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/jackc/pgx/v5"
@@ -40,7 +41,7 @@ func (s *Service) CreateTable(ctx context.Context, appID string, in TableInput) 
 		if err != nil {
 			return err
 		}
-		if err := s.completeIdempotency(ctx, tx, 201, created); err != nil {
+		if err := idempotency.CompleteJSONInTx(ctx, tx, 201, created); err != nil {
 			return err
 		}
 		table = created
