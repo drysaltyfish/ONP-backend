@@ -78,7 +78,17 @@ type Service struct {
 }
 
 // New builds the service.
+//
+// A missing Signer is a composition error, not a request-time one: the signing
+// key is the one dependency with no usable fallback (clock.Or and idgen.Or
+// cover the other two), so the constructor fails fast while the graph is
+// assembled instead of storing a nil that Authenticate dereferences on the
+// first authenticated request. Deps is programmer input, so this is a panic
+// rather than an error path the request layer would have to classify.
 func New(d Deps) *Service {
+	if d.Signer == nil {
+		panic("identity.New: Signer is required")
+	}
 	clk := clock.Or(d.Clock)
 	ids := idgen.Or(d.IDs)
 	hasher := d.Hasher
@@ -96,9 +106,7 @@ func New(d Deps) *Service {
 	}
 	store := NewStore(d.Pool)
 	cache := NewSessionCache(ttl, func() time.Time { return clk.Now() })
-	if d.Signer != nil {
-		d.Signer.SetClock(func() time.Time { return clk.Now() })
-	}
+	d.Signer.SetClock(func() time.Time { return clk.Now() })
 	return &Service{
 		pool: d.Pool, store: store, clock: clk, ids: ids, signer: d.Signer,
 		hasher: hasher, auditor: auditor, log: log, cache: cache, apps: d.Apps,
