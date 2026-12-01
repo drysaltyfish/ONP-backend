@@ -852,9 +852,10 @@ gantt
 - API：`GET /v1/admin/config/versions`、`POST /v1/admin/config:rollback`｜数据：`config_versions`｜权限：`platform_admin`
 
 ### F-PLT-003 功能开关
-- 里程碑：M1
-- 行为：按租户开关能力（AI、工作流、仪表盘、公开表单、xlsx 导入导出）；关闭时相关端点返回 501 并带 `feature` 名。
-- 验收：Given 关闭工作流，Then 工作流端点 501 而记录接口正常；Given 开关变更，Then 已运行的工作流不被强制中断（下次触发时生效）。
+- 里程碑：M1（开关读写与审计）、M3+（端点门控）
+- 行为：按租户开关能力（AI、工作流、仪表盘、公开表单、xlsx 导入导出）；开关的生效值可读、变更进审计，平台管理员写全局值、租户管理员只读生效值。
+- 端点门控（D15 裁决，2026-12）：M2 没有任何端点可以挂开关（工作流与 AI 属 M3+，xlsx 导入导出已交付且规格未要求门控），因此「关闭时相关端点返回 501 并带 `feature` 名」的语义**随 M3+ 首个需要门控的端点一起交付**，交付时该端点自己的路由挂门控并补这条验收。原先零生产调用方的 `configsvc.RequireFeature` 中间件已删除：留一个没有调用方的中间件会让文档承诺一个二进制里不存在的开关效果。
+- 验收：Given 平台管理员关闭工作流，Then 开关生效值立即变为关闭且写入进审计；Given 租户管理员读取开关，Then 只返回该租户的生效值。端点 501 的验收随 M3+ 门控端点交付。
 - API：`GET|PUT /v1/admin/features`｜数据：`configs`｜权限：`platform_admin` / `tenant_admin`
 
 ### F-PLT-004 限额与用量
