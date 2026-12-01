@@ -53,9 +53,16 @@ func (s *Service) HistoryWindow(ctx context.Context, tableID string) (HistoryWin
 	if err != nil {
 		return HistoryWindow{}, err
 	}
+	return s.historyWindowOf(ctx, scope.Table.TenantID, scope.Table.ID)
+}
+
+// historyWindowOf resolves the retained window of one already authorized table.
+// The restore path (ticket 08) authorizes with record:update or table:manage, so
+// it cannot go through HistoryWindow, which demands record:read.
+func (s *Service) historyWindowOf(ctx context.Context, tenantID, tableID string) (HistoryWindow, error) {
 	window := HistoryWindow{
-		RetentionDays: s.historyRetentionDays(scope.Table.TenantID),
-		Cutoff:        s.historyCutoff(scope.Table.TenantID),
+		RetentionDays: s.historyRetentionDays(tenantID),
+		Cutoff:        s.historyCutoff(tenantID),
 	}
 	var (
 		oldestSeq *int64
@@ -63,7 +70,7 @@ func (s *Service) HistoryWindow(ctx context.Context, tableID string) (HistoryWin
 	)
 	scanErr := s.pool.QueryRow(ctx,
 		"SELECT min(seq), min(created_at) FROM operations WHERE table_id=$1 AND created_at >= $2",
-		scope.Table.ID, window.Cutoff).Scan(&oldestSeq, &oldestAt)
+		tableID, window.Cutoff).Scan(&oldestSeq, &oldestAt)
 	if _, err := db.One("operation", window, scanErr); err != nil {
 		return HistoryWindow{}, err
 	}

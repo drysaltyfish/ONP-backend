@@ -1457,8 +1457,7 @@ paths:
     get:
       tags: [views]
       summary: 表单配置
-      x-milestone: false
-      x-reason: M2 · F-VEW-008
+      x-milestone: true
       x-pagination: none
       responses:
         '200':
@@ -1466,23 +1465,69 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/FormConfig' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      description: >-
+        表单视图的配置（`form_id` 即 `view_id`）：字段顺序、必填、说明与提交限制。
+        没有 `config.form` 的视图（例如表格视图）同样返回 200，`fields` 为空、
+        `submit_limit` 为默认值（不限次、无时间窗），不返回 404。已删除字段的条目被丢弃
+        并写入 `warnings`（`view.field_deleted`），不再可必填的字段报
+        `view.config_degraded`。公开提交端点属 M3（F-IOF-004），M2 保持 404。
     patch:
       tags: [views]
       summary: 更新表单配置
-      x-milestone: false
-      x-reason: M2 · F-VEW-008
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/FormConfig' }
+            schema:
+              type: object
+              required: [fields]
+              properties:
+                title: { type: string, maxLength: 100 }
+                description: { type: string, maxLength: 1000 }
+                fields:
+                  type: array
+                  description: '字段顺序；position 省略时按数组顺序，给出时按 position 排序'
+                  items:
+                    type: object
+                    required: [field_id]
+                    properties:
+                      field_id: { type: string }
+                      required: { type: boolean, description: '只有可必填字段类型（客户端可写、非系统维护、非 lookup）允许' }
+                      hint: { type: string, maxLength: 500 }
+                      hidden: { type: boolean }
+                      position: { type: integer, minimum: 0 }
+                submit_limit:
+                  type: object
+                  nullable: true
+                  properties:
+                    once_per_identity: { type: boolean }
+                    total: { type: integer, minimum: 1, nullable: true }
+                    opens_at: { type: string, format: date-time, nullable: true }
+                    closes_at: { type: string, format: date-time, nullable: true }
+                version: { type: integer, description: '并发编辑时携带；不匹配返回 409 view.version_conflict' }
       responses:
         '200':
           description: 更新后表单配置
           content:
             application/json:
               schema: { $ref: '#/components/schemas/FormConfig' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        请求体就是整段 `config.form`，因此沿用「出现的小节整体替换」语义：未传的成员回到
+        默认值。只有 `type=form` 的视图接受表单配置，其他类型返回 422
+        `validation.invalid` 且 `details.fields[].field` 指向 `config.form`。每个条目必须
+        指向本表活跃且未删除的字段、不得重复；`required` 只能用于可必填字段；
+        `submit_limit.total` 为正整数、时间窗为合法 RFC 3339 且 `opens_at < closes_at`。
+        条目级违规同时给出 `config.form` 与 `config.form.fields[i]` 两个诊断。
+        成功写入 `version + 1` 并写审计 `view.update`；过期 `version` 返回 409
+        `view.version_conflict`，与视图 PATCH 一致。
   /views/{view_id}/sharing:
     parameters:
       - $ref: '#/components/parameters/ViewId'
@@ -1924,14 +1969,13 @@ paths:
                   fields_omitted:
                     type: array
                     items: { type: string }
-  /tables/{table_id}/history:restore:
+  /records/{record_id}/history:restore:
     parameters:
-      - $ref: '#/components/parameters/TableId'
+      - $ref: '#/components/parameters/RecordId'
     post:
       tags: [comments]
-      summary: 恢复到指定时间点/操作序号（生成新写入）
-      x-milestone: false
-      x-reason: M2 · F-CLB-005
+      summary: 记录时间点恢复（同步，生成新写入）
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
@@ -1939,19 +1983,60 @@ paths:
           application/json:
             schema:
               type: object
+              description: 'to_seq 与 to_time 二选一；replay 取目标点之前每个字段最后一条 cell_write 的 after'
               properties:
-                to_seq: { type: integer }
+                to_seq: { type: integer, minimum: 1 }
+                to_time: { type: string, format: date-time }
+      responses:
+        '200':
+          description: '恢复后的记录；warnings 列出被跳过的字段（已删字段/不可写字段/必填字段被清空）'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Record'
+                  - type: object
+                    properties:
+                      warnings:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            code: { type: string }
+                            record_id: { type: string }
+                            field_id: { type: string }
+                            message: { type: string }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /tables/{table_id}/history:restore:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [comments]
+      summary: 表级恢复到指定时间点/操作序号（异步任务，生成新写入）
+      x-milestone: true
+      x-pagination: none
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: 'to_seq 与 to_time 二选一；record_ids 收窄到指定记录；影响记录数上限 10,000'
+              properties:
+                to_seq: { type: integer, minimum: 1 }
                 to_time: { type: string, format: date-time }
                 record_ids:
                   type: array
                   items: { type: string }
       responses:
-        '200':
-          description: 恢复结果
+        '202':
+          description: 已排队（type=table_restore；进度按记录数推进，取消整体回滚）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /notifications:
     get:
       tags: [notifications]
@@ -4165,16 +4250,39 @@ components:
               id: { type: string }
     FormConfig:
       type: object
+      description: '表单视图的配置（form_id == view_id）；也是 M3 公开表单定义的形状'
       properties:
-        enabled: { type: boolean }
-        title: { type: string }
-        description: { type: string }
-        fields: { type: array, items: { type: string } }
-        require_login: { type: boolean }
-        limit_once: { type: boolean }
-        submit_limit: { type: integer, nullable: true }
-        open_at: { type: string, format: date-time, nullable: true }
-        close_at: { type: string, format: date-time, nullable: true }
+        title: { type: string, maxLength: 100 }
+        description: { type: string, maxLength: 1000 }
+        fields:
+          type: array
+          description: '表单字段顺序；position 为最终顺序（0 起）'
+          items:
+            type: object
+            required: [field_id, required, hidden, position]
+            properties:
+              field_id: { type: string }
+              required: { type: boolean, description: '是否必填；字段类型不允许必填时保存返回 422' }
+              hint: { type: string, maxLength: 500, description: '输入框下方的说明' }
+              hidden: { type: boolean, description: '配置保留但不在表单中显示' }
+              position: { type: integer, minimum: 0 }
+        submit_limit:
+          type: object
+          description: '提交限制；默认不限次、无时间窗'
+          properties:
+            once_per_identity: { type: boolean }
+            total: { type: integer, minimum: 1, nullable: true }
+            opens_at: { type: string, format: date-time, nullable: true }
+            closes_at: { type: string, format: date-time, nullable: true }
+        warnings:
+          type: array
+          description: '已删除字段被丢弃、字段不再可必填时的降级说明（仅视图表单读）'
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              code: { type: string, example: view.field_deleted }
+              message: { type: string }
     Role:
       type: object
       properties:

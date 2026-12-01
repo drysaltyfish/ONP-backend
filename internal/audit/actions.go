@@ -185,6 +185,14 @@ func DefaultRegistry() *Registry {
 		// read event names the row it flipped.
 		ActionSpec{Name: "comment.mention", ResourceType: "comment", Fields: []string{"table_id", "record_id", "principal_type", "principal_id", "notified"}},
 		ActionSpec{Name: "notification.read", ResourceType: "notification", Fields: []string{"kind"}},
+		// M2 ticket 08 appends the history restore action here. A restore always
+		// acts on a table (a record restore is a replay of one of its rows), so the
+		// resource is the table and the summary names the replayed target and the
+		// number of records and fields it changed.
+		ActionSpec{Name: "history.restore", ResourceType: "table", Fields: []string{
+			"table_id", "record_id", "scope", "target_seq", "target_time",
+			"records_changed", "fields_changed", "warning_count", "fields", "version",
+		}},
 		// The job framework writes its events from background workers and the
 		// maintenance sweep, which have no request context, so every job action
 		// accepts a tenantless event.

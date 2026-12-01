@@ -71,6 +71,8 @@ type Service struct {
 	// relations is the late-bound relation maintenance of the edge-table field
 	// types (ticket 02).
 	relations RelationMaintainer
+	// jobs is the asynchronous task seam of the table-level restore (ticket 08).
+	jobs JobService
 	// search is the derived full-table search index of ticket 17. The zero value
 	// keeps the index untouched.
 	search SearchIndex

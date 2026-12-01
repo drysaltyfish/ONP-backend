@@ -275,6 +275,11 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	})
 	auditExport := auditSvc.AsyncExport(jobsSvc)
 
+	// The table-level history restore runs on the job framework: the record
+	// slice queues the job and the handler below executes it (ticket 08).
+	recordsSvc.SetJobs(jobsSvc)
+	registerRestoreJob(jobsSvc, recordsSvc)
+
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
