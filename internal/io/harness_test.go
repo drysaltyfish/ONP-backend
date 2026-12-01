@@ -54,7 +54,7 @@ func (c *offsetClock) Advance(d time.Duration) {
 // runs. The import half additionally carries the fixture table every import case
 // writes into; the export half creates its own tables per case.
 type harness struct {
-	t      *testing.T
+	t      testing.TB
 	stack  *testutil.Stack
 	tenant *testutil.TenantRef
 	clk    *offsetClock
@@ -70,7 +70,15 @@ type harness struct {
 	flag  *testutil.FieldRef
 }
 
-func newHarness(t *testing.T) *harness {
+// testReporter is the subset of *testing.T and *testing.B the io harness needs.
+// Both expose Setenv, which testing.TB does not, and the artifact root is
+// published through the environment before the stack is built.
+type testReporter interface {
+	testing.TB
+	Setenv(key, value string)
+}
+
+func newHarness(t testReporter) *harness {
 	t.Helper()
 	dir := t.TempDir()
 	// app.Build resolves the artifact root from Deps and then ARTIFACT_DIR, so
@@ -170,7 +178,7 @@ func (h *harness) doAs(tenantID, userID, method, path string, body any) *http.Re
 	return res
 }
 
-func readAll(t *testing.T, res *http.Response) []byte {
+func readAll(t testing.TB, res *http.Response) []byte {
 	t.Helper()
 	defer res.Body.Close()
 	body, err := io.ReadAll(res.Body)
@@ -180,7 +188,7 @@ func readAll(t *testing.T, res *http.Response) []byte {
 	return body
 }
 
-func decodeJSON(t *testing.T, res *http.Response, out any) {
+func decodeJSON(t testing.TB, res *http.Response, out any) {
 	t.Helper()
 	body := readAll(t, res)
 	if err := json.Unmarshal(body, out); err != nil {
@@ -379,7 +387,7 @@ func (h *harness) doAsUser(userID, method, path string, payload any) *http.Respo
 }
 
 // jobOf decodes a job from one accepted submission.
-func jobOf(t *testing.T, res *http.Response) jobs.Job {
+func jobOf(t testing.TB, res *http.Response) jobs.Job {
 	t.Helper()
 	if res.StatusCode != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202 (body %s)", res.StatusCode, readAll(t, res))

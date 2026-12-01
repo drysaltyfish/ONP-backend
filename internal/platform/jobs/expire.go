@@ -112,6 +112,13 @@ func (s *Service) expirePendingJobs(ctx context.Context, now time.Time, result *
 	return nil
 }
 
+// isExportArtifact reports whether an artifact is the output of an export: the
+// data export of ticket 15 or the asynchronous audit export of F-PLT-005. A
+// dry-run report belongs to an import, so it has no export event.
+func isExportArtifact(kind ArtifactKind) bool {
+	return kind == ArtifactExport || kind == ArtifactAuditExport
+}
+
 // expireArtifacts closes the download window of the artifacts past their
 // retention. The row is kept (with its deletion stamp) so the endpoint can
 // answer 410 instead of 404; the bytes are removed.
@@ -128,10 +135,24 @@ func (s *Service) expireArtifacts(ctx context.Context, now time.Time, result *Ex
 				return err
 			}
 			expired = row
-			return s.auditor.Record(ctx, tx, ports.AuditEvent{
+			if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 				TenantID: artifact.TenantID,
 				Action:   "artifact.expire", ResourceType: "artifact", ResourceID: artifact.ID,
 				After: map[string]any{"job_id": artifact.JobID, "byte_size": artifact.ByteSize},
+			}); err != nil {
+				return err
+			}
+			// An export artifact closing its download window is also the export
+			// event of spec D3.7: the task row stays readable, the bytes do not.
+			if !isExportArtifact(artifact.Kind) {
+				return nil
+			}
+			return s.auditor.Record(ctx, tx, ports.AuditEvent{
+				TenantID: artifact.TenantID,
+				Action:   "export.expire", ResourceType: "export", ResourceID: artifact.JobID,
+				After: map[string]any{
+					"job_id": artifact.JobID, "artifact_id": artifact.ID, "byte_size": artifact.ByteSize,
+				},
 			})
 		})
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
@@ -47,6 +48,16 @@ func (s *Service) handleSubmit(w http.ResponseWriter, r *http.Request) (httpx.Re
 	if err != nil {
 		return httpx.Result{}, err
 	}
+	// The request is authorized and the job exists: the submit entry is the audit
+	// fact of what was asked, the succeed/fail entries below of what it produced
+	// (spec D3.7).
+	s.recordAudit(r.Context(), ports.AuditEvent{
+		Action: "export.submit", ResourceType: "export", ResourceID: job.ID,
+		After: map[string]any{
+			"table_id": plan.TableID, "format": plan.Format, "view_id": plan.ViewID,
+			"fields": len(plan.Fields), "filter": plan.Filter,
+		},
+	})
 	return httpx.Result{Status: http.StatusAccepted, Body: job}, nil
 }
 
@@ -101,7 +112,14 @@ func (s *Service) resolve(ctx context.Context, plan exportPlan) (resolved, error
 		if view.TableID != plan.TableID {
 			return resolved{}, errNotFound("view")
 		}
-		mask = visibleFields(scope.Fields, view.Config)
+		// The columns of a view export are the visible field set of the view
+		// read: the export projection takes its mask from views.EffectiveRead
+		// instead of re-deriving it (spec D8.1, one field-trimming exit).
+		readPlan := views.EffectiveRead(scope.Fields, view.Type, view.Config)
+		mask = make(map[string]struct{}, len(readPlan.Mask))
+		for _, fieldID := range readPlan.Mask {
+			mask[fieldID] = struct{}{}
+		}
 	}
 	columns, err := selectColumns(scope, mask, plan.Fields)
 	if err != nil {
@@ -117,7 +135,9 @@ func (s *Service) resolve(ctx context.Context, plan exportPlan) (resolved, error
 }
 
 // runExport is the export job handler: it streams the resolved rows into the
-// job's artifact and reports the row count and the stored artifact.
+// job's artifact and reports the row count and the stored artifact. The audit
+// entry of the attempt is written here, not by the job framework: the outcome of
+// an export is the produced artifact, which only this handler knows.
 func (s *Service) runExport(ctx context.Context, run *jobs.Run) (map[string]any, error) {
 	job := run.Job
 	// The worker has no request context: the tenant and the actor of the job are
@@ -132,6 +152,31 @@ func (s *Service) runExport(ctx context.Context, run *jobs.Run) (map[string]any,
 	if err := plan.normalize(); err != nil {
 		return nil, err
 	}
+	result, err := s.exportArtifact(ctx, run, plan)
+	if err != nil {
+		s.recordAudit(ctx, ports.AuditEvent{
+			Action: "export.fail", ResourceType: "export", ResourceID: job.ID,
+			After: map[string]any{
+				"table_id": plan.TableID, "format": plan.Format, "error": errorCodeOf(err),
+			},
+		})
+		return nil, err
+	}
+	s.recordAudit(ctx, ports.AuditEvent{
+		Action: "export.succeed", ResourceType: "export", ResourceID: job.ID,
+		After: map[string]any{
+			"table_id": plan.TableID, "format": plan.Format,
+			"rows": result["rows"], "artifact_id": result["artifact_id"],
+			"byte_size": result["byte_size"],
+		},
+	})
+	return result, nil
+}
+
+// exportArtifact writes one export attempt: the resolved rows streamed into the
+// job's artifact, reported as the row count and the stored artifact.
+func (s *Service) exportArtifact(ctx context.Context, run *jobs.Run, plan exportPlan) (map[string]any, error) {
+	job := run.Job
 	source, err := s.resolve(ctx, plan)
 	if err != nil {
 		return nil, err
@@ -173,27 +218,6 @@ func (s *Service) batch(tenantID string) int {
 		limit = 1
 	}
 	return limit
-}
-
-// visibleFields is the field mask of a view: a field the configuration lists as
-// hidden is excluded, every other active field stays. It mirrors the mask the
-// view read applies (views.effectiveRead); the rows themselves always come from
-// views.Records, so this only decides which columns the file declares.
-func visibleFields(fields []data.Field, cfg views.Config) map[string]struct{} {
-	hidden := make(map[string]struct{}, len(cfg.Fields))
-	for _, entry := range cfg.Fields {
-		if entry.Hidden {
-			hidden[entry.Field] = struct{}{}
-		}
-	}
-	mask := make(map[string]struct{}, len(fields))
-	for _, field := range fields {
-		if _, excluded := hidden[field.ID]; excluded {
-			continue
-		}
-		mask[field.ID] = struct{}{}
-	}
-	return mask
 }
 
 // selectColumns resolves the columns of the file: the readable fields of the
