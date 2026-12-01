@@ -506,6 +506,12 @@ func (sess *writeSession) restoreAllOne(ctx context.Context, scope restoreScope,
 	}
 	result.RecordsChanged++
 	result.FieldsChanged += len(written.Changed)
+	if result.RecordsChanged > RestoreRecordLimit {
+		// The plan counted the affected records before the job was queued; the
+		// execution re-checks the same bound, so a table that grew meanwhile
+		// cannot write past it in one transaction.
+		return errRestoreRecords(result.RecordsChanged)
+	}
 	return nil
 }
 
