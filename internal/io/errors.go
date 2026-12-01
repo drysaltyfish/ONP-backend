@@ -65,7 +65,37 @@ func errMappingInvalid(message string, fields []map[string]any) *errs.Error {
 // errFormatUnsupported reports an import format this milestone does not read.
 func errFormatUnsupported(format string) *errs.Error {
 	e := errs.Invalid("format is not supported: " + format)
-	e.Details = map[string]any{"field": "format", "supported": []string{FormatCSV}}
+	e.Details = map[string]any{"field": "format", "supported": []string{FormatCSV, FormatXLSX}}
+	return e
+}
+
+// checkImportFormat refuses a format this slice cannot read. It runs at submit
+// time and again in the worker, because a job parameter is data and a job may
+// outlive the code that wrote it.
+func checkImportFormat(format string) error {
+	switch format {
+	case FormatCSV, FormatXLSX:
+		return nil
+	default:
+		return errFormatUnsupported(format)
+	}
+}
+
+// errSheetRequired reports a workbook with several worksheets and no explicit
+// choice. Importing the wrong sheet silently would be worse than asking.
+func errSheetRequired(sheets []string) *errs.Error {
+	e := errs.New("validation.sheet_required", http.StatusUnprocessableEntity,
+		"the workbook has more than one sheet; choose one with the sheet field")
+	e.Details = map[string]any{"field": "sheet", "sheets": sheets}
+	return e
+}
+
+// errSheetNotFound reports a worksheet name the workbook does not have. The
+// details carry the available names, so a client can fix the request without
+// downloading the file again.
+func errSheetNotFound(sheet string, sheets []string) *errs.Error {
+	e := errs.Invalid("the workbook has no sheet named " + sheet)
+	e.Details = map[string]any{"field": "sheet", "sheets": sheets}
 	return e
 }
 
