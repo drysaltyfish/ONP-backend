@@ -122,6 +122,10 @@ func NewRegistry() *Registry {
 		limit(KeyTextLength, 100_000, maxTextBytes),
 		limit(KeyOptionCount, 2_000, 100_000),
 		limit(KeyBatchSize, 1_000, 1_000),
+		// limit.page_size is a ceiling, not a page size: a request without ?limit
+		// keeps pagination.DefaultSize, which converges to this ceiling. Lowering
+		// it therefore never turns a plain list request into a 422; only an
+		// explicit ?limit is judged against it (ticket 12).
 		limit(KeyPageSize, 1_000, 1_000),
 		limit(KeyViewCount, 50, 1_000),
 		limit(KeyCollabConnections, 500, maxRate),

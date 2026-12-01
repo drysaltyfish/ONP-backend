@@ -142,11 +142,9 @@ func TestRouteRequestPathIsVersioned(t *testing.T) {
 // body cap the entry declares, so a multipart upload route is not refused by
 // the JSON gate and a stream route is not capped like a JSON request.
 func TestRoutesMountAppliesTheBodyKindOfEachEntry(t *testing.T) {
-	// The composition default is a process-wide value set by server.New; pin it
-	// so the JSON cap and the per-route upload cap are distinguishable.
-	restore := httpx.DefaultBodyLimit()
-	httpx.SetDefaultBodyLimit(512)
-	defer httpx.SetDefaultBodyLimit(restore)
+	// The composition default is published per request by server.New; pin it so
+	// the JSON cap and the per-route upload cap are distinguishable.
+	const compositionDefault = 512
 	seen := ""
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		seen = r.Method + " " + r.URL.Path
@@ -158,7 +156,10 @@ func TestRoutesMountAppliesTheBodyKindOfEachEntry(t *testing.T) {
 		httpx.Get("/download", handler).Stream(),
 	}
 	r := chi.NewRouter()
-	r.Route("/v1", func(v1 chi.Router) { routes.Mount(v1) })
+	r.Route("/v1", func(v1 chi.Router) {
+		v1.Use(httpx.BodyDefault(compositionDefault))
+		routes.Mount(v1)
+	})
 	serve := func(method, path, contentType, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		if contentType != "" {

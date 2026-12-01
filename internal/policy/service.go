@@ -274,7 +274,7 @@ func parseRoleInput(in RoleInput) (Permissions, map[string]any, FieldPerms, erro
 
 // CreateRole creates a custom role in an app.
 func (s *Service) CreateRole(ctx context.Context, appID string, in RoleInput) (Role, error) {
-	sub, err := s.requirePolicyManage(ctx, appID)
+	sub, err := s.requirePolicyManageWrite(ctx, appID)
 	if err != nil {
 		return Role{}, err
 	}
@@ -346,7 +346,7 @@ func (s *Service) GetRole(ctx context.Context, appID, roleID string) (Role, erro
 // UpdateRole patches an app role. System roles keep their name but may change
 // their row predicate and field permissions.
 func (s *Service) UpdateRole(ctx context.Context, appID, roleID string, patch RolePatch) (Role, error) {
-	sub, err := s.requirePolicyManage(ctx, appID)
+	sub, err := s.requirePolicyManageWrite(ctx, appID)
 	if err != nil {
 		return Role{}, err
 	}
@@ -425,7 +425,7 @@ func (s *Service) UpdateRole(ctx context.Context, appID, roleID string, patch Ro
 // DeleteRole removes an unbound custom role. System roles and still bound
 // roles are refused with 409.
 func (s *Service) DeleteRole(ctx context.Context, appID, roleID string) error {
-	sub, err := s.requirePolicyManage(ctx, appID)
+	sub, err := s.requirePolicyManageWrite(ctx, appID)
 	if err != nil {
 		return err
 	}
@@ -484,7 +484,7 @@ func (s *Service) ListBindings(ctx context.Context, appID string) ([]RoleBinding
 // CreateBinding attaches a role to a user or group. Repeated identical
 // bindings return the existing record.
 func (s *Service) CreateBinding(ctx context.Context, appID string, req RoleBinding) (RoleBinding, error) {
-	sub, err := s.requirePolicyManage(ctx, appID)
+	sub, err := s.requirePolicyManageWrite(ctx, appID)
 	if err != nil {
 		return RoleBinding{}, err
 	}
@@ -560,7 +560,7 @@ func (s *Service) CreateBinding(ctx context.Context, appID string, req RoleBindi
 
 // DeleteBinding revokes one binding.
 func (s *Service) DeleteBinding(ctx context.Context, appID, bindingID string) error {
-	sub, err := s.requirePolicyManage(ctx, appID)
+	sub, err := s.requirePolicyManageWrite(ctx, appID)
 	if err != nil {
 		return err
 	}
@@ -715,6 +715,32 @@ func (s *Service) requirePolicyManage(ctx context.Context, appID string) (Subjec
 	}
 	if !decision.Allowed {
 		return Subject{}, ErrorFor(decision)
+	}
+	return sub, nil
+}
+
+// requirePolicyManageWrite is requirePolicyManage plus the ownership check of
+// the named application: every management write may only target an application
+// of the caller's tenant. The tenant administrator scope short-circuits the
+// permission decision, so without this check it could create a role for any
+// app_id at all; roles.app_id has no foreign key and such a row has no tenant
+// owner and no cleanup path (ticket 21, spec decision D11).
+//
+// Reads keep the narrower guard. Every statement they run is tenant-scoped, so
+// a foreign or unknown application already answers 404 on the detail routes and
+// an empty list on the collection route; promoting the collection route to 404
+// would change the published isolation contract instead of closing a hole.
+func (s *Service) requirePolicyManageWrite(ctx context.Context, appID string) (Subject, error) {
+	sub, err := s.requirePolicyManage(ctx, appID)
+	if err != nil {
+		return Subject{}, err
+	}
+	exists, err := s.store.AppExists(ctx, s.pool, sub.TenantID, appID)
+	if err != nil {
+		return Subject{}, err
+	}
+	if !exists {
+		return Subject{}, errNotFound("app")
 	}
 	return sub, nil
 }
