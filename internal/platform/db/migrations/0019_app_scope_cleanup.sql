@@ -48,8 +48,13 @@ BEGIN
         RAISE NOTICE 'app-scope cleanup: removing % role(s) and % role binding(s) whose application is missing',
             orphan_roles, orphan_bindings;
 
-        -- Bindings first: the role delete would cascade into them anyway, but
-        -- the explicit order keeps the count above and the rows removed equal.
+        -- Bindings first: orphan_bindings counts only what this explicit DELETE
+        -- removes. The role delete below also cascades into role_bindings
+        -- (ON DELETE CASCADE), but a cascade removal is not added to the count: a
+        -- binding whose own app_id is alive but whose role belongs to a missing
+        -- application is removed by the cascade and does NOT appear in
+        -- bindings_removed. Read that column as the explicit-deletion count, not
+        -- as a complete audit of the rows that disappeared.
         DELETE FROM role_bindings b
          WHERE NOT EXISTS (SELECT 1 FROM apps a
                             WHERE a.id = b.app_id AND a.tenant_id = b.tenant_id)
