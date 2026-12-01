@@ -31,6 +31,9 @@ const (
 	SourceRecordsBroadcast = "records.broadcast"
 	SourceAuditCleanup     = "audit.cleanup_failed"
 	SourceAuditWrite       = "audit.write_failed"
+	// SourceLinkRepair reports relation snapshots the daily task had to rewrite
+	// because they disagreed with the edge table (ticket 02).
+	SourceLinkRepair = "link.repair"
 )
 
 var alertSources = map[string]struct{}{
@@ -44,6 +47,7 @@ var alertSources = map[string]struct{}{
 	SourceRecordsBroadcast: {},
 	SourceAuditCleanup:     {},
 	SourceAuditWrite:       {},
+	SourceLinkRepair:       {},
 }
 
 // KnownAlertSources lists every registered source deterministically.
