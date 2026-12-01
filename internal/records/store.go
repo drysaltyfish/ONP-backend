@@ -3,6 +3,7 @@ package records
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -230,7 +231,7 @@ func uniqueRecordID(ctx context.Context, q db.Querier, tableID, fieldID, hash st
 	err := q.QueryRow(ctx, "SELECT record_id FROM record_unique_values WHERE table_id=$1 AND field_id=$2 AND value_hash=$3",
 		tableID, fieldID, hash).Scan(&recordID)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}
 		return "", err
@@ -288,7 +289,7 @@ func latestFieldOperation(ctx context.Context, q db.Querier, tableID, recordID, 
 			&op.BaseVersion, &op.ResultVersion, &op.Kind, &before, &after, &op.RequestID,
 			&clientOpID, &op.Broadcast, &op.At)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Operation{}, false, nil
 		}
 		return Operation{}, false, err
@@ -317,7 +318,7 @@ func operationByClientOp(ctx context.Context, q db.Querier, tableID, actorID, cl
 			&op.BaseVersion, &op.ResultVersion, &op.Kind, &before, &after, &op.RequestID,
 			&storedOpID, &op.Broadcast, &op.At)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Operation{}, false, nil
 		}
 		return Operation{}, false, err
