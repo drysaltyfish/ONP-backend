@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -126,8 +127,13 @@ func listAudit(ctx context.Context, pool *pgxpool.Pool, codec pagination.Codec, 
 		return page, nil
 	}
 
+	// The count is a read of one row, so it classifies through db.One like every
+	// other single-row read: a database failure becomes internal.error here
+	// instead of reaching the caller as a raw driver error. A count query always
+	// returns one row, so the 404 branch of db.One is unreachable.
 	var total int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs "+where, args...).Scan(&total); err != nil {
+	rowErr := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs "+where, args...).Scan(&total)
+	if _, err := db.One("audit", total, rowErr); err != nil {
 		return Page{}, err
 	}
 	offset := 0
@@ -155,23 +161,21 @@ func queryAudit(ctx context.Context, pool *pgxpool.Pool, where string, args []an
 		return nil, err
 	}
 	defer rows.Close()
-	items, err := scanAudit(rows)
+	items, err := db.Collect(rows, func(row pgx.Rows) (Entry, error) {
+		var item Entry
+		if err := row.Scan(&item.ID, &item.TenantID, &item.ActorID, &item.Action,
+			&item.ResourceType, &item.ResourceID, &item.Before, &item.After,
+			&item.RequestID, &item.At); err != nil {
+			return Entry{}, err
+		}
+		return item, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return items, nil
-}
-
-func scanAudit(rows pgx.Rows) ([]Entry, error) {
-	items := []Entry{}
-	for rows.Next() {
-		var item Entry
-		if err := rows.Scan(&item.ID, &item.TenantID, &item.ActorID, &item.Action,
-			&item.ResourceType, &item.ResourceID, &item.Before, &item.After,
-			&item.RequestID, &item.At); err != nil {
-			return nil, err
-		}
-		items = append(items, item)
+	if items == nil {
+		// An empty page stays an empty JSON array, not null.
+		items = []Entry{}
 	}
-	return items, rows.Err()
+	return items, nil
 }
