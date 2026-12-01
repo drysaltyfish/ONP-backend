@@ -140,17 +140,30 @@ gantt
 | 认证 | `auth.invalid_credentials`、`auth.token_expired` | 401 |
 | 授权 | `perm.denied`、`field.forbidden`、`scope.insufficient` | 403 |
 | 不存在 | `resource.not_found` | 404 |
-| 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict` | 409 |
-| 校验 | `validation.invalid`（附 `details.fields[]`） | 422 |
+| 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict`、`group.name_conflict`、`tenant.name_conflict`、`user.username_conflict`、`role.bound`、`role.system`、`group.bound`、`idempotency.in_progress`、`idempotency.key_reused` | 409 |
+| 校验 | `validation.invalid`（附 `details.fields[]`）、`validation.limits_not_supported`、`validation.unsupported_resource_type` | 422 |
+| 请求体 | `request.unsupported_media_type` | 415 |
 | 限额（配额） | `limit.app_count_exceeded`、`limit.record_count_exceeded` | 409 |
 | 限额（体积） | `limit.import_file_exceeded` | 413 |
-| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large` | 422 |
+| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large`、`limit.mention_count_exceeded` | 422 |
 | 限额（速率） | `limit.rate_exceeded` | 429 |
+| 功能开关 | `feature.disabled`（F-PLT-003 的开关关闭时） | 501 |
+| 任务终态 | `job.cancelled`、`job.failed`、`job.handler_unavailable` | 非 HTTP 码：任务行终态的 `job.error.code`（`GET /v1/jobs/{job_id}`） |
 | 服务端 | `internal.error`、`internal.unavailable` | 500 / 503 |
 
 限额类跨四档状态码，**不是只有 429/409**：配额（应用/记录数）409、导入文件体积 413、单次请求内上限
 （导入行数、页大小、批量大小、选项数、恢复条数、导出体积）422、速率与并发连接 429。集成者的通用错误
 处理必须把 413/422 一并归到限额分支，只按 429/409 判会把「缩小请求再试」的限额失败误判成参数校验失败。
+
+上表本轮补齐了 15 个「代码里返回、全库却没有登记」的码（refactor-07 票 28）：`feature.disabled`、
+`group.bound`、`group.name_conflict`、`role.bound`、`role.system`、`tenant.name_conflict`、
+`user.username_conflict`、`idempotency.in_progress`、`idempotency.key_reused`、`job.cancelled`、
+`job.failed`、`job.handler_unavailable`、`request.unsupported_media_type`、
+`validation.limits_not_supported`、`validation.unsupported_resource_type`。其中 `job.*` 三个**不是 HTTP
+错误码**：它们是任务行终态的 `error.code`（`GET /v1/jobs/{job_id}` 的 `job.error.code`），出现在 202 之后
+的异步结果里；处理器返回的 typed 错误会原样成为 `error.code`（如 `limit.import_rows_exceeded`），
+`context.Canceled` 归为 `job.cancelled`，其余归为 `job.failed`，进程内没有该类型的 handler 时为
+`job.handler_unavailable`。
 
 ### 5.4 分页
 
