@@ -1,9 +1,6 @@
 package views
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -59,7 +56,7 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var in Input
-	if err := decodeBody(r, &in); err != nil {
+	if err := httpx.Decode(w, r, &in); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -82,7 +79,7 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	var patch Patch
-	if err := decodeBody(r, &patch); err != nil {
+	if err := httpx.Decode(w, r, &patch); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -128,28 +125,6 @@ func (s *Service) handleRecords(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, pageResponse{
 		Items: page.Items, Total: page.Total, NextCursor: page.NextCursor, Warnings: page.Warnings,
 	})
-}
-
-// decodeBody decodes a request body keeping numbers as json.Number: a decimal
-// filter value stored in a view configuration must not be rounded through
-// float64.
-func decodeBody(r *http.Request, dst any) error {
-	decoder := json.NewDecoder(r.Body)
-	decoder.UseNumber()
-	if err := decoder.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
-			return errs.Invalid("request body is required")
-		}
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return errs.New("request.too_large", http.StatusRequestEntityTooLarge, "request body too large")
-		}
-		return errs.Invalid("invalid JSON body")
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return errs.Invalid("request body must contain a single JSON value")
-	}
-	return nil
 }
 
 // limitProvider adapts the configured page cap to the pagination parser.

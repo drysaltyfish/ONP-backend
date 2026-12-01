@@ -157,8 +157,11 @@ func RequireJSON(next http.Handler) http.Handler {
 }
 
 // Decode reads a single JSON value and restores body semantics on error.
+// Numbers are decoded as json.Number, so a decimal or a large integer reaches
+// an any target exactly instead of being rounded through float64.
 func Decode(w http.ResponseWriter, r *http.Request, dst any) error {
 	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
 	if err := dec.Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) {
 			return errs.Invalid("request body is required")
