@@ -22,6 +22,10 @@ JSON 端点必须走 `httpx.Endpoint`，路径参数、解码、分页、错误�
 
 事务、错误映射与审计写入只有一处落点：`db.InTx` / `db.One` / `db.Collect` 与 `ports.Auditor`。详见 `docs/agents/persistence.md`。
 
+### Documentation
+
+文档按金字塔分层（README 入口 → ARCHITECTURE/CONTRIBUTING → docs/* → ADR/CHANGELOG/SECURITY）；每个 milestone 收尾必须按 `docs/agents/documentation.md` 更新。
+
 ### Agent delegation
 
 派单必须携带 `tree=<id>; task=<id>`、worktree/分支、写范围、验收命令与合并协议。模板见 `docs/agents/agent-delegation.md`。

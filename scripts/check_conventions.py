@@ -57,7 +57,95 @@ def expect_only(check, pattern, paths, allowed_prefix):
         print('ok   %s (%d hit(s) inside %s/)' % (check, len(found), allowed_prefix))
 
 
+REQUIRED_DOCS = [
+    'README.md',
+    'ARCHITECTURE.md',
+    'CONTRIBUTING.md',
+    'CHANGELOG.md',
+    'SECURITY.md',
+    'FEATURES.md',
+    'GLOSSARY.md',
+    'docs/api/overview.md',
+    'docs/api/openapi.yaml',
+    'docs/deployment.md',
+    'docs/agents/documentation.md',
+]
+
+README_SECTIONS = [
+    '## 为什么',
+    '## 核心能力',
+    '## 快速开始',
+    '## 配置',
+    '## 已知限制',
+    '## 文档导航',
+    '## License',
+]
+
+LINK_CHECKED_DOCS = [
+    'README.md',
+    'ARCHITECTURE.md',
+    'CONTRIBUTING.md',
+    'SECURITY.md',
+    'CHANGELOG.md',
+    'docs/deployment.md',
+    'docs/api/overview.md',
+    'docs/agents/documentation.md',
+]
+
+
+def check_docs():
+    missing = [p for p in REQUIRED_DOCS if not (ROOT / p).is_file()]
+    if missing:
+        fail('docs-required', 'missing required documents', [(ROOT / p, 0, '') for p in missing])
+    else:
+        print('ok   docs-required')
+
+    readme_path = ROOT / 'README.md'
+    lines = readme_path.read_text(encoding='utf-8').splitlines()
+    if len(lines) > 260:
+        fail('readme-length', 'README has %d lines (limit 260)' % len(lines), [(readme_path, len(lines), '')])
+    else:
+        print('ok   readme-length (%d <= 260)' % len(lines))
+
+    positions = []
+    for heading in README_SECTIONS:
+        idx = next((i for i, line in enumerate(lines) if line.strip().startswith(heading)), -1)
+        positions.append((heading, idx))
+    absent = [h for h, i in positions if i < 0]
+    if absent:
+        fail('readme-sections', 'README is missing sections: ' + ', '.join(absent), [])
+    elif [i for _, i in positions] != sorted(i for _, i in positions):
+        fail('readme-sections', 'README sections are out of the documented order', [])
+    elif positions[-1][0] != '## License':
+        fail('readme-sections', 'README must end with the License section', [])
+    elif any(line.strip().startswith('## ') for line in lines[positions[-1][1] + 1:]):
+        fail('readme-sections', 'License must be the last section', [])
+    else:
+        print('ok   readme-sections')
+
+    broken = []
+    for rel in LINK_CHECKED_DOCS:
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding='utf-8')
+        for match in re.finditer(r'\]\(([^)\s]+)', text):
+            target = match.group(1)
+            if target.startswith(('http://', 'https://', 'mailto:', '#')):
+                continue
+            target = target.split('#', 1)[0]
+            if not target:
+                continue
+            if not (path.parent / target).resolve().exists():
+                broken.append((path, 0, target))
+    if broken:
+        fail('docs-links', 'broken relative links', broken)
+    else:
+        print('ok   docs-links')
+
+
 def main():
+    check_docs()
     prod = production_files()
 
     expect_none('no-service-fail', r'func \(s \*Service\) fail\(|s\.fail\(', prod)
