@@ -24,6 +24,11 @@ const (
 	// it during composition, which is what keeps "the fourteen M1 types" and
 	// "the types this build knows" separate.
 	Link Type = "link"
+	// DuplexLink is the multi-value bidirectional relation field of M2 ticket 02.
+	// The link slice registers it the same way it registers Link; both sides of
+	// a duplex relation keep a mirror field and share the record_links edge table
+	// as their source of truth.
+	DuplexLink Type = "duplex_link"
 )
 
 var m1Types = []Type{
@@ -73,6 +78,9 @@ const (
 	KindTimestamp ValueKind = "timestamp"
 	// KindLinkID is the stored shape of a link cell: one target record ID.
 	KindLinkID ValueKind = "link_id"
+	// KindLinkIDs is the stored shape of a duplex relation cell: an ordered, de-
+	// duplicated array of target record IDs.
+	KindLinkIDs ValueKind = "link_ids"
 )
 
 // IndexKind is the expression-index strategy of a field type.

@@ -114,10 +114,10 @@ func (c *valueCheck) Validate(ctx context.Context, q db.Querier, _, _ string, va
 	sort.Strings(fieldIDs)
 	groups := make(map[string]*targetGroup, len(fieldIDs))
 	for _, fieldID := range fieldIDs {
-		id, ok := storedID(values[fieldID])
-		if !ok {
-			// An absent key or an explicit null clears the cell: nothing to
-			// validate.
+		// An absent key or an explicit null clears the cell, so there is nothing
+		// to validate. A duplex cell contributes every id of its set.
+		ids := storedIDs(values[fieldID])
+		if len(ids) == 0 {
 			continue
 		}
 		target := c.links[fieldID].target
@@ -126,10 +126,12 @@ func (c *valueCheck) Validate(ctx context.Context, q db.Querier, _, _ string, va
 			group = &targetGroup{fieldOf: map[string]string{}}
 			groups[target] = group
 		}
-		if _, seen := group.fieldOf[id]; !seen {
-			group.fieldOf[id] = fieldID
+		for _, id := range ids {
+			if _, seen := group.fieldOf[id]; !seen {
+				group.fieldOf[id] = fieldID
+			}
+			group.ids = append(group.ids, id)
 		}
-		group.ids = append(group.ids, id)
 	}
 	targets := make([]string, 0, len(groups))
 	for target := range groups {

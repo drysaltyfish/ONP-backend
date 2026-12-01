@@ -21,6 +21,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
@@ -61,6 +62,9 @@ type Deps struct {
 	// CursorSecret signs query cursors and JWTSecret signs session tokens.
 	CursorSecret []byte
 	JWTSecret    string
+	// ArtifactDir is the root of the job artifact store; empty falls back to
+	// ARTIFACT_DIR and then to the documented default.
+	ArtifactDir string
 }
 
 // Runtime is the assembled service graph. Build only wires services; starting
@@ -76,8 +80,14 @@ type Runtime struct {
 	Comments      *comments.Service
 	Notifications *notifications.Service
 	Collab        *collab.Service
+	// Jobs is the asynchronous task framework (import, export, restore,
+	// reindex). Its worker pool is started by the composition root.
+	Jobs *jobs.Service
 	// Identity issues and validates sessions; callers need it for Bootstrap.
-	Identity      *identity.Service
+	Identity *identity.Service
+	// Link is the relation repair task of ticket 02. The root composition runs it
+	// daily; tests drive it through this field.
+	Link          *link.Repairer
 	Bus           *events.Bus
 	Authenticator server.Authenticator
 	// Mount registers the route table on the versioned router. It is derived
@@ -169,6 +179,14 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	notificationsSvc := notifications.New(notifications.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
 	})
+	// Relation values are derived from the edge table, so every write path goes
+	// through the maintenance instead of storing the submitted set directly.
+	recordsSvc.SetRelationMaintainer(link.NewMaintainer(link.Deps{
+		Registry: fieldtype.Default(), IDs: idgen.Or(ids),
+	}))
+	// The repair task compares the derived relation snapshots with the edge table
+	// and repairs them; app.Run schedules it daily.
+	linkRepair := link.NewRepairer(link.RepairDeps{Pool: pool, Alert: auditSvc, Log: log})
 	// Comments reuse the record read seam for visibility and the table action
 	// family for authorization; they never write records. Mentions reuse the same
 	// read seam for every mentioned principal, so a notification exists only for
@@ -195,6 +213,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	// own member, so the view hooks and the link field validator coexist.
 	hooks := viewsSvc.Hooks()
 	hooks.ValidateField = linkValidator.ValidateField
+	// The relation hooks keep the two sides of a bidirectional relation and the
+	// relation edges consistent while the schema changes.
+	linkHooks := link.NewMirrorHooks()
+	hooks.FieldCreated = linkHooks.FieldCreated
+	hooks.FieldDeleting = linkHooks.FieldDeleting
+	hooks.FieldRestored = linkHooks.FieldRestored
+	hooks.PurgeRelations = linkHooks.PurgeRelations
 	dataSvc.SetHooks(hooks)
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
@@ -222,6 +247,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	})
 	recordsSvc.SetPublisher(collabSvc)
 
+	// The job framework only needs the audit sink and the limits provider: the
+	// feature slices register their handlers on it after Build.
+	jobsSvc := jobs.New(jobs.Deps{
+		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
+		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
+	})
+
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
@@ -244,7 +276,9 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Comments:      commentsSvc,
 		Notifications: notificationsSvc,
 		Collab:        collabSvc,
+		Jobs:          jobsSvc,
 		Identity:      ident,
+		Link:          linkRepair,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
 	}
@@ -278,6 +312,7 @@ func (r *Runtime) Routes() httpx.Routes {
 		r.Collab.Routes,
 		r.Config.Routes,
 		r.Audit.Routes,
+		r.Jobs.Routes,
 	} {
 		routes = append(routes, source()...)
 	}
@@ -293,11 +328,14 @@ func (r *Runtime) PublicPaths() func(*http.Request) bool {
 	return r.Routes().PublicPaths()
 }
 
-// Close releases what Build created: the event bus and the config cache. It
-// does not close the pool, which the caller owns.
+// Close releases what Build created: the job workers, the event bus and the
+// config cache. It does not close the pool, which the caller owns.
 func (r *Runtime) Close() {
 	if r == nil {
 		return
+	}
+	if r.Jobs != nil {
+		r.Jobs.Close()
 	}
 	if r.Config != nil {
 		r.Config.Close()
