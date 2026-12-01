@@ -8,15 +8,19 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Event kinds published for cache invalidation across instances.
+// Event kinds published for cache invalidation across instances. The values are
+// defined once in platform/events: the bus dispatches by string kind, so the
+// literal is a contract shared with the policy slice and cannot live in two
+// places without one of them silently missing the other's notifications.
 const (
-	EventAuthChanged  = "auth.changed"
-	EventAuthzChanged = "authz.changed"
+	EventAuthChanged  = events.KindAuthChanged
+	EventAuthzChanged = events.KindAuthzChanged
 )
 
 // sessionEntry is the cached authentication snapshot of one user.

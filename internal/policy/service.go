@@ -18,15 +18,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Event kinds consumed and published by the authorization slice. They mirror
-// the identity slice constants; the bus dispatches by string kind.
+// Event kinds consumed and published by the authorization slice. The values are
+// defined once in platform/events, which is the one place the cross-slice
+// contract lives; the exported aliases stay for the composition root and the
+// other slices that subscribe through this package. The switch below and the
+// publisher use the platform constants directly, so a change can only be made
+// where every slice sees it.
 const (
 	// EventAuthzChanged announces that roles, bindings, group membership or
 	// user scopes changed, so every instance must drop its decision cache.
-	EventAuthzChanged = "authz.changed"
+	EventAuthzChanged = events.KindAuthzChanged
 	// EventAuthChanged announces authentication-state changes that also affect
 	// the cached grants of a user.
-	EventAuthChanged = "auth.changed"
+	EventAuthChanged = events.KindAuthChanged
 )
 
 // scopeTenantAdmin mirrors identity.ScopeTenantAdmin. The literal keeps the
@@ -128,7 +132,7 @@ func (s *Service) grantsFor(ctx context.Context, sub Subject, res Resource) ([]G
 	if sub.UserID == "" {
 		return nil, errs.Unauthorized("auth.token_missing", "missing bearer token")
 	}
-	if grants, ok := s.cache.get(sub.TenantID, sub.UserID, res.Type, res.ID); ok {
+	if grants, ok := s.cache.get(sub.TenantID, sub.UserID, res); ok {
 		return grants, nil
 	}
 	epoch := s.cache.epoch(sub.TenantID)
@@ -137,7 +141,7 @@ func (s *Service) grantsFor(ctx context.Context, sub Subject, res Resource) ([]G
 	if err != nil {
 		return nil, err
 	}
-	s.cache.put(sub.TenantID, sub.UserID, res.Type, res.ID, epoch, grants)
+	s.cache.put(sub.TenantID, sub.UserID, res, epoch, grants)
 	return grants, nil
 }
 
@@ -145,7 +149,7 @@ func (s *Service) grantsFor(ctx context.Context, sub Subject, res Resource) ([]G
 // event is a hint: losing it costs at most one CacheTTL of staleness.
 func (s *Service) OnEvent(_ context.Context, ev ports.Event) {
 	switch ev.Kind {
-	case EventAuthzChanged, EventAuthChanged:
+	case events.KindAuthzChanged, events.KindAuthChanged:
 	default:
 		return
 	}
@@ -771,7 +775,7 @@ func GroupBoundError() error { return errGroupBound() }
 // publishAuthzChanged notifies peers inside the caller's transaction. A lost
 // notification costs one CacheTTL of staleness, so it is never fatal.
 func (s *Service) publishAuthzChanged(ctx context.Context, tx pgx.Tx, tenantID string) {
-	ev := ports.Event{Kind: EventAuthzChanged, TenantID: tenantID, At: s.clock.Now()}
+	ev := ports.Event{Kind: events.KindAuthzChanged, TenantID: tenantID, At: s.clock.Now()}
 	if err := (events.SQLPublisher{}).Publish(ctx, tx, ev); err != nil {
 		s.log.WarnContext(ctx, "failed to publish authorization change", "error", err)
 	}
