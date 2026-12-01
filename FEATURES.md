@@ -195,7 +195,8 @@ gantt
 ### 5.5 幂等与并发
 
 - 写请求可带 `Idempotency-Key`，24 小时内相同键返回首次结果。
-- 记录更新必须带 `version`（乐观锁）；协同通道内的写入以 `base_version` 表达。冲突返回 `409 record.version_conflict` 并附当前版本，**不覆盖、不静默丢弃**。
+- 记录更新必须带 `version`（乐观锁）；版本不匹配返回 `409 record.version_conflict` 并附当前版本，**不覆盖、不静默丢弃**。
+- 协同通道内的单元格写入用 `base_version` 表达「我基于哪个版本写的」，裁决口径与 §11 `F-COL-006` **同一句**：`base_version` 落后而字段不可合并时按后写胜（LWW）——写入生效、最终值等于后到者、`op_applied.overwritten=true` 并带 `previous_value`、被覆盖前值进审计，**不返回 `conflict`**、不静默丢弃；`conflict` 只在无法裁决时发出（`record_deleted`、`base_version_ahead`）。可合并的文本类型按 `F-COL-007` 走字符级合并。两条通道的差别只在「能否裁决」：REST 的 `version` 不匹配说明调用者拿的不是最新状态，协同的 `base_version` 落后说明同一字段被并发写了两次，后者有确定的胜者，所以不报冲突。
 
 ### 5.6 限流
 
