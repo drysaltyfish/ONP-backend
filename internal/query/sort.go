@@ -111,7 +111,7 @@ func (c *catalog) compileSort(keys []SortKey) (sortSpec, error) {
 // by its stored form.
 func sortableField(field data.Field) bool {
 	switch field.Type {
-	case fieldtype.MultiSelect, fieldtype.Checkbox, fieldtype.Link:
+	case fieldtype.MultiSelect, fieldtype.Checkbox, fieldtype.Link, fieldtype.DuplexLink:
 		return false
 	default:
 		return true

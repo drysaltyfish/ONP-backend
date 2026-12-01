@@ -17,8 +17,10 @@ type Hooks struct {
 	// rewrites the field order of every view of the table here.
 	FieldsReordered func(ctx context.Context, tx pgx.Tx, table Table, fields []Field) error
 	// ValidateField runs before a field is inserted or updated. Ticket 11
-	// validates the target table of a link field here.
-	ValidateField func(ctx context.Context, tx pgx.Tx, table Table, input FieldInput) error
+	// validates the target table of a link field here; ticket 02 rejects a change
+	// of an existing bidirectional relation. current is the stored definition on
+	// an update and nil on creation, so a hook can tell the two apart.
+	ValidateField func(ctx context.Context, tx pgx.Tx, table Table, current *Field, input FieldInput) error
 }
 
 func (h Hooks) tableCreated(ctx context.Context, tx pgx.Tx, table Table, fields []Field) error {
@@ -35,9 +37,9 @@ func (h Hooks) fieldsReordered(ctx context.Context, tx pgx.Tx, table Table, fiel
 	return h.FieldsReordered(ctx, tx, table, fields)
 }
 
-func (h Hooks) validateField(ctx context.Context, tx pgx.Tx, table Table, input FieldInput) error {
+func (h Hooks) validateField(ctx context.Context, tx pgx.Tx, table Table, current *Field, input FieldInput) error {
 	if h.ValidateField == nil {
 		return nil
 	}
-	return h.ValidateField(ctx, tx, table, input)
+	return h.ValidateField(ctx, tx, table, current, input)
 }
