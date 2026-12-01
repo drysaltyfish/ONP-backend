@@ -5,9 +5,10 @@ import (
 	"hash/fnv"
 
 	"github.com/bitnp/onp-backend/internal/crdt"
-	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/records"
 )
 
@@ -176,48 +177,113 @@ func currentText(record records.Record, fieldID string) (string, bool) {
 	return text, ok
 }
 
-// handleTextOp applies one character-level update of a text cell: load the
-// document, integrate the update, render it, write the render back through the
-// ordinary cell write (field permission, row predicate, record deletion and the
-// sequence stay the write path's), then append the delta and compact when the
-// log crosses the threshold.
+// BaselineStatus is the state of the stored document one text write arbitrated
+// against. Intact false means the document had to be rebuilt from the rendered
+// value, and Reason says why (one of the Text* degrade reasons).
+type BaselineStatus struct {
+	Intact bool
+	Reason string
+}
+
+// textRequest is one text cell write as the text module needs it.
 //
-// A document that cannot integrate the update falls back to the paragraph merge
-// of the submitted text (spec D5.4), and the response says so.
-func (s *session) handleTextOp(in opFrame, record records.Record, field data.Field, baseVersion int64) {
-	opID := in.ID
+// The caller does not pass the record it read: the module reads the record
+// itself, after it holds the document lock, because the current value and the
+// document have to describe the same instant. A snapshot read before the lock
+// may already be stale, and judging the document against it rebuilds the cell
+// from an old value and drops the increment that arrived in between.
+type textRequest struct {
+	TableID     string
+	RecordID    string
+	FieldID     string
+	BaseVersion int64
+	// Update is the character-level update of a text op; nil for a whole-value
+	// write.
+	Update []byte
+	// StateVector is part of the description of a text write; the write path
+	// does not need it (text_state does).
+	StateVector []byte
+	ClientOpID  string
+	ActorID     string
+	// Value is the client's rendered text. It is used only to fall back to the
+	// paragraph merge when the document cannot integrate the update.
+	Value any
+}
+
+// textResult is what one text write produced. MergeReport and Baseline are facts
+// the caller must know (whether to warn, whether the peers have to resync); they
+// used to be hidden in the write context.
+type textResult struct {
+	// Update is the increment for the other peers; nil when the stored value did
+	// not come from the document.
+	Update      []byte
+	Rendered    string
+	MergeReport *MergeReport
+	Baseline    BaselineStatus
+	// Seq is the sequence the write allocated, 0 for a replayed duplicate.
+	Seq int64
+}
+
+// applyText is the one entry that arbitrates a text cell write:
+//
+//	lock the document → re-read the record → decide the baseline → apply the
+//	update → render → write the value back → persist or drop the delta.
+//
+// None of that sequence belongs to the caller: it cannot hand in a snapshot of
+// the record, and it cannot skip the re-read (deletion test: deleting the
+// caller's read leaves exactly one read, inside the lock). The transaction
+// belongs to records.ApplyCell — the collaboration channel has no SQL write path
+// — and the lock is the in-process lock of one document, which is what
+// serializes the load-apply-write-append sequence on one instance (ADR-0002).
+func (s *Service) applyText(ctx context.Context, req textRequest) (textResult, error) {
+	key := textKey{TableID: req.TableID, RecordID: req.RecordID, FieldID: req.FieldID}
+	unlock := s.lockText(key)
+	defer unlock()
+
+	// The read repeats here on purpose: the scope and the record are re-read
+	// under the lock, so `current` and the document are the same instant.
+	scope, err := s.record.ReadScope(ctx, req.TableID)
+	if err != nil {
+		// A text cell cannot be arbitrated without its current value. Degrading
+		// to a whole-cell overwrite is what silently drops a paragraph, so the
+		// read failure is the operation's failure.
+		return textResult{}, err
+	}
+	field, known := fieldOf(scope.Fields, req.FieldID)
+	if !known {
+		return textResult{}, errs.Invalid("field does not exist")
+	}
+	record, err := s.record.GetRecordInScope(ctx, scope, req.RecordID)
+	if err != nil {
+		return textResult{}, err
+	}
 	if omittedField(record, field.ID) {
-		s.sendError(CodePermission, "the field is not readable", opID, nil)
-		return
+		return textResult{}, errs.Forbidden(CodePermission, "the field is not readable")
 	}
 	current, ok := currentText(record, field.ID)
 	if !ok {
-		s.sendError(CodeValidation, "the field does not hold text", opID, nil)
-		return
+		return textResult{}, errs.Invalid("the field does not hold text")
 	}
-	key := textKey{TableID: s.tableID, RecordID: record.ID, FieldID: field.ID}
-	unlock := s.svc.lockText(key)
-	defer unlock()
-
-	doc, err := s.svc.loadTextDoc(s.ctx, s.tenantID, key, current)
+	tenantID := reqctx.TenantID(ctx)
+	doc, err := s.loadTextDoc(ctx, tenantID, key, current)
 	if err != nil {
-		s.sendError("internal.error", "internal server error", opID, nil)
-		return
+		return textResult{}, errs.Internal(err)
 	}
 	defer doc.doc.Destroy()
 	if doc.reason == TextSnapshotMissing {
-		s.svc.alertTextDegraded(s.ctx, s.tenantID, key, doc.reason)
+		s.alertTextDegraded(ctx, tenantID, key, doc.reason)
 	}
-	if err := doc.doc.ApplyUpdate(in.TextUpdate); err != nil {
-		s.sendError(CodeValidation, "text_update is not a valid Yjs update", opID, nil)
-		return
+	if len(req.Update) > 0 {
+		if applyErr := doc.doc.ApplyUpdate(req.Update); applyErr != nil {
+			return textResult{}, errs.Invalid("text_update is not a valid Yjs update")
+		}
 	}
-	value := doc.doc.Text()
+	rendered := doc.doc.Text()
 	reason := doc.reason
 	if doc.doc.Pending() > 0 && reason == "" {
 		reason = TextBaselineUnavailable
 	}
-	report := &mergeReport{Conflicts: []mergeConflict{}}
+	report := &MergeReport{Conflicts: []MergeConflict{}}
 	if reason != "" {
 		report.Degraded = true
 		report.DegradedReason = reason
@@ -226,69 +292,85 @@ func (s *session) handleTextOp(in opFrame, record records.Record, field data.Fie
 	if reason == TextBaselineUnavailable {
 		// The update referred to characters the server no longer holds: the peer
 		// is stuck on a lineage that was rebuilt, and only a resync repairs it.
-		s.svc.alertTextDegraded(s.ctx, s.tenantID, key, reason)
+		s.alertTextDegraded(ctx, tenantID, key, reason)
 	}
 	merged := false
-	if reason != "" && in.Value != nil {
+	if reason != "" && req.Value != nil {
 		// The update could not be placed; the submitted text can still be merged
 		// paragraph by paragraph, which keeps the write instead of dropping it.
-		fallback, legacy := s.svc.mergeText(s.ctx, record, field, baseVersion, in.Value)
+		fallback, legacy := s.mergeText(ctx, record, field, req.BaseVersion, req.Value)
 		if text, isText := fallback.(string); legacy != nil && isText && !legacy.Degraded {
-			value = text
+			// The paragraph merge keeps the write; the document stays degraded,
+			// so the report keeps its reason and warnings and only the conflict
+			// list comes from the merge.
+			rendered = text
 			report.Conflicts = legacy.Conflicts
 			report.ConflictCount = legacy.ConflictCount
 			merged = true
 		}
 	}
-
-	ctx := withMergeReport(s.ctx, report)
-	if !merged {
-		ctx = withTextBroadcast(ctx, &textBroadcast{RecordID: record.ID, FieldID: field.ID, Update: in.TextUpdate})
+	// The increment is for the peers only when the stored value came from the
+	// document; a paragraph-merged value has no shared lineage to send.
+	increment := req.Update
+	if merged {
+		increment = nil
 	}
-	ctx, trace := withOpTrace(ctx)
-	result, err := s.svc.record.ApplyCell(ctx, records.ApplyCellRequest{
-		TableID: s.tableID, RecordID: in.RecordID, FieldID: in.FieldID,
-		BaseVersion: baseVersion, Value: value, ActorID: s.userID,
-		ClientOpID: opID, Mode: records.CellLWW,
+	cell, err := s.record.ApplyCell(ctx, records.ApplyCellRequest{
+		TableID: req.TableID, RecordID: req.RecordID, FieldID: req.FieldID,
+		BaseVersion: req.BaseVersion, Value: rendered, ActorID: req.ActorID,
+		ClientOpID: req.ClientOpID, Mode: records.CellLWW,
+		Broadcast: records.BroadcastHints{
+			MergeReport: report, TextUpdate: increment,
+			TextRecordID: record.ID, TextFieldID: field.ID,
+		},
 	})
 	if err != nil {
-		s.sendOpError(opID, err)
-		return
+		return textResult{}, err
 	}
 	if merged {
 		// The stored value did not come from the document, so the character
 		// history must not be the baseline of the next merge.
-		if err := s.svc.store.dropText(s.ctx, key); err != nil {
-			s.svc.log.ErrorContext(s.ctx, "text document reset failed",
-				"table_id", key.TableID, "record_id", key.RecordID, "field_id", key.FieldID, "error", err)
+		if dropErr := s.store.dropText(ctx, key); dropErr != nil {
+			s.log.ErrorContext(ctx, "text document reset failed",
+				"table_id", key.TableID, "record_id", key.RecordID, "field_id", key.FieldID, "error", dropErr)
 		}
-	} else if compacted, err := s.svc.store.saveText(s.ctx, key, result.Seq, in.TextUpdate,
-		doc.doc.State(), doc.doc.StateVector(), doc.seeded, s.svc.shouldCompact, s.svc.now()); err != nil {
+	} else if compacted, saveErr := s.store.saveText(ctx, key, cell.Seq, req.Update,
+		doc.doc.State(), doc.doc.StateVector(), doc.seeded, s.shouldCompact, s.now()); saveErr != nil {
 		// The rendered value is committed; only the character identity of this
 		// update is lost. The next load sees the divergence, rebuilds from the
 		// stored value and reports a degraded document. A client that retries the
 		// same op id appends the delta again, because the insert is idempotent.
-		s.svc.log.ErrorContext(s.ctx, "text update was not persisted",
-			"table_id", key.TableID, "record_id", key.RecordID, "field_id", key.FieldID, "error", err)
-		s.svc.alert.Emit(s.ctx, ports.AlertEvent{
-			TenantID: s.tenantID, Level: "error", Source: "collab.text_crdt",
+		s.log.ErrorContext(ctx, "text update was not persisted",
+			"table_id", key.TableID, "record_id", key.RecordID, "field_id", key.FieldID, "error", saveErr)
+		s.alert.Emit(ctx, ports.AlertEvent{
+			TenantID: tenantID, Level: "error", Source: "collab.text_crdt",
 			Summary: "a committed text update could not be appended to the CRDT log",
 			Context: map[string]any{"table_id": key.TableID, "record_id": key.RecordID, "field_id": key.FieldID},
 		})
 	} else if compacted {
-		s.svc.log.DebugContext(s.ctx, "text document compacted",
+		s.log.DebugContext(ctx, "text document compacted",
 			"table_id", key.TableID, "record_id", key.RecordID, "field_id", key.FieldID)
 	}
-	if !trace.published {
-		stored, found, lookupErr := s.svc.store.lookupClientOp(s.ctx, s.tableID, s.userID, opID)
-		if lookupErr == nil && found {
-			s.enqueue(duplicateFrameOf(stored))
-			return
-		}
-		if opID != "" {
-			s.sendError("internal.error", "the operation was committed but not confirmed", opID, nil)
-		}
+	return textResult{
+		Update: increment, Rendered: rendered, MergeReport: report,
+		Baseline: BaselineStatus{Intact: doc.intact, Reason: doc.reason}, Seq: cell.Seq,
+	}, nil
+}
+
+// handleTextOp applies one character-level update of a text cell through
+// applyText. The write belongs to the module; the session only answers the
+// initiator when the broadcast did not.
+func (s *session) handleTextOp(in opFrame, baseVersion int64) {
+	result, err := s.svc.applyText(s.ctx, textRequest{
+		TableID: s.tableID, RecordID: in.RecordID, FieldID: in.FieldID,
+		BaseVersion: baseVersion, Update: in.TextUpdate, ClientOpID: in.ID,
+		ActorID: s.userID, Value: in.Value,
+	})
+	if err != nil {
+		s.sendOpError(in.ID, err)
+		return
 	}
+	s.confirmUnpublished(in.ID, result.Seq)
 }
 
 // handleTextState answers a catch-up request for one text cell: the update the

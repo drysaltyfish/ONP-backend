@@ -43,6 +43,9 @@ func (s *Service) ApplyCell(ctx context.Context, req ApplyCellRequest) (ApplyCel
 	)
 	err := s.runWrite(ctx, req.TableID, policy.PermRecordUpdate, func(sess *writeSession) error {
 		captured = sess
+		// The broadcast facts of this write travel with the request: the
+		// publisher renders them into the frame (no context value).
+		sess.hints = req.Broadcast
 		result, err := sess.apply(ctx, writeRequest{
 			Mode: ModeLWW, RecordID: req.RecordID,
 			Values:   map[string]any{req.FieldID: req.Value},

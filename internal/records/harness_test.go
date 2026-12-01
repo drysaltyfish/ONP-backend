@@ -44,7 +44,7 @@ type recordingPublisher struct {
 	calls     int
 }
 
-func (p *recordingPublisher) Publish(_ context.Context, events []records.Event) error {
+func (p *recordingPublisher) Publish(_ context.Context, events []records.Event, _ records.BroadcastHints) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls++

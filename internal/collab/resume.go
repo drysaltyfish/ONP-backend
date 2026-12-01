@@ -96,7 +96,9 @@ func (s *session) sendIncremental(since, current int64) {
 // the rows describe the same instant, so a concurrent write can neither leak
 // into the snapshot nor move its baseline.
 func (s *session) sendSnapshot(since, oldest int64) {
-	s.enqueue(snapshotRequiredFrame{Type: FrameSnapshotRequired, Since: since, OldestSeq: oldest})
+	if !s.enqueue(snapshotRequiredFrame{Type: FrameSnapshotRequired, Since: since, OldestSeq: oldest}) {
+		return
+	}
 	table, err := s.svc.data.GetTable(s.ctx, s.tableID)
 	if err != nil {
 		s.sendOpError("", err)
@@ -140,10 +142,15 @@ func (s *session) sendSnapshot(since, oldest int64) {
 			if totalChunks < 1 {
 				totalChunks = 1
 			}
-			s.enqueue(snapshotFrame{
+			if !s.enqueue(snapshotFrame{
 				Type: FrameSnapshot, Records: page.Items, Seq: page.Seq,
 				Chunk: index, TotalChunks: totalChunks,
-			})
+			}) {
+				// The connection is full and is being closed with 1013: the
+				// client reconnects and resumes from its cursor. Feeding the rest
+				// of the snapshot would only alert once per remaining chunk.
+				return nil
+			}
 			offset += len(page.Items)
 			if len(page.Items) < chunk || offset >= total {
 				break
