@@ -338,7 +338,9 @@ viewsSvc := views.New(views.Deps{
     Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
     Policy: policySvc, Config: cfgSvc, Records: querySvc,
 })
-dataSvc.SetHooks(viewsSvc.Hooks()) // 默认视图 + 重排联动，必须在开始服务前调用
+// 视图 hooks 只是完整 hooks 的一份：app.Build 与 link/search 的 hooks 组合后只安装一次
+// （票 08），必须在开始服务前调用。
+dataSvc.SetHooks(viewsSvc.Hooks())
 // 视图配置协同（12）：collab 频道建好后接上两个方向，views 不 import collab
 wireViewCollab(viewsSvc, collabSvc) // SetViewAccess(...) + SetEventSink(...)
 // mount: viewsSvc.Mount(v1)
