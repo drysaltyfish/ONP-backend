@@ -140,6 +140,7 @@ func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harne
 	// The custom harness builds the same declaration set as app.Build: the
 	// field types are immutable, so nothing registers them later.
 	registry := fieldtype.M1()
+	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	dataSvc := data.New(data.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Policy: policySvc, Config: cfg,
 		Registry: registry,
