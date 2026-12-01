@@ -125,8 +125,13 @@ dataSvc := data.New(data.Deps{
   自动编号是管理员创建的用户字段，值是服务端分配（`IsServerAssigned`）。
 - 必填只能用于可写值字段；唯一只用于文本、数字、日期、单选、电话、超链接，且主字段不可唯一。
 - 类型转换白名单：文本↔单选/多选、单选/多选→文本、数字/日期/复选框→文本；同类型属性变更只允许
-  数字精度提高、人员单选→多选，datetime 不可降级为 date。转换在单事务内全量校验，失败返回
-  409 `field.type_mismatch` 与 `details.record_ids`（≤10），整次回滚。
+  数字精度提高、人员单选→多选，datetime 不可降级为 date。转换仍在**同一个事务**内全量校验，
+  但按主键游标分批：每批 `limit.convert_batch`（默认 1,000）行读取、转换并回写，内存上界是
+  批大小而不是整表；任一批失败、出现冲突或审计写入失败都整次回滚，字段类型与原值不变。失败返回
+  409 `field.type_mismatch` 与 `details.record_ids`（≤10）。类型转换另有行数上限
+  `limit.convert_rows`（默认 100,000）：超过时在第一批之前返回 422 `limit.convert_rows_exceeded`
+  并提示改走异步任务，不会写一半。转换期间在事务内持有表级 advisory lock（`LockTable` 的行锁
+  已是写路径的闸门，advisory lock 额外串行同表的两次转换），不与此期间的写入交错。
 - 所有结构性写入在同一事务内写审计（`app.*`、`table.*`、`field.*`，含 `field.convert`、
   `field.reorder`）；回滚时审计一并消失。审计写入失败同样回滚业务事务（与 05 的全局规则一致）。
 - **角色与绑定的应用归属（21）**：`roles.app_id` 与 `role_bindings.app_id` 是纯文本列——`0003_policy.sql`
@@ -148,7 +153,9 @@ go test ./internal/data/ -run '^$' \
   -bench 'BenchmarkCreateTable|BenchmarkCreateField|BenchmarkConvertFieldType' -benchtime 10x
 ```
 
-参考值（Windows/16 核，embedded PostgreSQL）：建表约 4.7 ms、建字段约 3.2 ms、10k 行数字→文本转换约
-180 ms（≈55k 行/秒，100k 行约 1.8 s）。转换把单个字段的全部取值读入内存后再一次写回，内存上界约为
-“该字段值文本总量 + record ID 列表”，没有跨表累积；10 万行短文本字段在数十 MB 量级。
+参考值（Windows/16 核，embedded PostgreSQL）：建表约 4.7 ms、建字段约 3.2 ms、10k 行数字→文本转换
+约 180 ms（≈55k 行/秒）——这是票 14 之前「整表读入再一次写回」实现的数字，仅作量级参考。票 14 起
+转换按 `limit.convert_batch` 分批读写，内存上界约为「批大小 × 单值文本」而不是「该字段值文本总量 +
+record ID 列表」，每批写一条 `field conversion batch` 进度日志（含已转换条数与总数），可用它核对
+转换的分批；50k 行长文本的流式用例见 `internal/data/convert_streaming_test.go`。
 

@@ -64,11 +64,23 @@ type recordValue struct {
 	Raw      string
 }
 
-// recordsWithField reads every stored value of one field, deleted records
-// included, so a conversion also covers rows that can still be restored.
-func recordsWithField(ctx context.Context, q db.Querier, tableID, fieldID string) ([]recordValue, error) {
-	rows, err := q.Query(ctx, "SELECT id, (data->$2)::text FROM records WHERE table_id=$1 AND data ? $2 ORDER BY id",
-		tableID, fieldID)
+// countFieldValues counts the records that carry a value for one field, deleted
+// records included: a conversion also rewrites values that can still be
+// restored (ticket 14 bounds the work of one request with this count).
+func countFieldValues(ctx context.Context, q db.Querier, tableID, fieldID string) (int64, error) {
+	var total int64
+	err := q.QueryRow(ctx, "SELECT count(*) FROM records WHERE table_id=$1 AND data ? $2", tableID, fieldID).Scan(&total)
+	return total, err
+}
+
+// recordValuesBatch reads one keyset page of stored field values ordered by
+// record id. The caller passes the last id of the previous page as afterID and
+// rewrites the page before asking for the next one, so a field of any size is
+// converted with a heap bounded by the page, not the table (ticket 14).
+func recordValuesBatch(ctx context.Context, q db.Querier, tableID, fieldID, afterID string, limit int) ([]recordValue, error) {
+	rows, err := q.Query(ctx, `SELECT id, (data->$2)::text FROM records
+		WHERE table_id=$1 AND data ? $2 AND id > $3
+		ORDER BY id LIMIT $4`, tableID, fieldID, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -80,8 +92,10 @@ func recordsWithField(ctx context.Context, q db.Querier, tableID, fieldID string
 	})
 }
 
-// rewriteRecordValues writes converted values back in one statement.
-func rewriteRecordValues(ctx context.Context, q db.Querier, fieldID string, ids, values []string) error {
+// rewriteRecordValuesBatch writes one converted page back in one statement. The
+// page is bounded by limit.convert_batch, so the parameter arrays and the
+// statement stay small (ticket 14).
+func rewriteRecordValuesBatch(ctx context.Context, q db.Querier, fieldID string, ids, values []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
