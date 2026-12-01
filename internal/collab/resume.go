@@ -8,8 +8,14 @@ import (
 )
 
 // handleResume answers a catch-up request: the operations after "since" when
-// the cursor is inside the retention window, otherwise snapshot_required plus a
+// the cursor is inside the catch-up window, otherwise snapshot_required plus a
 // chunked snapshot. Neither path writes anything.
+//
+// The catch-up window is the operation log that is still retained (the daily
+// history.retention_days purge removes what is not) narrowed by
+// collab.resume_max_ops. The two concepts are separate on purpose: retention is
+// how far back history and restore reach, resume_max_ops is how much the channel
+// replays before a client resynchronises from a snapshot.
 func (s *session) handleResume(in resumeFrame) {
 	since := int64(0)
 	if in.Since != nil {
@@ -34,13 +40,13 @@ func (s *session) handleResume(in resumeFrame) {
 		s.enqueue(opsFrame{Type: FrameOps, Ops: []any{}, HasMore: false})
 		return
 	}
-	oldest, err := s.svc.store.oldestRetainedSeq(s.ctx, s.tableID, s.svc.now().Add(-s.limits.Retention))
+	oldest, err := s.svc.store.firstRetainedSeq(s.ctx, s.tableID)
 	if err != nil {
 		s.sendError("internal.error", "internal server error", "", nil)
 		return
 	}
 	if oldest <= 0 {
-		// Nothing was retained: the only honest answer is a snapshot.
+		// Nothing is retained: the only honest answer is a snapshot.
 		oldest = current + 1
 	}
 	if byCount := current - s.limits.ResumeMaxOps + 1; byCount > oldest {

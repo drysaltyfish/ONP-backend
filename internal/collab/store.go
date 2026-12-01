@@ -95,16 +95,17 @@ func (st *store) opsSince(ctx context.Context, tableID string, sinceSeq int64, l
 	return out, nil
 }
 
-// oldestRetainedSeq is the smallest sequence still inside the retention
-// window. Zero means the table has no operation old enough to keep.
-func (st *store) oldestRetainedSeq(ctx context.Context, tableID string, cutoff time.Time) (int64, error) {
+// firstRetainedSeq is the smallest sequence the operation log still holds. It
+// is the cleanup boundary: everything below it was removed by the retention
+// purge and cannot be replayed. Zero means the table has no operation at all.
+func (st *store) firstRetainedSeq(ctx context.Context, tableID string) (int64, error) {
 	if st.pool == nil {
 		return 0, nil
 	}
 	var oldest *int64
 	scanErr := st.pool.QueryRow(ctx,
-		"SELECT min(seq) FROM operations WHERE table_id=$1 AND created_at >= $2",
-		tableID, cutoff).Scan(&oldest)
+		"SELECT min(seq) FROM operations WHERE table_id=$1",
+		tableID).Scan(&oldest)
 	if _, err := db.One("operation", oldest, scanErr); err != nil {
 		return 0, err
 	}

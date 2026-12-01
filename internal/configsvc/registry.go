@@ -43,9 +43,10 @@ const (
 	KeyResumeMaxOps         = "collab.resume_max_ops"
 	KeyRetentionHours       = "collab.retention_hours"
 
-	KeyAuditRetentionDays = "audit.retention_days"
-	KeyRequestTimeout     = "request.timeout_seconds"
-	KeyAppCreatePolicy    = "app.create_policy"
+	KeyAuditRetentionDays   = "audit.retention_days"
+	KeyHistoryRetentionDays = "history.retention_days"
+	KeyRequestTimeout       = "request.timeout_seconds"
+	KeyAppCreatePolicy      = "app.create_policy"
 
 	// KeyImportFileBytes caps one multipart import upload. The upload route of
 	// the import slice reads it per request, so it is hot-updatable like the
@@ -117,12 +118,13 @@ func NewRegistry() *Registry {
 		limit(KeyQueueMessages, 256, 65_536),
 		limit(KeyQueueBytes, 1_048_576, 1_073_741_824),
 		limit(KeySnapshotChunkRecords, 1_000, 100_000),
-		limit(KeyResumeMaxOps, 100_000, 10_000_000),
+		limit(KeyResumeMaxOps, 10_000, 10_000_000),
 		limit(KeyRetentionHours, 168, 8_760),
 		limit(KeyImportFileBytes, 50*1024*1024, 1024*1024*1024),
 		count(KeyJobsWorkers, jobs.DefaultWorkers, 1, 64, false),
 		count(KeyJobsTenantConcurrency, jobs.DefaultTenantConcurrency, 1, 64, false),
 		{Key: KeyAuditRetentionDays, Type: TypeInt, Default: int64(180), Min: 1, Max: 3_650},
+		{Key: KeyHistoryRetentionDays, Type: TypeInt, Default: int64(180), Min: 1, Max: 3_650, TenantOverridable: true},
 		{Key: KeyRequestTimeout, Type: TypeInt, Default: int64(30), Min: 1, Max: 300},
 		{Key: KeyAppCreatePolicy, Type: TypeEnum, Default: "all_members", Enum: []string{"all_members", "tenant_admins"}, TenantOverridable: true},
 	}
