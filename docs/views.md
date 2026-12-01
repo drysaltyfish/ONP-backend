@@ -1,7 +1,7 @@
 # 表格视图（09）
 
 本文说明 `internal/views` 的接口、配置语义与已知取舍，对应工单
-`.scratch/m1-core/issues/09-grid-views.md`（F-VEW-001～005，M1 仅筛选/排序）。
+`FEATURES.md` §12「视图」（F-VEW-001～005，M1 仅筛选/排序）。
 
 ## 端点
 

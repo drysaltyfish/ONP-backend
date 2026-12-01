@@ -1,17 +1,17 @@
 # 测试策略
 
-本仓库的测试分四层，CI 每次提交都跑前两层与规格校验；后两层按里程碑逐步补齐。
+本仓库的测试分四层。CI 每次提交跑规格校验、单元测试与集成测试（测试进程内起 embedded-postgres）；契约层目前是各包的点状断言，路由与规格的双向差集按 ADR-0006 落地后转为强制门禁。
 
 | 层 | 范围 | 工具 | 门禁 |
 |---|---|---|---|
 | 规格校验 | `docs/api/openapi.yaml` 语法、`$ref` 完整性、操作完整性 | `scripts/validate_openapi.py` | 必须通过 |
 | 单元测试 | 纯函数：DSL→SQL 编译、字段校验、权限判定、合并算法 | `go test` | 必须通过，覆盖率 ≥ 70% |
-| 集成测试 | 真实 PostgreSQL：事务、约束、迁移、行级权限、协同序号 | `go test -tags=integration` + CI 的 PG service | 必须通过 |
-| 契约测试 | 实现与 OpenAPI 一致（路径/状态码/Schema） | 由 `docs/api/openapi.yaml` 驱动的表驱动用例 | M1 起 |
+| 集成测试 | 真实 PostgreSQL：事务、约束、迁移、行级权限、协同序号 | `go test`（每包 TestMain 起 embedded-postgres） | 必须通过 |
+| 契约测试 | 挂载路由与 `docs/api/openapi.yaml` 的双向差集 | `internal/app` 的差集用例 + `scripts/validate_openapi.py` | 落地后强制（ADR-0006） |
 
 ## 约定
 
-- 测试文件与被测代码同包，命名 `*_test.go`；集成测试加 `//go:build integration` 标签。
+- 测试文件与被测代码同包，命名 `*_test.go`；全部测试共用一个测试二进制，不使用构建标签。
 - 集成测试必须自建数据（唯一 tenant），结束清理；禁止依赖共享数据库状态。
 - 时间、随机数、ID 生成通过注入的接口获取，测试中用固定实现，保证可重放。
 - 协同相关的测试至少覆盖：并发写入同一单元格、断线后 `since=seq` 补齐、序号无空洞。
@@ -28,9 +28,15 @@
 
 ```bash
 make spec          # 校验 OpenAPI
-make test          # 单元测试
-DATABASE_URL=postgres://onp:onp@localhost:5432/onp_test?sslmode=disable \
-  go test -tags=integration ./...
+make test          # 全部测试（进程内 embedded-postgres）
+make test-race     # 竞态检测，需要 gcc
+```
+
+Windows 下 `make test-race` 需要先把 gcc 放进 PATH，例如 MSYS2 装在 D:/Programs/msys2 时：
+
+```bash
+export PATH="/d/Programs/msys2/ucrt64/bin:$PATH"
+CGO_ENABLED=1 go test -race ./internal/...
 ```
 
 ## 覆盖率门禁
