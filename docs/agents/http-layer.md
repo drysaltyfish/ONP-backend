@@ -78,6 +78,7 @@ body」，`ReadBody(r)` 是带 413 语义的整块读，`LimitedBody(r)` 是给�
 - 路径参数用 httpx.PathParam(r, name)，不再直接写 chi.URLParam。
 - 分页解析用 pagination.Offset(...) 或 pagination.Keyset(...)，用哪个由该资源支持的形态决定。不支持 cursor 的资源收到 cursor 必须返回 422 pagination.cursor_unsupported，不得静默按 offset 处理。分页语义属于 pagination 包，httpx 不吸收它。
 - 同时支持两种形态的资源用 `pagination.ForBoth`：请求带 cursor 走 keyset 入口，否则走 offset 入口，两者同时出现仍是 422 `validation.invalid`。响应统一由 `pagination.NewOffsetPage` / `NewKeysetPage` / `NewBothPage` / `NewItemsPage` 构造，不手写 `pagination.Page` 字面量。
+- 默认页大小随租户上限收敛：不带 `limit` 的请求取 `min(pagination.DefaultSize, 有效上限)`，不判上限；只有请求显式传入的 `limit` 超过有效上限才是 422 `limit.page_size_exceeded`（`details.current`/`details.limit` 分别是请求值与有效上限）。所以租户下调 `limit.page_size` 不得让不带 `limit` 的列表请求失败。
 
 ## 6. 迁移状态（最终态）
 

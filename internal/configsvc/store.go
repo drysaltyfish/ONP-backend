@@ -250,8 +250,8 @@ func (s *store) apply(ctx context.Context, tx pgx.Tx, in applyInput) (applyResul
 			Action:       in.Action,
 			ResourceType: "config",
 			ResourceID:   in.Scope + "/" + in.TenantID,
-			Before:       changeMap(changes, true),
-			After:        changeMap(changes, false),
+			Before:       changeSummary(changes, in.Scope, in.TenantID, version, true),
+			After:        changeSummary(changes, in.Scope, in.TenantID, version, false),
 			RequestID:    in.RequestID,
 			At:           in.Now,
 		}
@@ -321,14 +321,29 @@ func diffValues(before, after map[string]any) []Change {
 
 func equalValue(a, b any) bool { return reflect.DeepEqual(a, b) }
 
-func changeMap(changes []Change, before bool) map[string]any {
-	out := map[string]any{}
-	for _, c := range changes {
+// changeSummary renders the audit-visible shape of one configuration write.
+// The action whitelist (audit/actions.go) only admits fixed metadata names, so
+// the concrete key/value pairs travel under details: the whitelist keeps
+// filtering the top level, where the sensitive-key backstop and the "only
+// explainable members" rule live, while an operator can still read what the
+// write changed. version is the version this write created, i.e. the same
+// fact config_versions records.
+func changeSummary(changes []Change, scope, tenantID string, version int64, before bool) map[string]any {
+	keys := make([]string, 0, len(changes))
+	details := make(map[string]any, len(changes))
+	for _, change := range changes {
+		keys = append(keys, change.Key)
 		if before {
-			out[c.Key] = c.Before
+			details[change.Key] = change.Before
 		} else {
-			out[c.Key] = c.After
+			details[change.Key] = change.After
 		}
 	}
-	return out
+	return map[string]any{
+		"scope":        scope,
+		"scope_id":     tenantID,
+		"changed_keys": keys,
+		"version":      version,
+		"details":      details,
+	}
 }

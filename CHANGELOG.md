@@ -31,6 +31,7 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 - 产物下载统一为 `GET /v1/artifacts/{id}/content`（不再有按业务资源的下载 URL）；审计导出新增异步形态。
 - `make milestone-check` 聚合 spec / harness ratchet / conventions / history / vet，作为 milestone 收尾闸门。
 - harness ratchet 在 M2 收尾按实测重新冻结：support 153,600 B（实测 153,015 B）、construction seams 32（实测 32）。
+- 规格裁决：F-COL-002 原先「`base_version` 落后 → 返回 `conflict` 并附当前值、不覆盖」的验收被 F-COL-006 取代（最后写入者胜），`conflict` 帧只保留 `record_deleted` 与 `base_version_ahead`；客户端改用 `op_applied.previous_value` 与审计前值提示覆盖（见 FEATURES §11 F-COL-002 的裁决句）。
 
 ### Fixed
 
