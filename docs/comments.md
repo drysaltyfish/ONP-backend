@@ -83,6 +83,13 @@
 `details.limit` 是上限。计数与插入在记录行锁内完成，两个并发发表不会同时越过上限；
 被拒的请求既不留评论行也不留审计行。
 
+单条评论的提及额度 **50**（`limit.mentions_per_comment`，可按租户覆盖）。额度按**解析
+成本**计数，而不是按 `mentions[]` 的长度：`mentions[]` 里每个 ID 占一个额度，群组再把
+它展开出的每个成员各占一个额度（一个群组 ID + 30 名成员 = 31 个额度）。超过额度返回
+422 `limit.mention_count_exceeded`，`details.current` 是计数到超限为止的额度（已给的
+ID 数，或 ID 数加上已展开的成员数），`details.limit` 是上限。判定在写入事务之前完成：
+被拒的请求不留评论行、提及行、通知行与审计行，也不会为超限的 ID 做身份读或记录读。
+
 ## 提及与通知（M2-13）
 
 评论正文里的 @ 是**文本**，`mentions[]` 是它的**结构化形式**：只接受用户 ID 与组 ID。
@@ -95,7 +102,9 @@
   当且仅当至少一名成员被通知时 `notified=true`；
 - 作者提及自己不产生通知（`notified=false`）；
 - 主体不存在、跨租户、已禁用 → 不写 mention 行、不通知、也不报错，正文与 `mentions[]`
-  原样保留，避免评论端点变成账号存在性探针。
+  原样保留，避免评论端点变成账号存在性探针；
+- 提及额度（见「上限」）在解析之前判定，超限是**整条评论**的 422：不做部分投递，
+  也不会因为多出来的 ID 恰好不存在而放行。
 
 `mentions` 与 `notifications` 都在评论事务内写入：评论、提及、通知一起提交或一起回滚。
 迁移见 `0017_notifications.sql`。
@@ -105,7 +114,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/v1/notifications` | 只返回调用者本人的通知，`{items,total}`，offset 分页；`unread_only=true` 过滤未读，其 `total` 即未读数 |
-| POST | `/v1/notifications:read` | body `{ids[]}` → 204；幂等（已读行保留首次 `read_at`，不写第二条审计） |
+| POST | `/v1/notifications:read` | body `{ids[]}` → 204；幂等（已读行保留首次 `read_at`，不写第二条审计）；单次最多 `limit.batch_size` 个 ID，超限 422 `limit.batch_size_exceeded` 且一条都不翻 |
 
 通知只对本人可见：他人的、跨租户的与不存在的 id 一律 404 `resource.not_found`，
 不会泄露通知是否存在。评论软删不删除通知（历史可查），列表用 `resource_deleted=true`
@@ -119,15 +128,18 @@
 软删除保留行，因此审计条目始终能指回被删除的评论。
 
 提及与收件箱另有两个 action：`comment.mention`（每个主体一条，`notified` 记录是否通知，
-因此「无读权限」本身也是可审计事实）与 `notification.read`（每行一条，只在实际把未读翻成
-已读时写，重复标记不产生第二条）。
+因此「无读权限」本身也是可审计事实）与 `notification.read`（**一次调用一条**，摘要里是
+这一批翻成已读的条数 `count`：审计的事实是「这个调用者读了这一批」，逐条落行会让最高频
+的低价值写成为审计表最大的生产者；只在实际翻动过未读时写，重复标记不产生第二条）。
 
 ## 错误码
 
 | 码 | HTTP | 场景 |
 |---|---|---|
 | `comment.not_found` | 404 | 评论不存在、已删、跨租户，或所属记录对调用者不可见 |
+| `limit.batch_size_exceeded` | 422 | 一次已读请求的 `ids` 超过 `limit.batch_size` |
 | `limit.comment_count_exceeded` | 409 | 单记录活跃评论超过 1,000 |
+| `limit.mention_count_exceeded` | 422 | 单条评论的提及额度（含群组成员展开）超过 `limit.mentions_per_comment` |
 | `perm.denied` | 403 | 缺 `comment:create`，或非作者且无 `comment:manage` |
 | `resource.not_found` | 404 | 记录不存在、已删、跨租户，或落在行谓词之外 |
 | `validation.invalid` | 422 | 正文为空/超长、`field_id` 不是活跃字段、`parent_id` 非法 |
@@ -142,3 +154,8 @@
   当前不做。
 - **评论未读/线程折叠不做**：`resolved_at` 只表示解决标记；通知未读在收件箱里，
   评论级的未读与订阅属 M4。
+- **已读上限复用 `limit.batch_size`**：收件箱不另立一个批量键，租户改批量上限时两个
+  入口一起收敛；代价是一次已读最多 1,000 个 ID，超过就只能分多次调用。
+- **提及额度按成本而不是按条数**：一个群组 ID 可能代表上百名成员，所以额度按「ID 数 +
+  展开成员数」计；这也是为什么它不沿用 `limit.batch_size`（1,000 对一次提及的解析成本
+  来说太高）。
