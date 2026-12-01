@@ -49,6 +49,11 @@ type Deps struct {
 	Config *configsvc.Service
 	// Records is the read pipeline of ticket 08.
 	Records RecordReader
+	// Sink receives the committed view changes of the configuration channel
+	// (ticket 12). Absent in tools and in the package tests that do not need
+	// the channel; SetEventSink installs it after construction because the
+	// collaboration channel is built after this service.
+	Sink EventSink
 }
 
 // Service is the table view service.
@@ -61,6 +66,7 @@ type Service struct {
 	policy  *policy.Service
 	config  *configsvc.Service
 	records RecordReader
+	sink    EventSink
 }
 
 // New builds the service with production defaults for anything omitted.
@@ -74,7 +80,7 @@ func New(d Deps) *Service {
 	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
 	return &Service{
 		pool: d.Pool, log: log, clock: clk, ids: ids, auditor: auditor,
-		policy: d.Policy, config: d.Config, records: d.Records,
+		policy: d.Policy, config: d.Config, records: d.Records, sink: d.Sink,
 	}
 }
 
@@ -328,6 +334,10 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 	if err != nil {
 		return View{}, err
 	}
+	// The broadcast describes the committed state, not the request: the new
+	// version and the whole stored configuration (ticket 12, D2.9).
+	located.view = updated
+	s.publishView(ctx, s.viewEvent(EventViewOp, located, reqctx.UserID(ctx)))
 	return updated, nil
 }
 
@@ -380,6 +390,9 @@ func (s *Service) Delete(ctx context.Context, viewID string) error {
 	if _, err := db.One("view", View{}, txErr); err != nil {
 		return err
 	}
+	// A deleted view keeps the version it had; the frame only tells the clients
+	// that their copy is gone (D2.9).
+	s.publishView(ctx, s.viewEvent(EventViewDeleted, located, reqctx.UserID(ctx)))
 	return nil
 }
 
@@ -487,6 +500,13 @@ func (s *Service) readPage(ctx context.Context, located viewContext, params Page
 		return Page{}, errs.Internal(errors.New("views: the record read pipeline is not configured"))
 	}
 	plan := effectiveRead(located.fields, located.view.Type, located.view.Config)
+	// A whitelist entry whose principal was deleted degrades the view to its
+	// surviving audience; the read keeps working and reports what to repair.
+	whitelistWarnings, err := s.subjectWarnings(ctx, located)
+	if err != nil {
+		return Page{}, err
+	}
+	plan.Warnings = append(plan.Warnings, whitelistWarnings...)
 	if len(plan.Group) > 0 && params.Cursor != "" {
 		// A grouped read is offset-only: the keyset tuple would have to carry the
 		// group dimensions, and the summary describes the whole scope, so a cursor
@@ -605,33 +625,37 @@ func (s *Service) now() time.Time { return s.clock.Now().UTC() }
 // visibleTo reports whether a caller may see a view: a personal view is only
 // visible to its creator, a restricted view to its creator and the subjects of
 // its whitelist, a public view to every caller that may read views of the
-// table. A stored whitelist never changes the personal rule (D2.5).
+// table. A stored whitelist never changes the personal rule (D2.5). The rule
+// itself is visibleToAudience, so a read and a published frame answer the same
+// question from the same data.
 func visibleTo(view View, subjects []Subject, sub policy.Subject) bool {
-	switch view.Visibility {
-	case VisibilityPersonal:
-		return view.CreatedBy != nil && *view.CreatedBy == sub.UserID
-	case VisibilityRestricted:
-		if view.CreatedBy != nil && *view.CreatedBy == sub.UserID {
-			return true
-		}
-		for _, subject := range subjects {
-			switch subject.Type {
-			case SubjectUser:
-				if subject.ID == sub.UserID {
-					return true
-				}
-			case SubjectGroup:
-				for _, groupID := range sub.GroupIDs {
-					if groupID == subject.ID {
-						return true
-					}
-				}
-			}
-		}
-		return false
-	default:
-		return true
+	return visibleToAudience(audienceOf(viewContext{view: view, subjects: subjects}), sub)
+}
+
+// subjectWarnings reports the whitelist entries of a restricted view whose
+// principal no longer exists (D2.9). The view keeps serving its surviving
+// audience: a deleted group simply matches nobody, so the view degrades to its
+// creator and to the entries that still exist instead of failing the read.
+func (s *Service) subjectWarnings(ctx context.Context, located viewContext) ([]Warning, error) {
+	if located.view.Visibility != VisibilityRestricted {
+		return nil, nil
 	}
+	var out []Warning
+	for _, subject := range located.subjects {
+		exists, err := subjectExists(ctx, s.pool, located.view.TenantID, subject.Type, subject.ID)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			continue
+		}
+		out = append(out, Warning{
+			Field: subject.ID, Code: WarningSubjectDeleted,
+			Message: "the shared " + string(subject.Type) +
+				" no longer exists; the view degrades to its creator and its surviving subjects",
+		})
+	}
+	return out, nil
 }
 
 // requireVisible turns a hidden view into the error of its visibility: a

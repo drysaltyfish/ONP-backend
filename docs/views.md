@@ -224,6 +224,32 @@
      权限不会因此放宽（D8.3）。
 - 撤销/过期即时生效：每个共享请求都查令牌行，没有授权缓存窗口。
 
+## 配置协同（12）
+
+视图配置变更是**独立版本空间**的实时事件（spec D2.9/D5.6），协议细节见
+`docs/api/collab-protocol.md`「视图配置通道」：
+
+| 事项 | 规则 |
+|---|---|
+| 发布点 | `PATCH /v1/views/{id}`、`PATCH /v1/views/{id}/form`、`DELETE /v1/views/{id}` 提交后 |
+| 帧 | `view_op{view_id, table_id, version, config, actor_id, at}`、`view_deleted{view_id, table_id, version, actor_id, at}` |
+| 载荷 | **整份** `Config`（含表单小节、分组、字段列表），不是增量 |
+| 版本 | `views.version` 是唯一序号；PATCH 的 `version` 不匹配仍 409 `view.version_conflict`，且不广播 |
+| 不占表序号 | 不写 `operations`、不推进表 `seq`、不进入记录 `resume` 游标 |
+| 可见性 | 只投递给对该视图有 `view:read` 且能看见它的订阅者；依据是提交时捕获的可见性快照（含白名单） |
+| 补齐 | **快照一致**：服务端不重放视图事件，客户端重连后拉 `GET /v1/views/{id}` 覆盖本地 |
+| 背压 | 复用连接限额；视图帧可丢弃（补齐靠快照），丢弃不影响记录 `seq` |
+
+写入串行化与审计不变：变更仍在同一事务里对表行加锁、递增 `version` 并写 `view.update`；
+广播在提交之后发出，发布失败只记告警、不回滚。
+
+接缝（装配根负责连接两侧，`internal/views` 不依赖 `internal/collab`）：
+
+- `views.Deps.Sink` / `SetEventSink(views.EventSink)`：提交后发布 `ViewEvent`
+  （`EventViewOp` / `EventViewDeleted`，带 `Audience` 快照）；
+- `(*views.Service).CanReceiveView(ctx, tenantID, userID, tableID, viewID, audience)`：
+  频道投递前的 `view:read` + 可见性判定，任何错误一律 false（fail closed）。
+
 ## 降级（warnings）
 
 视图配置引用的字段被删除或类型改变后，取数**不失败**，而是降级并给出 `warnings[]`：
@@ -239,6 +265,7 @@
 | 类型专属小节字段类型不再是 `date` | 该小节忽略 | `view.config_degraded` |
 | `form.fields` 条目指向已删字段 | 条目丢弃（表单读与记录取数都报告） | `view.field_deleted` |
 | `form.fields` 条目要求必填但类型不再可必填 | 视作非必填 | `view.config_degraded` |
+| `restricted` 视图的白名单主体（用户/组）被删除 | 退化为「创建者 + 仍存在的主体」可见；**不**变成 public（12 号票） | `view.subject_deleted`（`field` 是主体 id） |
 
 每个字段最多一条 warning（同一字段被多个小节引用只报一次）。修复方式是用 PATCH 覆盖对应小节，
 修复后取数恢复分组且不再产生 warning。
@@ -306,6 +333,8 @@ viewsSvc := views.New(views.Deps{
     Policy: policySvc, Config: cfgSvc, Records: querySvc,
 })
 dataSvc.SetHooks(viewsSvc.Hooks()) // 默认视图 + 重排联动，必须在开始服务前调用
+// 视图配置协同（12）：collab 频道建好后接上两个方向，views 不 import collab
+wireViewCollab(viewsSvc, collabSvc) // SetViewAccess(...) + SetEventSink(...)
 // mount: viewsSvc.Mount(v1)
 ```
 
@@ -322,7 +351,7 @@ dataSvc.SetHooks(viewsSvc.Hooks()) // 默认视图 + 重排联动，必须在开
   可能使计数与当页行短暂不一致（行谓词与可读性始终一致）。
 - 记录负载是 JSON 对象，字段顺序由 `config.fields` 表达，响应里不重复发送顺序信息。
 - 视图配置只有 PATCH，没有「重置为默认」；客户端可发送完整小节覆盖。
-- 视图配置协同为 12 号票；共享与视图级权限见「共享与视图级权限」。
+- 视图配置协同见「配置协同（12）」；共享与视图级权限见「共享与视图级权限」。
 - restricted 视图的管理操作同样要求可见：非白名单的 `view:manage` 持有者看不到该视图，
   因而也不能改它的共享（只有创建者与白名单主体可以）；个人视图的管理仍只归创建者。
 - 共享令牌没有「列出已签发令牌」的端点：撤销需要创建响应里的 `id`；令牌到期后仍保留行。
