@@ -12,6 +12,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
@@ -54,9 +55,19 @@ func RegisterFieldType(reg *fieldtype.Registry) error {
 	})
 }
 
-// Install registers link in the process-wide registry. Root composition calls
-// it exactly once; tests that build their own registry use RegisterFieldType.
-func Install() error { return RegisterFieldType(fieldtype.Default()) }
+// Install registers link in the process-wide registry exactly once. Root
+// composition calls it before every service build, so a process that builds
+// several graphs (tests) may call it repeatedly: later calls are no-ops.
+// Tests that build their own registry use RegisterFieldType.
+func Install() error {
+	installOnce.Do(func() { installErr = RegisterFieldType(fieldtype.Default()) })
+	return installErr
+}
+
+var (
+	installOnce sync.Once
+	installErr  error
+)
 
 // TargetTableID returns the configured target table of a link field.
 func TargetTableID(field data.Field) (string, bool) {
