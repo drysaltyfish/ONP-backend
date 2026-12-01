@@ -7,6 +7,7 @@
 - Base URL：`/v1`；所有资源 ID 为 ULID，路径表达层级归属。
 - 请求/响应均为 `application/json; charset=utf-8`（审计 CSV 导出除外）。
 - 写请求带 `Idempotency-Key` 时，24 小时内相同键返回首次结果。
+  - 指纹是 method + path + body。不缓冲的 body（multipart 上传、stream）以声明的 `Content-Length` 参与指纹，不做内容哈希；chunked 上传（`Content-Length: -1`）完全不区分内容，同 Key 的第二次上传会拿到第一次的任务，而不是 `idempotency.key_reused`。
 - 未知路径返回 `resource.not_found`，方法不允许返回 `method.not_allowed`。
 
 ## 2. 认证

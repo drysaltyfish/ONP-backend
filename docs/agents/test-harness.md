@@ -51,6 +51,8 @@
 
 度量由 `go run ./scripts/harnessmetrics` 给出，CI 在 `test` 作业里执行；本地用 `make harness`。度量口径固定在这里，改口径必须同时改脚本与本文件。
 
+`-report` 只用于看数字（逐包 support 与每处 seam 的理由），门禁必须不带 `-report` 跑：带它时脚本吞掉 FAIL 的判定、仍然打印 OK 并以 0 退出。
+
 ### 指标定义
 
 | 指标 | 定义 | 门槛 |
