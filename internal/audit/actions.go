@@ -196,7 +196,9 @@ func DefaultRegistry() *Registry {
 		// audit fact of an @ that the recipient could not read; the notification
 		// read event names the row it flipped.
 		ActionSpec{Name: "comment.mention", ResourceType: "comment", Fields: []string{"table_id", "record_id", "principal_type", "principal_id", "notified"}},
-		ActionSpec{Name: "notification.read", ResourceType: "notification", Fields: []string{"kind"}},
+		// The read event is one row per call for the batch it flipped (ticket 19):
+		// the summary keeps the size of that batch, not the kind of each row.
+		ActionSpec{Name: "notification.read", ResourceType: "notification", Fields: []string{"count"}},
 		// M2 ticket 08 appends the history restore action here. A restore always
 		// acts on a table (a record restore is a replay of one of its rows), so the
 		// resource is the table and the summary names the replayed target and the

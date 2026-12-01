@@ -18,6 +18,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -122,16 +124,21 @@ func newM2RunWith(t *testing.T, acceptanceClock *m2Clock) *m2Run {
 	// The acceptance run is a demonstration, not a load test: the per-user token
 	// bucket of the rate limiter would pace the eight steps. Raising it keeps the
 	// run deterministic without touching the pipeline it exercises.
-	run.owner.liftRateLimit()
+	run.liftRateLimit()
 	return run
 }
 
-// liftRateLimit raises the request rates of the accepted tenant.
-func (c *m2Client) liftRateLimit() {
-	c.t.Helper()
-	c.do(http.MethodPut, "/v1/admin/limits", map[string]any{
+// liftRateLimit raises the request rates of the accepted tenant. A tenant
+// override may only lower the global value, so the platform ceiling goes up to
+// the same levels first (ticket 16); the values stay exactly what the
+// acceptance run needs instead of being trimmed to the smallest legal number.
+func (r *m2Run) liftRateLimit() {
+	r.t.Helper()
+	limits := map[string]any{
 		"limit.rate_user": 5_000, "limit.rate_tenant": 10_000,
-	}).must(http.StatusNoContent)
+	}
+	r.platform.do(http.MethodPut, "/v1/admin/limits", limits).must(http.StatusNoContent)
+	r.owner.do(http.MethodPut, "/v1/admin/limits", limits).must(http.StatusNoContent)
 }
 
 // anonymous returns a client without credentials, for the login endpoint.
@@ -492,9 +499,6 @@ func (c *m2Client) textPeerWith(tableID string, doc *crdt.Doc, sv []byte) *m2Tex
 		c.t.Fatalf("dial the collaboration channel: %v", err)
 	}
 	c.t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
-		c.t.Fatalf("set the read deadline: %v", err)
-	}
 	peer := &m2TextPeer{t: c.t, conn: conn, doc: doc, sv: sv}
 	peer.next("hello")
 	return peer
@@ -510,6 +514,9 @@ func (p *m2TextPeer) next(types ...string) map[string]any {
 		want[typ] = struct{}{}
 	}
 	for {
+		if err := p.conn.SetReadDeadline(time.Now().Add(m2FrameBudget(10 * time.Second))); err != nil {
+			p.t.Fatalf("arm the read deadline: %v", err)
+		}
 		_, data, err := p.conn.ReadMessage()
 		if err != nil {
 			p.t.Fatalf("read the collaboration channel (want %v): %v", types, err)
@@ -523,6 +530,31 @@ func (p *m2TextPeer) next(types ...string) map[string]any {
 			return frame
 		}
 	}
+}
+
+// m2FrameBudget is the read budget of one collaboration frame, and it repeats
+// internal/collab's rule on purpose: same number, same explanation.
+//
+// `go test ./...` runs with the default -p = GOMAXPROCS, so up to GOMAXPROCS
+// test binaries run at once and each of them starts its own PostgreSQL server.
+// A frame's arrival time is set by that load, not by the protocol, so a flat
+// deadline turns a busy machine into a red gate. This test used to arm the
+// socket once at dial with 60s and never refresh it: the whole connection — the
+// hello, three operations, the REST reads between them and the reconnect — had
+// to finish inside one 60s window, and at b521874 `go test ./...` caught it at
+// 65.4s. Arming per read makes the budget mean what the assertion means (one
+// frame), and scaling it by GOMAXPROCS makes it track the gate's own load.
+//
+// ONP_COLLAB_WAIT_TIMEOUT overrides it for a slower machine or a hand-picked -p.
+func m2FrameBudget(base time.Duration) time.Duration {
+	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			panic("ONP_COLLAB_WAIT_TIMEOUT must be a positive duration, got " + raw)
+		}
+		return parsed
+	}
+	return base * time.Duration(max(1, runtime.GOMAXPROCS(0)))
 }
 
 // absorb integrates the text delta of an op broadcast into the local document.

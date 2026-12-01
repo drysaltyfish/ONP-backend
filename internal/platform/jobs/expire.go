@@ -49,7 +49,8 @@ func (s *Service) Expire(ctx context.Context) (ExpireResult, error) {
 
 // recoverLeases requeues (or fails) the running jobs whose lease expired. A job
 // with attempts left goes back to pending so another worker runs it; a job at
-// its attempt limit is failed, because it will never be claimed again.
+// its attempt limit is failed, because it will never be claimed again. Both
+// writes carry the sweep predicate, so a lease renewed in the meantime wins.
 func (s *Service) recoverLeases(ctx context.Context, now time.Time, result *ExpireResult) error {
 	jobs, err := listExpiredLeases(ctx, s.pool, now, sweepBatch)
 	if err != nil {
@@ -57,7 +58,7 @@ func (s *Service) recoverLeases(ctx context.Context, now time.Time, result *Expi
 	}
 	for _, job := range jobs {
 		if job.Attempt < job.MaxAttempts {
-			requeued, ok, err := requeueJob(ctx, s.pool, job.ID, StatusRunning)
+			requeued, ok, err := requeueJob(ctx, s.pool, job.ID, now)
 			if err != nil {
 				return err
 			}
@@ -69,14 +70,14 @@ func (s *Service) recoverLeases(ctx context.Context, now time.Time, result *Expi
 				"job_id", requeued.ID, "attempt", requeued.Attempt, "max_attempts", requeued.MaxAttempts)
 			continue
 		}
-		set := finishSet{
-			Progress: 100, Phase: "failed", FinishedAt: now,
+		outcome := Outcome{
+			Status: StatusFailed, Progress: 100, Phase: "failed", FinishedAt: now,
 			Error: &JobError{
 				Code:    "job.lease_expired",
 				Message: "the worker stopped renewing the job lease",
 			},
 		}
-		finished, err := s.finishSweep(ctx, job, StatusFailed, set)
+		finished, err := s.finishExpired(ctx, job, now, outcome)
 		if err != nil {
 			return err
 		}
@@ -97,15 +98,23 @@ func (s *Service) expirePendingJobs(ctx context.Context, now time.Time, result *
 		return err
 	}
 	for _, job := range jobs {
-		set := finishSet{
-			Progress: job.Progress, Phase: "expired", FinishedAt: now,
-			Error: &JobError{Code: "job.expired", Message: "the job expired before it ran"},
-		}
-		finished, err := s.finishSweep(ctx, job, StatusExpired, set)
+		expired := false
+		err := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			updated, ok, err := expirePending(ctx, tx, job.ID, now)
+			if err != nil || !ok {
+				return err
+			}
+			expired = true
+			return s.auditor.Record(ctx, tx, ports.AuditEvent{
+				TenantID: job.TenantID, ActorID: job.CreatedBy,
+				Action: auditAction(updated.Status), ResourceType: "job", ResourceID: updated.ID,
+				After: auditPayload(updated, updated.Error),
+			})
+		})
 		if err != nil {
 			return err
 		}
-		if finished {
+		if expired {
 			result.ExpiredJobs++
 		}
 	}
@@ -121,20 +130,25 @@ func isExportArtifact(kind ArtifactKind) bool {
 
 // expireArtifacts closes the download window of the artifacts past their
 // retention. The row is kept (with its deletion stamp) so the endpoint can
-// answer 410 instead of 404; the bytes are removed.
+// answer 410 instead of 404; the bytes are removed. Removing the bytes and
+// stamping the row are one step: a removal that fails rolls the stamp back, so
+// the next sweep retries instead of leaving an orphan file nothing ever sees
+// again. The row stays 410 in the meantime because expires_at is already past.
 func (s *Service) expireArtifacts(ctx context.Context, now time.Time, result *ExpireResult) error {
 	artifacts, err := listExpiredArtifacts(ctx, s.pool, now, sweepBatch)
 	if err != nil {
 		return err
 	}
 	for _, artifact := range artifacts {
-		var expired Artifact
+		expired := false
 		err := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			row, ok, err := markArtifactDeleted(ctx, tx, artifact.ID, now)
-			if err != nil || !ok {
+			if err := removeFile(artifact.storagePath); err != nil {
 				return err
 			}
-			expired = row
+			if _, ok, err := markArtifactDeleted(ctx, tx, artifact.ID, now); err != nil || !ok {
+				return err
+			}
+			expired = true
 			if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 				TenantID: artifact.TenantID,
 				Action:   "artifact.expire", ResourceType: "artifact", ResourceID: artifact.ID,
@@ -156,18 +170,37 @@ func (s *Service) expireArtifacts(ctx context.Context, now time.Time, result *Ex
 			})
 		})
 		if err != nil {
-			return err
-		}
-		if expired.ID == "" {
+			// One artifact that cannot be removed must not stop the rest of the
+			// sweep; the row is untouched, so the next pass tries again.
+			s.log.ErrorContext(ctx, "failed to remove an expired artifact file; the next sweep retries",
+				"artifact_id", artifact.ID, "error", err)
 			continue
 		}
-		if err := removeFile(artifact.storagePath); err != nil {
-			s.log.WarnContext(ctx, "failed to remove an expired artifact file",
-				"artifact_id", artifact.ID, "error", err)
+		if expired {
+			result.ExpiredArtifacts++
 		}
-		result.ExpiredArtifacts++
 	}
 	return nil
+}
+
+// finishExpired applies the terminal state of an attempt the sweep recovered,
+// with its audit entry. The write carries the sweep predicate, so a lease
+// renewed after the sweep read it is left running.
+func (s *Service) finishExpired(ctx context.Context, job Job, now time.Time, outcome Outcome) (bool, error) {
+	finished := false
+	err := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		updated, ok, err := finishExpiredJob(ctx, tx, job.ID, now, outcome)
+		if err != nil || !ok {
+			return err
+		}
+		finished = true
+		return s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: job.TenantID, ActorID: job.CreatedBy,
+			Action: auditAction(outcome.Status), ResourceType: "job", ResourceID: updated.ID,
+			After: auditPayload(updated, outcome.Error),
+		})
+	})
+	return finished, err
 }
 
 // purgeJobs deletes the job records past their retention, with the artifact
@@ -188,35 +221,13 @@ func (s *Service) purgeJobs(ctx context.Context, now time.Time, result *ExpireRe
 		}
 		for _, path := range paths {
 			if err := removeFile(path); err != nil {
-				s.log.WarnContext(ctx, "failed to remove the artifact of a purged job",
+				s.log.ErrorContext(ctx, "failed to remove the artifact of a purged job",
 					"job_id", id, "error", err)
 			}
 		}
 		result.DeletedJobs++
 	}
 	return nil
-}
-
-// finishSweep applies a terminal transition the sweep decided on, with its
-// audit entry, and reports whether the row was still in the expected state.
-func (s *Service) finishSweep(ctx context.Context, job Job, status Status, set finishSet) (bool, error) {
-	if !canTransition(job.Status, status) {
-		return false, nil
-	}
-	finished := false
-	err := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		updated, ok, err := finishJob(ctx, tx, job.ID, job.Status, status, set)
-		if err != nil || !ok {
-			return err
-		}
-		finished = true
-		return s.auditor.Record(ctx, tx, ports.AuditEvent{
-			TenantID: job.TenantID, ActorID: job.CreatedBy,
-			Action: auditAction(status), ResourceType: "job", ResourceID: updated.ID,
-			After: auditPayload(updated, set.Error),
-		})
-	})
-	return finished, err
 }
 
 // maintenanceLoop runs the sweep on a timer until the service stops.

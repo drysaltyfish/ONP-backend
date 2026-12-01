@@ -100,7 +100,7 @@ func (p *textPeer) sendOp(t *testing.T, opID, recordID, fieldID string, baseVers
 // of the frames it reads on the way.
 func (p *textPeer) waitApplied(t *testing.T, opID string) frame {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(wait)
 	for {
 		f, err := p.next(time.Until(deadline))
 		if err != nil {
@@ -116,7 +116,7 @@ func (p *textPeer) waitApplied(t *testing.T, opID string) frame {
 // waitSync waits for the answer of a text_state request.
 func (p *textPeer) waitSync(t *testing.T) frame {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(wait)
 	for {
 		f, err := p.next(time.Until(deadline))
 		if err != nil {
@@ -152,7 +152,7 @@ func (p *textPeer) syncText(t *testing.T, recordID, fieldID string) frame {
 // broadcasts of other activity on the table.
 func (p *textPeer) waitRefusal(t *testing.T) frame {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(wait)
 	for {
 		f, err := p.next(time.Until(deadline))
 		if err != nil {
@@ -193,7 +193,7 @@ func storedText(t *testing.T, h *harness, recordID, fieldID string) string {
 // the delta is durable.
 func (h *harness) eventually(t *testing.T, want int, query string, args ...any) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(wait)
 	for {
 		got := h.countRows(query, args...)
 		if got == want {
@@ -209,7 +209,7 @@ func (h *harness) eventually(t *testing.T, want int, query string, args ...any) 
 // eventuallyValue polls a scalar query until it reaches want.
 func (h *harness) eventuallyValue(t *testing.T, want int64, query string, args ...any) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(wait)
 	for {
 		var got int64
 		if err := h.pool.QueryRow(t.Context(), query, args...).Scan(&got); err != nil {

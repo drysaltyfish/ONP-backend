@@ -228,6 +228,19 @@ func (h *harness) artifact(id string) artifactRecord {
 	return record
 }
 
+// artifactRows counts the stored rows of one artifact id. A missing row is a
+// count of zero, not a test failure, because "the row is gone" is the fact some
+// cases assert.
+func (h *harness) artifactRows(id string) int {
+	h.t.Helper()
+	var total int
+	if err := h.stack.Pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM job_artifacts WHERE id=$1`, id).Scan(&total); err != nil {
+		h.t.Fatalf("count artifact %s: %v", id, err)
+	}
+	return total
+}
+
 // fileExists reports whether a path exists.
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
