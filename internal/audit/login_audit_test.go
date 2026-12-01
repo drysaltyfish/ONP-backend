@@ -3,22 +3,11 @@ package audit_test
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/bitnp/onp-backend/internal/audit"
-	"github.com/bitnp/onp-backend/internal/identity"
-	"github.com/bitnp/onp-backend/internal/platform/clock"
-	"github.com/bitnp/onp-backend/internal/platform/config"
-	"github.com/bitnp/onp-backend/internal/platform/httpx"
-	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/testutil"
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -34,47 +23,22 @@ type loginAuditRow struct {
 
 // TestLoginAttemptsAreAudited proves the login path persists auth.login and
 // auth.login_failed through the AuditSink in the same transaction that records
-// the attempt, and that neither summary carries the password.
+// the attempt, and that neither summary carries the password. The Stack
+// supplies the production identity + audit graph and the server.
 func TestLoginAttemptsAreAudited(t *testing.T) {
-	pool := testutil.Pool(t)
+	stack := testutil.NewStackWith(t, testutil.StackOptions{})
 	ctx := context.Background()
-	clk := &clock.Fixed{T: time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)}
-	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	auditSvc := audit.New(audit.Deps{Pool: pool, Clock: clk, Log: log})
-	t.Cleanup(auditSvc.Close)
-	signer, err := identity.NewSigner([]byte(strings.Repeat("k", 40)))
-	if err != nil {
-		t.Fatalf("signer: %v", err)
-	}
-	ident := identity.New(identity.Deps{
-		Pool: pool, Clock: clk, Signer: signer, Hasher: identity.FastPasswordHasher(),
-		Audit: auditSvc, Log: log,
-	})
-	if _, err := ident.Bootstrap(ctx, "root-admin", "root@example.test", "root-secret-123"); err != nil {
+	if _, err := stack.Runtime.Identity.Bootstrap(ctx, "root-admin", "root@example.test", "root-secret-123"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	srv := server.New(server.Deps{
-		Config:        config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20},
-		Log:           log,
-		Pool:          pool,
-		Authenticator: ident.Authenticator(),
-		Audit:         auditSvc,
-		Alert:         auditSvc,
-		PublicPaths:   httpx.Routes(ident.Routes()).PublicPaths(),
-		Mount: func(v1 chi.Router) {
-			httpx.Mount(v1, ident.Routes())
-		},
-	})
-	ts := httptest.NewServer(srv.Handler)
-	t.Cleanup(ts.Close)
 
-	ok := stackRequest(t, ts, http.MethodPost, "/v1/auth/login", "",
+	ok := stackRequest(t, stack.Server, http.MethodPost, "/v1/auth/login", "",
 		map[string]any{"username": "root-admin", "password": "root-secret-123"},
 		map[string]string{"X-Request-Id": "req-login-ok"})
 	if ok.status != http.StatusOK {
 		t.Fatalf("login status = %d body=%s", ok.status, ok.raw)
 	}
-	bad := stackRequest(t, ts, http.MethodPost, "/v1/auth/login", "",
+	bad := stackRequest(t, stack.Server, http.MethodPost, "/v1/auth/login", "",
 		map[string]any{"username": "root-admin", "password": "wrong-secret-123"},
 		map[string]string{"X-Request-Id": "req-login-bad"})
 	if bad.status != http.StatusUnauthorized {
@@ -82,10 +46,10 @@ func TestLoginAttemptsAreAudited(t *testing.T) {
 	}
 
 	var rootID string
-	if err := pool.QueryRow(ctx, "SELECT id FROM users WHERE username=$1", "root-admin").Scan(&rootID); err != nil {
+	if err := stack.Pool.QueryRow(ctx, "SELECT id FROM users WHERE username=$1", "root-admin").Scan(&rootID); err != nil {
 		t.Fatalf("root user: %v", err)
 	}
-	rows := loginAuditRows(t, pool)
+	rows := loginAuditRows(t, stack.Pool)
 	if len(rows) != 2 {
 		t.Fatalf("audit rows = %d, want 2: %+v", len(rows), rows)
 	}
@@ -130,7 +94,7 @@ func TestLoginAttemptsAreAudited(t *testing.T) {
 	}
 
 	var attempts int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM login_attempts WHERE username=$1", "root-admin").Scan(&attempts); err != nil {
+	if err := stack.Pool.QueryRow(ctx, "SELECT count(*) FROM login_attempts WHERE username=$1", "root-admin").Scan(&attempts); err != nil {
 		t.Fatalf("count attempts: %v", err)
 	}
 	if attempts != 2 {
