@@ -88,6 +88,22 @@ M2 的十八张工单把 harness 从「M1 的 fixtures」扩成「M1 + 视图/�
 - 验收时钟 `m2Clock` 是 `StackOptions.Clock` 的实例：产物保留期是时间窗口，用例要「走到七天后」而不是真的等七天。它只影响服务看到的 `Now()`；会话令牌由 JWT 库按真实时间校验，所以推进时钟不会让 token 失效，但**重新登录**仍然必要（令牌自己的 15 分钟也走同一个时钟）。
 - 该文件以 `*harness*_test.go` 命名，因此它的顶层声明计入 support：这是有意的，端到端 helper 就是共享 harness 面的一部分，不该藏在度量之外。
 
+### 改动 → 先跑的包（省一次全量）
+
+| 改动 | 先跑 |
+|---|---|
+| `internal/query`（DSL/聚合/搜索编译） | `go test ./internal/query ./internal/app -run 'TestRoutes|TestRoute'` |
+| `internal/records`（写入/历史/恢复） | `go test ./internal/records ./internal/collab` |
+| `internal/io`（导入导出/xlsx） | `go test ./internal/io` |
+| `internal/views`（类型/分组/共享/表单） | `go test ./internal/views ./internal/policy` |
+| `internal/collab`（帧/CRDT/广播） | `go test ./internal/collab ./internal/crdt` |
+| `internal/search`（分词/索引/reindex） | `go test ./internal/search ./internal/records` |
+| `internal/policy` / `identity` | `go test ./internal/policy ./internal/identity` |
+| 路由、装配、openapi | `go test ./internal/app` + `py scripts/validate_openapi.py` |
+| 依赖变化 | `go mod tidy -diff` + `go run ./scripts/harnessmetrics` |
+
+合并前收掉后台测试；把「编译期工作树被合并」当成一次脏采样，重跑而不是调基线。
+
 ### 规则
 
 1. 新增构造点必须写 `// seam: <理由>`，否则 CI 失败；脚本只认 `// seam:` 之后的文字，理由是给人看的。

@@ -28,6 +28,8 @@
 
 ```bash
 make spec          # 校验 OpenAPI
+make fmt-check     # gofmt -l 必须为空（CI 同款）
+make mod-check     # go mod tidy -diff 必须为空（CI 同款）
 make test          # 全部测试（进程内 embedded-postgres）
 make test-race     # 竞态检测，需要 gcc
 ```
@@ -50,7 +52,14 @@ CI 用 `go tool cover` 汇总，低于 70% 失败；新增包不得低于 60%，
 墙钟门限（如 10 万行聚合 p95 ≤ 400 ms）在共享/并行测试环境下不可复现，因此由 `ONP_PERF=1` 显式开启：
 
 ```bash
-make perf          # ONP_PERF=1 go test ./internal/query -run 'P95' -count=1 -v
+make perf
+# = ONP_PERF=1 go test ./internal/query  -run 'P95' -count=1 -v
+#   ONP_PERF=1 go test ./internal/search -run 'P95' -count=1 -v
+#   go test ./internal/io    -run '^$' -bench BenchmarkImport50k -benchtime=1x
+#   go test ./internal/crdt  -run '^$' -bench BenchmarkCRDTMerge -benchtime=1x
+#   go test ./internal/views -run '^$' -bench BenchmarkViewGrouped100k -benchtime=1x
 ```
 
-普通 `go test ./...` 会跳过这些用例（`t.Skip` 会在输出里说明原因），避免把机器负载当成回归；CI 与 milestone 收尾在安静环境跑 `make perf` 并把数字写进验收记录。新增性能用例请沿用同一开关。
+普通 `go test ./...` 会跳过墙钟用例（`t.Skip` 会在输出里说明原因），避免把机器负载当成回归；CI 与 milestone 收尾在安静环境跑 `make perf` 并把数字写进验收记录。新增性能用例请沿用同一开关。
+
+**不要在后台测试运行期间合并分支或切换工作树**：M2 收口时出现过一次「测试编译时工作树被合并」的半状态采样，`TestRoutes` 报出并不存在的路由差集。合并前先用 `job_output` 收掉后台测试，或等它结束。
