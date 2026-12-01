@@ -31,15 +31,7 @@ type cursorPayload struct {
 // is this package's, the wire format belongs to pagination.
 func encodeCursor(secret []byte, payload cursorPayload) (string, error) {
 	payload.Version = cursorVersion
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", errs.Internal(err)
-	}
-	token, err := pagination.NewCodec(secret).Encode(body)
-	if err != nil {
-		return "", errs.Internal(err)
-	}
-	return token, nil
+	return pagination.NewCodec(secret).Encode(payload)
 }
 
 // decodeCursor verifies the signature and the table/sort binding of a token.
