@@ -177,6 +177,79 @@ def check_docs():
         print('ok   docs-links')
 
 
+def relative(path):
+    return str(path.relative_to(ROOT)).replace('\\', '/')
+
+
+# Every server fault is built by one of these four named constructors: the name
+# is the source of the failure (io / codec / port / internal), so a 500 is
+# traceable at its call site and carries its cause into the log
+# (docs/agents/persistence.md 3).
+INTERNAL_ERROR_CONSTRUCTORS = ('errs.IO', 'errs.Codec', 'errs.Port', 'errs.Internal')
+
+# The old check counted only the literal spelling 'errs.Internal(err)', so
+# renaming the parameter escaped it (21 of 56 measured in the M2 review), and
+# a site that built the envelope by hand was never counted at all. The
+# whitelist below counts the whole constructor family and fails when a site
+# builds the internal envelope without naming its source.
+#
+# Files still building it by hand belong to the ticket that will move them; the
+# registry only shrinks.
+RAW_INTERNAL_ERROR_SOURCES = {
+    'internal/platform/httpx/endpoint.go': '03',
+    'internal/platform/httpx/httpx.go': '03',
+    'internal/platform/idempotency/idempotency.go': '03',
+    'internal/platform/jobs/worker.go': '04',
+    'internal/search/http.go': '17',
+}
+
+# errs.Internal( is the generic constructor. Its count is a ratchet: a new
+# server-fault source must name itself (IO / Codec / Port) instead.
+INTERNAL_TOTAL_BUDGET = 55
+
+# db.One is the single-row read; list reads, counts and DML results go through
+# db.Classify, because a failed set read is not resource.not_found. The tell of
+# a value-free use is discarding the value, which is what the gate counts. The
+# total only shrinks: the sites still there are slices that have not moved yet.
+DB_ONE_VALUE_FREE_BUDGET = 87
+
+
+def check_internal_error_constructors(prod):
+    counts = ', '.join(
+        '%s: %d' % (name, len(hits(prod, re.escape(name) + r'\(')))
+        for name in INTERNAL_ERROR_CONSTRUCTORS)
+    raw = [h for h in hits(prod, r'errs\.New\("internal\.error"')
+           if relative(h[0]) != 'internal/platform/errs/errors.go']
+    unregistered = [h for h in raw if relative(h[0]) not in RAW_INTERNAL_ERROR_SOURCES]
+    if unregistered:
+        fail('errs-internal-budget',
+             'a server fault must be built by one of: ' + ', '.join(INTERNAL_ERROR_CONSTRUCTORS),
+             unregistered)
+        return
+    total = len(hits(prod, r'errs\.Internal\('))
+    if total > INTERNAL_TOTAL_BUDGET:
+        fail('errs-internal-budget',
+             '%d errs.Internal( sites exceed the ratchet of %d' % (total, INTERNAL_TOTAL_BUDGET),
+             hits(prod, r'errs\.Internal\('))
+        return
+    print('ok   errs-internal-budget (allowed: %s; errs.Internal: %d <= %d; raw sites registered: %d)' % (
+        counts, total, INTERNAL_TOTAL_BUDGET, len(raw)))
+    for path, lineno, _ in raw:
+        print('info errs-internal-raw (%s [ticket %s])' % (
+            relative(path), RAW_INTERNAL_ERROR_SOURCES[relative(path)]))
+
+
+def check_db_one_single_row(prod):
+    found = hits(prod, r'_\s*,\s*[^=]*=\s*db\.One\(')
+    if len(found) > DB_ONE_VALUE_FREE_BUDGET:
+        fail('db-one-single-row',
+             '%d db.One calls discard the value (budget %d); a list/count/DML result uses db.Classify'
+             % (len(found), DB_ONE_VALUE_FREE_BUDGET), found)
+        return
+    print('ok   db-one-single-row (%d <= %d value-free db.One calls; only down)' % (
+        len(found), DB_ONE_VALUE_FREE_BUDGET))
+
+
 def main():
     check_docs()
     check_file_length()
@@ -198,18 +271,9 @@ def main():
     all_files = prod + test_files()
     expect_only('test-auth-adapter', r'X-Test-Tenant', all_files, 'internal/testutil')
 
-    internal_errors = hits(prod, r'errs\.Internal\(err\)')
-    # M2 raises the budget once (spec D11): the job framework adds the
-    # filesystem classification of the artifact store.
-    budgets = 21
-    if len(internal_errors) > budgets:
-        fail('errs-internal-budget', '%d occurrences of errs.Internal(err) exceed the whitelist budget of %d' % (len(internal_errors), budgets), internal_errors)
-    else:
-        print('ok   errs-internal-budget (errs.Internal(err): %d <= %d)' % (len(internal_errors), budgets))
-    total_internal = hits(prod, r'errs\.Internal\(')
-    # Informational only: the enforced budget above is the ratchet. The total
-    # moves with every slice that adds a filesystem/codec/port classification.
-    print('info errs-internal-total (%d occurrences; not enforced)' % len(total_internal))
+    check_internal_error_constructors(prod)
+    check_db_one_single_row(prod)
+    expect_only('rejection-code-origin', r'errs\.(?:Forbidden|New)\("(?:field\.forbidden|perm\.row_forbidden)"', prod, 'internal/policy')
 
     if FAILURES:
         print('FAILED %d convention check(s)' % len(FAILURES))
