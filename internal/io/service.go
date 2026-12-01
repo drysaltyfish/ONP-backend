@@ -1,0 +1,121 @@
+// Package io owns the data in/out slice of the service: the asynchronous export
+// pipeline that turns a table, a view or a filter into a downloadable job
+// artifact, and the task endpoints around it.
+//
+// An export never runs in the request thread. POST /v1/tables/{id}/exports
+// validates the request and probes one row through the record read pipeline
+// before it submits a job, so an unreadable table, an unknown field, a filter
+// the compiler refuses or an unsupported format is a 4xx without a job row. The
+// job handler then streams the rows through the same pipeline the record list
+// uses - row predicate, field trimming, view mask - into the artifact store, so
+// an export can never become a privilege escalation.
+//
+// The import half of the slice (ticket 14) lives in import.go; the two
+// directions share only the model and the encoder seam of this file set.
+package io
+
+import (
+	"context"
+	"log/slog"
+
+	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
+	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/jobs"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/query"
+	"github.com/bitnp/onp-backend/internal/records"
+	"github.com/bitnp/onp-backend/internal/views"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// ReadScopeReader resolves the read scope of one table: the table, its active
+// fields and the caller's authorization description (records.Service).
+type ReadScopeReader interface {
+	ReadScope(ctx context.Context, tableID string) (records.ReadScope, error)
+}
+
+// PageReader is the record read pipeline the filter export pages through
+// (query.Service).
+type PageReader interface {
+	Page(ctx context.Context, tableID string, req query.Request) (query.Page, error)
+}
+
+// ViewReader is the view slice: the export reuses the view read so the filter,
+// the sort and the field mask are the ones the view actually applies
+// (views.Service).
+type ViewReader interface {
+	Get(ctx context.Context, viewID string) (views.View, error)
+	Records(ctx context.Context, viewID string, params views.PageParams) (views.Page, error)
+}
+
+// JobRunner is the task framework the export submits to and registers its
+// handler on (jobs.Service).
+type JobRunner interface {
+	Submit(ctx context.Context, in jobs.SubmitInput) (jobs.Job, error)
+	Get(ctx context.Context, id string) (jobs.Job, error)
+	Register(kind jobs.Kind, handler jobs.Handler)
+}
+
+// Deps is the composition input of the export slice.
+type Deps struct {
+	Pool *pgxpool.Pool
+	// Log, Clock and IDs are injectable for deterministic replay.
+	Log   *slog.Logger
+	Clock clock.Clock
+	IDs   idgen.Generator
+	// Records resolves the read scope, Query pages the filtered rows and Views
+	// pages a view: all three are the production read paths, so an export
+	// inherits their authorization.
+	Records ReadScopeReader
+	Query   PageReader
+	Views   ViewReader
+	// Jobs is the task framework; the export handler is registered on it.
+	Jobs JobRunner
+	// Limits supplies limit.page_size, which bounds one export batch.
+	Limits pagination.LimitProvider
+}
+
+// Service is the export slice.
+type Service struct {
+	pool    *pgxpool.Pool
+	log     *slog.Logger
+	clock   clock.Clock
+	ids     idgen.Generator
+	records ReadScopeReader
+	query   PageReader
+	views   ViewReader
+	jobs    JobRunner
+	limits  pagination.LimitProvider
+}
+
+// New builds the export service and registers its job handler. A nil job
+// framework keeps the service usable for the pure encoding seam: the endpoints
+// then fail at submit instead of leaving an unrunnable job behind.
+func New(d Deps) *Service {
+	log := d.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	s := &Service{
+		pool: d.Pool, log: log, clock: clock.Or(d.Clock), ids: idgen.Or(d.IDs),
+		records: d.Records, query: d.Query, views: d.Views, jobs: d.Jobs, limits: d.Limits,
+	}
+	if d.Jobs != nil {
+		// The handler is registered here, not by the composition root: the
+		// endpoint and the worker are one capability, and a process that mounts
+		// the endpoint without the handler only accepts jobs it can never run.
+		d.Jobs.Register(jobs.KindExport, s.runExport)
+	}
+	return s
+}
+
+// Routes describes the export endpoints. The download itself is the artifact
+// content endpoint of the task framework; this slice never serves bytes.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Post("/tables/{table_id}/exports", httpx.Endpoint(s.handleSubmit)),
+		httpx.Get("/tables/{table_id}/exports", httpx.Endpoint(s.handleList)),
+		httpx.Get("/exports/{export_id}", httpx.Endpoint(s.handleGet)),
+	}
+}

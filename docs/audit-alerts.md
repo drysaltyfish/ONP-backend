@@ -77,7 +77,23 @@ type RetentionProvider interface { AuditRetentionDays() int }
 | GET | `/admin/audit/export` | 同步 CSV，上限 10 万行 / 64 MB，超出 422 `limit.export_too_large`；导出本身写一条 `audit.export` |
 | GET | `/admin/alerts` | 过滤 `level/source/acknowledged/tenant_id/from/to`；分页见下 |
 | POST | `/admin/alerts/{alert_id}:ack` | 204；重复确认幂等并保留首次确认人 |
-| POST | `/admin/audit/exports` | M1 不挂载，返回 404；异步版随 M2 任务框架回归 |
+| POST | `/admin/audit/exports` | 异步导出（202 + 任务），产物 CSV，见下节 |
+
+
+### 异步导出（F-PLT-005）
+
+同步导出适合查看，异步导出适合**超出同步上限**的量：`POST /v1/admin/audit/exports`
+提交一个 `audit_export` 任务，返回 `202 + Job`，产物是同一套过滤条件下的 CSV，
+由 `GET /v1/artifacts/{artifact_id}/content` 下载（7 天窗口，过期 410）。
+
+- 请求体是同步导出的同名过滤条件：`tenant_id`（仅平台管理员可跨租户）、`actor_id`、
+  `resource_type`、`action`、`from`、`to`。
+- 过滤条件在**提交时**按调用者身份定型并写入任务参数；worker 只重读已授权的过滤条件，
+  因此租户管理员无法通过任务参数扩大范围。非管理员 403 `scope.insufficient`。
+- 导出按已写行数推进进度（每 1,000 行一次），CSV 写到临时文件后一次性登记为任务产物，
+  失败或取消不会留下可下载的半成品。
+- 导出本身与同步导出一样写一条 `audit.export` 审计；任务的提交与终态另有
+  `job.submit` / `job.succeed` / `job.fail`。
 
 访问只按作用域判定：`platform_admin` 可跨租户，`tenant_admin` 只能读/确认本租户，其他作用域返回 403 `scope.insufficient`。租户管理员显式传其他 `tenant_id` 同样 403。
 
