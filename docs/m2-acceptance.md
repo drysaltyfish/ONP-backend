@@ -315,6 +315,10 @@ ONP_PERF=1 go test ./internal/search -run 'TestSearch100kP95' -count=1 -v
 go test ./internal/records -run '^$' -bench 'BenchmarkRecordCreate|BenchmarkRecordUpdateWithBroadcast' -benchtime 3x
 go test ./internal/collab  -run '^$' -bench 'BenchmarkCollabBroadcast' -benchtime 3x
 go test ./internal/io -run 'TestFiftyThousandRowsImportCompletely' -count=1 -v
+# 收口补齐的三条 §7.3 基准（19 号票），-benchtime=1x 的单次实测
+go test ./internal/io     -run '^$' -bench BenchmarkImport50k -benchtime=1x
+go test ./internal/crdt   -run '^$' -bench BenchmarkCRDTMerge -benchtime=1x
+go test ./internal/views  -run '^$' -bench BenchmarkViewGrouped100k -benchtime=1x
 ```
 
 | 场景 | 实测 | 目标 |
@@ -328,13 +332,43 @@ go test ./internal/io -run 'TestFiftyThousandRowsImportCompletely' -count=1 -v
 | 更新记录含广播 | 2.23 ms/op | ≤ 100 ms |
 | 协同扇出广播 | 4.90 µs/op | 端到端可见 ≤ 150 ms |
 | 5 万行 CSV 导入（单事务） | 23.78 s | ≤ 120 s（M2 §7.3） |
+| 5 万行导入单次（`BenchmarkImport50k`，1x） | 18.37 s/op | ≤ 120 s（M2 §7.3） |
+| CRDT 单次合并（1 万字符，`BenchmarkCRDTMerge`，1x） | 20.9 µs/op | p95 ≤ 5 ms（M2 §7.3） |
+| 视图分组取数（10 万行，`BenchmarkViewGrouped100k`，1x） | 72.5 ms/op | p95 ≤ 300 ms（M2 §7.3） |
 
 说明：
+
+- 三条收口基准是 19 号票补齐的 §7.3 场景（此前只有聚合/搜索/导出/导入用例的墙钟数字）。`-benchtime=1x`
+  是单次实测，不是 p95；p95 的墙钟门限由 `ONP_PERF=1` 的用例承担。三条都留有一个数量级以上的余量，
+  合并路径（21 µs）与分组取数（72 ms）都远离门限。
+- 单次实测会随本机负载波动（同一分支两次实跑：导入 18.4 s 与 23.4 s，分组取数 66.8 ms 与 72.5 ms），
+  上表取收口提交上的那次；结论请看数量级的余量，不要按毫秒对比。
+- 5 万行导入的两行是两条路径的同一场景：`TestFiftyThousandRowsImportCompletely`（含解析、校验、事务写入与
+  序号推进的整条 HTTP 链路）与 `BenchmarkImport50k`（工作池 + 任务等待，每轮换一张新表）。
 
 - 聚合 p95 最接近门限（293 ms / 400 ms），是 M2 新增路径里唯一需要留意的；它已经是单表 + 生成列 +
   分组表达式索引的实现，进一步优化属于下一次性能专项。
 - 搜索 p95 只统计查询路径（索引已在 10 万行数据上建好）；索引维护成本体现在写入侧，未单独计时。
 - 导入 23.78 s 含解析、校验、单事务写入与序号推进；内存不随行数线性增长（流式解析、流式产物）。
+
+## 收口修复（19 号票）
+
+两轴评审（Standards + Spec）确认的缺陷在 `m2/19-review-fixes` 上修复，不改变已验收的外部行为，除下文
+明确列出的语义校准。按 A/B/C/D 四组提交：
+
+| 组 | 内容 | 结果 |
+|---|---|---|
+| A 必改 | 共享令牌查询回归唯一错误分类器：`db.One("share token", row, rowErr)`，删掉手写 `errs.Internal(rowErr)` 与随后的「nil 错误再调一次 `db.One`」；generic 404 在本切片改写成 403 `view.share_token_invalid` | 契约不变（未知/撤销/过期/跨租户仍是同一个 403），`errs.Internal(err)` 白名单用量不增 |
+| B 去重 | ① 记录历史的 `limit.page_size_exceeded` 复用 `pagination.PageSizeExceeded`（查询侧同一构造也改用它，手写构造从 3 处降为 1 处）；② `internal/io` 删掉 `paginationOffset`，直接调 `pagination.Offset`；③ `views` 与 `query` 的 `limitProvider` 收敛为 `configsvc.PageLimitProvider` 一处，四个调用点共用 | 行为不变；`query.Deps.Config` 由自带 `LimitProvider` 接口改为 `*configsvc.Service`（装配只改 `internal/app` 与 collab harness 两处） |
+| C 契约 | ① 注册并发射 `export.submit/succeed/fail/expire`（`internal/audit/actions.go` + `internal/io` 导出 + 审计异步导出 + 产物过期扫描，与 `job.*` 并存）；② `GET\|PATCH /v1/views/{view_id}` 响应补 `warnings[]`（复用 `views.EffectiveRead`，即 `config.readPlan` 的降级告警）；③ 导出列投影改调 `views.EffectiveRead`，删除 `internal/io` 自写的 `visibleFields`（D8.1 唯一出口）；④ 补三条 §7.3 基准 | openapi 的 `View` schema 与两个操作的响应说明同步；三条基准见「性能」 |
+| D 规格校准 | 主体被删的降级语义改为「创建者与存活主体仍可见，其余不可见」（代码本已如此，只改规格）；`job.expired`/`job.lease_expired` 由 `GET /v1/jobs/{job_id}` 的 `error.code` 暴露；`export.*` 审计动作进 F-IOF-002/F-IOF-006 | `FEATURES.md`、`docs/views.md`、`docs/imports-exports.md` 同步 |
+
+门禁与基线（本分支实跑）：`gofmt -l .` 无输出；`go vet ./...`、`go build ./...` 通过；
+`py scripts/validate_openapi.py` 通过（`paths=115 operations=168 schemas=46 refs=423`）；
+`py scripts/check_conventions.py` 全 OK；`go run ./scripts/harnessmetrics` 通过——support 153,015 B
+（基线 153,600，未上调）、构造点 32（基线 32，未上调）。新增的两处 harness 变更是签名放宽
+（`newHarness` 接受 `testing.TB`、`readAll`/`decodeJSON`/`jobOf`/`lastID` 接受 `testing.TB`），
+让 §7.3 的三条基准复用同一份 `testutil.NewStackWith` 装配，没有新增构造点。
 
 ## 能力边界与已知限制
 
