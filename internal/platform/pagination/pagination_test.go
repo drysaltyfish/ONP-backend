@@ -121,7 +121,8 @@ func TestKeysetParsesCursor(t *testing.T) {
 }
 
 // TestEntriesResolveLimit pins the page-size contract both entries share:
-// protocol cap 1000, default 100, tenant override may only lower the cap.
+// protocol cap 1000, default 100, tenant override may only lower the cap, and
+// the default converges to a lowered cap instead of being treated as a request.
 func TestEntriesResolveLimit(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -136,6 +137,9 @@ func TestEntriesResolveLimit(t *testing.T) {
 		{name: "protocol overflow", query: "/?limit=1001", code: "limit.page_size_exceeded"},
 		{name: "tenant lower", query: "/?limit=500", provider: provider(500), want: 500},
 		{name: "tenant lower exceeded", query: "/?limit=501", provider: provider(500), code: "limit.page_size_exceeded"},
+		{name: "tenant below default", query: "/", provider: provider(50), want: 50},
+		{name: "tenant below default explicit over", query: "/?limit=60", provider: provider(50), code: "limit.page_size_exceeded"},
+		{name: "tenant above default", query: "/", provider: provider(500), want: 100},
 		{name: "tenant cannot raise cap", query: "/?limit=1000", provider: provider(5000), want: 1000},
 		{name: "not a number", query: "/?limit=abc", code: "validation.invalid"},
 		{name: "zero", query: "/?limit=0", code: "validation.invalid"},
@@ -170,6 +174,59 @@ func TestEntriesResolveLimit(t *testing.T) {
 				t.Fatalf("limit = %d, want %d", got.Limit, tc.want)
 			}
 		})
+	}
+}
+
+// TestLoweredTenantCapDoesNotFailTheDefaultRequest pins the tenant-cap fix:
+// a tenant that lowers limit.page_size must not turn every list request
+// without ?limit into a 422. The default page size converges to the lowered
+// cap, and only an explicitly requested limit is judged against it.
+func TestLoweredTenantCapDoesNotFailTheDefaultRequest(t *testing.T) {
+	// A request without ?limit resolves to min(DefaultSize, effective).
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	got, err := pagination.Offset(r, provider(50), "t1")
+	if err != nil {
+		t.Fatalf("a request without limit under a lowered cap must not fail: %v", err)
+	}
+	if got.Limit != 50 {
+		t.Fatalf("limit = %d, want the lowered cap 50", got.Limit)
+	}
+	// The keyset entry shares the resolver, so it converges the same way.
+	r = httptest.NewRequest(http.MethodGet, "/", nil)
+	keyset, err := pagination.Keyset(r, provider(50), "t1")
+	if err != nil {
+		t.Fatalf("keyset request without limit under a lowered cap must not fail: %v", err)
+	}
+	if keyset.Limit != 50 {
+		t.Fatalf("keyset limit = %d, want the lowered cap 50", keyset.Limit)
+	}
+
+	// An explicit limit at the lowered cap is still accepted.
+	r = httptest.NewRequest(http.MethodGet, "/?limit=50", nil)
+	got, err = pagination.Offset(r, provider(50), "t1")
+	if err != nil {
+		t.Fatalf("explicit limit at the cap must be accepted: %v", err)
+	}
+	if got.Limit != 50 {
+		t.Fatalf("limit = %d, want 50", got.Limit)
+	}
+
+	// An explicit limit above the lowered cap is still refused, and the
+	// details name the requested value and the effective cap.
+	r = httptest.NewRequest(http.MethodGet, "/?limit=60", nil)
+	_, err = pagination.Offset(r, provider(50), "t1")
+	e, ok := errs.As(err)
+	if !ok {
+		t.Fatalf("expected typed error, got %v", err)
+	}
+	if e.Code != "limit.page_size_exceeded" || e.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("error = %s/%d, want limit.page_size_exceeded/422", e.Code, e.Status)
+	}
+	if current, _ := e.Details["current"].(int); current != 60 {
+		t.Fatalf("details.current = %v, want 60", e.Details["current"])
+	}
+	if limit, _ := e.Details["limit"].(int); limit != 50 {
+		t.Fatalf("details.limit = %v, want 50", e.Details["limit"])
 	}
 }
 
