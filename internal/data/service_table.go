@@ -2,12 +2,10 @@ package data
 
 import (
 	"context"
-	"errors"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/jackc/pgx/v5"
@@ -28,30 +26,29 @@ func (s *Service) CreateTable(ctx context.Context, appID string, in TableInput) 
 	if err != nil {
 		return Table{}, err
 	}
-	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	appRow, appErr := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	app, err := db.One("app", appRow, appErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Table{}, errNotFound("app")
-		}
-		return Table{}, errs.Internal(err)
+		return Table{}, err
 	}
 	if err := s.requireAny(ctx, sub, appResource(app), policy.PermTableCreate, policy.PermTableManage); err != nil {
 		return Table{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Table{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	table, _, err := s.createTableTx(ctx, tx, app, in, true)
+	var table Table
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		created, _, err := s.createTableTx(ctx, tx, app, in, true)
+		if err != nil {
+			return err
+		}
+		if err := s.completeIdempotency(ctx, tx, 201, created); err != nil {
+			return err
+		}
+		table = created
+		return nil
+	})
+	table, err = db.One("table", table, txErr)
 	if err != nil {
 		return Table{}, err
-	}
-	if err := s.completeIdempotency(ctx, tx, 201, table); err != nil {
-		return Table{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Table{}, errs.Internal(err)
 	}
 	return table, nil
 }
@@ -65,9 +62,10 @@ func (s *Service) createTableTx(ctx context.Context, tx pgx.Tx, app App, in Tabl
 		return Table{}, nil, err
 	}
 	if s.limits() != nil {
-		current, err := countActiveTables(ctx, tx, app.TenantID)
+		total, totalErr := countActiveTables(ctx, tx, app.TenantID)
+		current, err := db.One("table", total, totalErr)
 		if err != nil {
-			return Table{}, nil, errs.Internal(err)
+			return Table{}, nil, err
 		}
 		if err := s.limits().CheckAdd(app.TenantID, configsvc.KindTables, current, 1); err != nil {
 			return Table{}, nil, err
@@ -82,7 +80,7 @@ func (s *Service) createTableTx(ctx context.Context, tx pgx.Tx, app App, in Tabl
 		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tables_app_name_key" {
 			return Table{}, nil, errTableNameConflict()
 		}
-		return Table{}, nil, errs.Internal(err)
+		return Table{}, nil, err
 	}
 
 	specs := make([]fieldSpec, 0, 5+len(in.Fields))
@@ -114,7 +112,7 @@ func (s *Service) createTableTx(ctx context.Context, tx pgx.Tx, app App, in Tabl
 	}
 	table.FieldCount = userFields
 	if _, err := tx.Exec(ctx, "UPDATE tables SET field_count=$1 WHERE id=$2", userFields, table.ID); err != nil {
-		return Table{}, nil, errs.Internal(err)
+		return Table{}, nil, err
 	}
 	if err := s.hooks.tableCreated(ctx, tx, table, fields); err != nil {
 		return Table{}, nil, err
@@ -174,10 +172,10 @@ func (s *Service) createFieldTx(ctx context.Context, tx pgx.Tx, table Table, spe
 				return Field{}, errIndexLocked("a table already has a primary field")
 			}
 		}
-		return Field{}, errs.Internal(err)
+		return Field{}, err
 	}
 	if err := ensureFieldIndex(ctx, tx, field); err != nil {
-		return Field{}, errs.Internal(err)
+		return Field{}, err
 	}
 	return field, nil
 }
@@ -188,19 +186,18 @@ func (s *Service) ListTables(ctx context.Context, appID string) ([]Table, error)
 	if err != nil {
 		return nil, err
 	}
-	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	appRow, appErr := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	app, err := db.One("app", appRow, appErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, errNotFound("app")
-		}
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	if err := s.require(ctx, sub, appResource(app), policy.PermAppRead); err != nil {
 		return nil, err
 	}
-	tables, err := tablesByApp(ctx, s.pool, sub.TenantID, appID)
+	listed, listErr := tablesByApp(ctx, s.pool, sub.TenantID, appID)
+	tables, err := db.One("table", listed, listErr)
 	if err != nil {
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	if tables == nil {
 		tables = []Table{}
@@ -220,41 +217,40 @@ func (s *Service) UpdateTable(ctx context.Context, tableID string, patch TablePa
 	if err != nil {
 		return Table{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Table{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	locked, err := tableForUpdate(ctx, tx, sub.TenantID, tableID, false)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Table{}, errNotFound("table")
-		}
-		return Table{}, errs.Internal(err)
-	}
-	before := map[string]any{"name": locked.Name}
-	if name, ok := patch.Name.Get(); ok {
-		normalized, err := normalizeName(name)
+	var locked Table
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := tableForUpdate(ctx, tx, sub.TenantID, tableID, false)
+		loaded, err := db.One("table", row, rowErr)
 		if err != nil {
-			return Table{}, err
+			return err
 		}
-		locked.Name = normalized
-	}
-	locked.UpdatedAt = s.now()
-	if err := updateTable(ctx, tx, locked); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tables_app_name_key" {
-			return Table{}, errTableNameConflict()
+		before := map[string]any{"name": loaded.Name}
+		if name, ok := patch.Name.Get(); ok {
+			normalized, err := normalizeName(name)
+			if err != nil {
+				return err
+			}
+			loaded.Name = normalized
 		}
-		return Table{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "table.update", ResourceType: "table", ResourceID: locked.ID,
-		Before: before, After: map[string]any{"name": locked.Name},
-	}); err != nil {
+		loaded.UpdatedAt = s.now()
+		if err := updateTable(ctx, tx, loaded); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "tables_app_name_key" {
+				return errTableNameConflict()
+			}
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "table.update", ResourceType: "table", ResourceID: loaded.ID,
+			Before: before, After: map[string]any{"name": loaded.Name},
+		}); err != nil {
+			return err
+		}
+		locked = loaded
+		return nil
+	})
+	locked, err = db.One("table", locked, txErr)
+	if err != nil {
 		return Table{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Table{}, errs.Internal(err)
 	}
 	return locked, nil
 }
@@ -266,23 +262,21 @@ func (s *Service) DeleteTable(ctx context.Context, tableID string) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	now := s.now()
-	if err := softDeleteTable(ctx, tx, sub.TenantID, tableID, now); err != nil {
-		return errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "table.delete", ResourceType: "table", ResourceID: tableID,
-		Before: map[string]any{"name": table.Name},
-	}); err != nil {
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		now := s.now()
+		if err := softDeleteTable(ctx, tx, sub.TenantID, tableID, now); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "table.delete", ResourceType: "table", ResourceID: tableID,
+			Before: map[string]any{"name": table.Name},
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if _, err = db.One("table", Table{}, txErr); err != nil {
 		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
 	}
 	return nil
 }
@@ -294,18 +288,14 @@ func (s *Service) RestoreTable(ctx context.Context, tableID string) (Table, erro
 	if err != nil {
 		return Table{}, err
 	}
-	table, err := tableByID(ctx, s.pool, sub.TenantID, tableID, true)
+	tableRow, tableErr := tableByID(ctx, s.pool, sub.TenantID, tableID, true)
+	table, err := db.One("table", tableRow, tableErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Table{}, errNotFound("table")
-		}
-		return Table{}, errs.Internal(err)
+		return Table{}, err
 	}
-	if _, err := appByID(ctx, s.pool, sub.TenantID, table.AppID, false); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Table{}, errNotFound("table")
-		}
-		return Table{}, errs.Internal(err)
+	appRow, appErr := appByID(ctx, s.pool, sub.TenantID, table.AppID, false)
+	if _, err := db.One("table", appRow, appErr); err != nil {
+		return Table{}, err
 	}
 	if table.DeletedAt == nil {
 		return table, nil
@@ -316,40 +306,38 @@ func (s *Service) RestoreTable(ctx context.Context, tableID string) (Table, erro
 	if err := s.require(ctx, sub, tableResource(table), policy.PermTableManage); err != nil {
 		return Table{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := tableForUpdate(ctx, tx, sub.TenantID, tableID, true)
+		if _, err := db.One("table", row, rowErr); err != nil {
+			return err
+		}
+		if s.limits() != nil {
+			total, totalErr := countActiveTables(ctx, tx, sub.TenantID)
+			current, err := db.One("table", total, totalErr)
+			if err != nil {
+				return err
+			}
+			if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindTables, current, 1); err != nil {
+				return err
+			}
+		}
+		now := s.now()
+		if err := restoreTableRow(ctx, tx, sub.TenantID, tableID, now); err != nil {
+			return err
+		}
+		table.DeletedAt = nil
+		table.UpdatedAt = now
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "table.restore", ResourceType: "table", ResourceID: tableID,
+			After: map[string]any{"name": table.Name},
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	table, err = db.One("table", table, txErr)
 	if err != nil {
-		return Table{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tableForUpdate(ctx, tx, sub.TenantID, tableID, true); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Table{}, errNotFound("table")
-		}
-		return Table{}, errs.Internal(err)
-	}
-	if s.limits() != nil {
-		current, err := countActiveTables(ctx, tx, sub.TenantID)
-		if err != nil {
-			return Table{}, errs.Internal(err)
-		}
-		if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindTables, current, 1); err != nil {
-			return Table{}, err
-		}
-	}
-	now := s.now()
-	if err := restoreTableRow(ctx, tx, sub.TenantID, tableID, now); err != nil {
-		return Table{}, errs.Internal(err)
-	}
-	table.DeletedAt = nil
-	table.UpdatedAt = now
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "table.restore", ResourceType: "table", ResourceID: tableID,
-		After: map[string]any{"name": table.Name},
-	}); err != nil {
 		return Table{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Table{}, errs.Internal(err)
 	}
 	return table, nil
 }
@@ -390,18 +378,14 @@ func (s *Service) tableForManage(ctx context.Context, tableID string) (policy.Su
 // activeTable loads a table that is not deleted and whose application is not
 // deleted: a table of a deleted app is inaccessible.
 func (s *Service) activeTable(ctx context.Context, q db.Querier, tenantID, tableID string) (Table, error) {
-	table, err := tableByID(ctx, q, tenantID, tableID, false)
+	row, rowErr := tableByID(ctx, q, tenantID, tableID, false)
+	table, err := db.One("table", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Table{}, errNotFound("table")
-		}
-		return Table{}, errs.Internal(err)
+		return Table{}, err
 	}
-	if _, err := appByID(ctx, q, tenantID, table.AppID, false); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Table{}, errNotFound("table")
-		}
-		return Table{}, errs.Internal(err)
+	appRow, appErr := appByID(ctx, q, tenantID, table.AppID, false)
+	if _, err := db.One("table", appRow, appErr); err != nil {
+		return Table{}, err
 	}
 	return table, nil
 }

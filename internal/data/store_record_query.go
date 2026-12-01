@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/jackc/pgx/v5"
 )
 
 // recordsWithFieldActive reads the stored values of one field for the active
@@ -15,13 +16,9 @@ func recordsWithFieldActive(ctx context.Context, q db.Querier, tableID, fieldID 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []recordValue
-	for rows.Next() {
+	return db.Collect(rows, func(r pgx.Rows) (recordValue, error) {
 		var value recordValue
-		if err := rows.Scan(&value.RecordID, &value.Raw); err != nil {
-			return nil, err
-		}
-		out = append(out, value)
-	}
-	return out, rows.Err()
+		err := r.Scan(&value.RecordID, &value.Raw)
+		return value, err
+	})
 }

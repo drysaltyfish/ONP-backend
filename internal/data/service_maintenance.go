@@ -4,7 +4,8 @@ import (
 	"context"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/jackc/pgx/v5"
 )
 
 // PurgeStats reports what one retention run physically removed.
@@ -19,55 +20,57 @@ type PurgeStats struct {
 // values, and applications with their roles and bindings. The root
 // composition schedules it daily; it is safe to run concurrently.
 func (s *Service) PurgeExpired(ctx context.Context) (PurgeStats, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return PurgeStats{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	cutoff := s.restoreDeadline()
 	stats := PurgeStats{}
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		cutoff := s.restoreDeadline()
 
-	fields, err := deleteExpiredFieldArchives(ctx, tx, cutoff)
+		fields, fieldErr := deleteExpiredFieldArchives(ctx, tx, cutoff)
+		fields, fieldErr = db.One("field", fields, fieldErr)
+		if fieldErr != nil {
+			return fieldErr
+		}
+		stats.Fields = fields
+
+		tableIDs, tableErr := expiredTableIDs(ctx, tx, cutoff)
+		tableIDs, tableErr = db.One("table", tableIDs, tableErr)
+		if tableErr != nil {
+			return tableErr
+		}
+		if len(tableIDs) > 0 {
+			if _, err := tx.Exec(ctx, "DELETE FROM role_bindings WHERE resource_type='table' AND resource_id = ANY($1)", tableIDs); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, "DELETE FROM tables WHERE id = ANY($1)", tableIDs)
+			if err != nil {
+				return err
+			}
+			stats.Tables = tag.RowsAffected()
+		}
+
+		appIDs, appErr := expiredAppIDs(ctx, tx, cutoff)
+		appIDs, appErr = db.One("app", appIDs, appErr)
+		if appErr != nil {
+			return appErr
+		}
+		if len(appIDs) > 0 {
+			if _, err := tx.Exec(ctx, "DELETE FROM role_bindings WHERE app_id = ANY($1)", appIDs); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "DELETE FROM roles WHERE app_id = ANY($1)", appIDs); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, "DELETE FROM apps WHERE id = ANY($1)", appIDs)
+			if err != nil {
+				return err
+			}
+			stats.Apps = tag.RowsAffected()
+		}
+
+		return nil
+	})
+	stats, err := db.One("app", stats, txErr)
 	if err != nil {
-		return PurgeStats{}, errs.Internal(err)
-	}
-	stats.Fields = fields
-
-	tableIDs, err := expiredTableIDs(ctx, tx, cutoff)
-	if err != nil {
-		return PurgeStats{}, errs.Internal(err)
-	}
-	if len(tableIDs) > 0 {
-		if _, err := tx.Exec(ctx, "DELETE FROM role_bindings WHERE resource_type='table' AND resource_id = ANY($1)", tableIDs); err != nil {
-			return PurgeStats{}, errs.Internal(err)
-		}
-		tag, err := tx.Exec(ctx, "DELETE FROM tables WHERE id = ANY($1)", tableIDs)
-		if err != nil {
-			return PurgeStats{}, errs.Internal(err)
-		}
-		stats.Tables = tag.RowsAffected()
-	}
-
-	appIDs, err := expiredAppIDs(ctx, tx, cutoff)
-	if err != nil {
-		return PurgeStats{}, errs.Internal(err)
-	}
-	if len(appIDs) > 0 {
-		if _, err := tx.Exec(ctx, "DELETE FROM role_bindings WHERE app_id = ANY($1)", appIDs); err != nil {
-			return PurgeStats{}, errs.Internal(err)
-		}
-		if _, err := tx.Exec(ctx, "DELETE FROM roles WHERE app_id = ANY($1)", appIDs); err != nil {
-			return PurgeStats{}, errs.Internal(err)
-		}
-		tag, err := tx.Exec(ctx, "DELETE FROM apps WHERE id = ANY($1)", appIDs)
-		if err != nil {
-			return PurgeStats{}, errs.Internal(err)
-		}
-		stats.Apps = tag.RowsAffected()
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return PurgeStats{}, errs.Internal(err)
+		return PurgeStats{}, err
 	}
 	return stats, nil
 }
@@ -80,13 +83,15 @@ func (s *Service) Usage(ctx context.Context, tenantID string) (configsvc.Usage, 
 	if tenantID == "" {
 		return usage, nil
 	}
-	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM apps WHERE tenant_id=$1 AND deleted_at IS NULL", tenantID).
-		Scan(&usage.Apps); err != nil {
-		return usage, errs.Internal(err)
+	appsErr := s.pool.QueryRow(ctx, "SELECT count(*) FROM apps WHERE tenant_id=$1 AND deleted_at IS NULL", tenantID).
+		Scan(&usage.Apps)
+	if _, err := db.One("usage", usage.Apps, appsErr); err != nil {
+		return usage, err
 	}
-	if err := s.pool.QueryRow(ctx, "SELECT count(*), COALESCE(sum(record_count),0) FROM tables "+
-		"WHERE tenant_id=$1 AND deleted_at IS NULL", tenantID).Scan(&usage.Tables, &usage.Records); err != nil {
-		return usage, errs.Internal(err)
+	tablesErr := s.pool.QueryRow(ctx, "SELECT count(*), COALESCE(sum(record_count),0) FROM tables "+
+		"WHERE tenant_id=$1 AND deleted_at IS NULL", tenantID).Scan(&usage.Tables, &usage.Records)
+	if _, err := db.One("usage", usage.Tables, tablesErr); err != nil {
+		return usage, err
 	}
 	return usage, nil
 }
