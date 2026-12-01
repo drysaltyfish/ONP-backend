@@ -54,12 +54,30 @@
 
 | 指标 | 定义 | 门槛 |
 |---|---|---|
-| support | 共享 harness 文件（`*harness*_test.go`）里顶层的非测试声明：不是 Test/Benchmark/Example/Fuzz 的函数 + 类型声明。测试函数体、表驱动数据、fixture/golden、benchmark 用例不计入。 | 目标 ≤60 KiB；当前 ratchet 基线 **153,600 B**，只降不升 |
+| support | 顶层非测试声明（不是 Test/Benchmark/Example/Fuzz 的函数 + 类型声明）里，**被同一个包中 ≥2 个其他测试文件引用的**那些。文件名不参与判断：声明写在 `harness_test.go` 还是 `fixtures_test.go` 都一样。声明处本身不算引用，只被自己文件用到的 helper 是局部细节；测试函数体、表驱动数据、fixture/golden、benchmark 用例不计入。 | 目标 ≤60 KiB；当前 ratchet 基线 **153,600 B**，只降不升 |
 | harness files | 共享 harness 文件的全部字节（旧的 120KB 口径） | 只报告，不设门槛 |
 | test assets | 全部 `*_test.go` 字节 | 只报告，不设硬上限 |
 | construction seams | 测试代码里 `audit.New` … `identity.New` 的调用点 | 每处必须带 `// seam: <理由>`（调用行或上一行）；未标注即「重复装配模式」，CI 直接失败；数量基线 **30**，只降不升 |
 
 ratchet 初始化时的实测值（M1）：support=101,356 B、harness files=121,700 B、test assets=901,899 B、seams=28（0 处未标注）。
+
+### 重构票 29 改口径（2026-12-02）
+
+旧口径按文件名挑文件（`strings.Contains(basename, "harness")`），于是
+`git mv internal/x/harness_test.go internal/x/fixtures_test.go` 会让 support 骤降、
+ratchet 静默放行；harnessmetrics 在集成分支上也没能守住（实测 support=156,048、
+seams=31、2 处未标注）。票 29 改成与文件名解耦的引用口径：
+
+| 指标 | 改口径后实测 | 基线 | 说明 |
+|---|---|---|---|
+| support | 114,231 B | 153,600 B（不变） | 基线不改：门禁不能靠改口径变松（spec §10.1）。它仍是硬上限，收紧留到下一次只降不升的冻结 |
+| construction seams | 30（0 处未标注） | 30 | jobs 的两个裸 `jobs.Service` 装配合并成 `harness.bareService()` 后回到实测值 |
+
+`scripts/harnessmetrics/main_test.go` 锁住这条规则：① 只有被同包两个其他测试文件
+引用的声明计入；② 把 `harness_test.go` 改名成 `fixtures_test.go`，数字不变；
+③ 只被自己文件引用 / 从未被引用的声明不计入；④ 缺 `// seam:` 的构造点仍算重复装配。
+`check_conventions.py` 的 `single-construction-site` 再补一条：同一测试文件里同类
+constructor 出现多次时，每个站点都要有 `// seam:` 理由。
 
 ### M2 收尾重冻结（2026-12-01）
 
@@ -77,7 +95,7 @@ M2 的十八张工单把 harness 从「M1 的 fixtures」扩成「M1 + 视图/�
 `go run ./scripts/harnessmetrics -report` 逐行打印「文件:行 — 理由」；理由就写在代码里的 `// seam:` 注释中，改理由要同时改注释。当前分组：
 
 - **变体实例（audit / configsvc / records / policy）**：`AlertQueueSize`、`ExportMaxRows`、`Retention`/`PurgeBatch`、`Publisher`、`Usage`、`CacheTTL`、Nop publisher 等构造期依赖 `app.Build` 不暴露；另外双实例用于验证热更新与跨实例缓存失效。位置见 `internal/{audit,configsvc,policy,records}/*_test.go` 的 `// seam:` 行。
-- **任务基座（M2）**：`internal/platform/jobs` 需要「没有 handler 的框架实例」（未注册类型必须失败）——`app.Build` 为每个类型都注册了 handler。租约回收不再需要第二个 `Service` 实例：所有权是行上的事实（`worker_id` 与 `lease_until`），一个池里的两个 worker 就等价于两个进程，用例直接驱动真 `Lease`。
+- **任务基座（M2）**：`internal/platform/jobs` 需要「没有 handler 的框架实例」（未注册类型必须失败 / 不拥有 attempt 的 worker 取消是冲突）——`app.Build` 为每个类型都注册了 handler。两个用例共用 `harness.bareService()`，装配只剩一处。租约回收不再需要第二个 `Service` 实例：所有权是行上的事实（`worker_id` 与 `lease_until`），一个池里的两个 worker 就等价于两个进程，用例直接驱动真 `Lease`。
 - **benchmark 注入**：`*testing.B` 没有 Stack 入口（`configsvc/benchmark_test.go`、`policy/harness_test.go` 的 benchmark）。
 - **identity 豁免（spec 保留）**：固定时钟、`FastPasswordHasher`、可失败审计 sink，见 `identity/harness_test.go`。
 - **collab 豁免（spec D13/R5 保留）**：固定时钟、固定 signer、告警捕获与限额覆盖；WebSocket 连接生命周期不套 `Stack`，其服务装配同样是自定义链，见 `collab/harness_test.go`。`view_collab_test.go` 的一条变体实例是视图配置协同（D2.9）：`view_op` 广播与可见性过滤需要真实的 views 服务，Stack 不暴露 collab 接缝。

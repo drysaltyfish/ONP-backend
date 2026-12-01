@@ -36,14 +36,16 @@ go test ./... -count=1              # 波次/合并前跑全量
 
 | 命令 | 作用 |
 |---|---|
-| `make spec` | OpenAPI 校验（158 个 operation、$ref、x-milestone/x-pagination） |
-| `make conventions` | 机械约定门禁（handler/DB/分页/测试装配/默认值/审计 + 文档结构） |
-| `make harness` | 测试 harness 体量与构造点 ratchet |
+| `make spec` | OpenAPI 校验（168 个 operation、46 个 schema、423 个 $ref、x-milestone/x-pagination） |
+| `make conventions` | 机械约定门禁：8 条拼写检查 + 3 条结构检查（裸 handler / `pagination.Page` 字面量 / `tx.Rollback` 归属）+ 同文件重复装配 + 文档结构与全量 md 链接 |
+| `make harness` | 测试 harness 体量与构造点 ratchet；support 按「被同包 ≥2 个其他测试文件引用的顶层声明」计，与文件名解耦 |
 | `make history` | `git log --graph` 并行轨道数检查（≤3） |
-| `make vet` / `make test` / `make lint` | vet / 全量测试 / golangci-lint |
-| `make milestone-check` | 里程碑收尾闸门：spec + harness + conventions + history + vet |
+| `make fmt-check` / `make mod-check` | `gofmt -l` 与 `go mod tidy -diff` 必须无输出 |
+| `make vet` / `make test` / `make test-race` | vet / 默认并发度全量测试 / `-race -p 1`（CI 的 Test 步骤就是它） |
+| `make lint` | golangci-lint；版本由 CI 钉在 v1.64.8（spec D13），本地装同一版本 |
+| `make milestone-check` | 里程碑收尾闸门：spec + harness + conventions + history + fmt-check + mod-check + vet + test |
 
-CI 会跑同一组检查（见 [.github/workflows/ci.yml](.github/workflows/ci.yml)）。
+CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在**所有分支**的 push 与 PR 上跑同一组 recipe：`spec` / `test` / `milestone` / `history` / `lint` / `image` 六个 job，其中 `milestone` 就是一条 `make milestone-check`；检查项 × 本地 × CI × 是否可绕过的对照表见 [docs/testing.md](docs/testing.md#门禁矩阵票-29-实测2026-12-02)。
 
 ## 5. 代码约定
 
