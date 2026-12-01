@@ -1,6 +1,7 @@
 package configsvc
 
 import (
+	"container/list"
 	"math"
 	"net/http"
 	"strconv"
@@ -12,6 +13,15 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 )
 
+// MaxBuckets is the hard ceiling of the process-local bucket table.
+//
+// The login dimension keys a bucket by (username, client address), so an
+// unauthenticated caller can mint one bucket per attempt; without a ceiling the
+// table grows with the number of attempts and never shrinks while the keys stay
+// active. The limiter evicts the least recently used bucket instead, which keeps
+// the token-bucket semantics of every key that is still in use.
+const MaxBuckets = 65536
+
 // bucket is one token bucket. Capacity equals the configured rate and tokens
 // refill once per second, so a client may burst up to rate and then sustains
 // exactly rate requests per second.
@@ -21,15 +31,28 @@ type bucket struct {
 	rate   int
 }
 
+// bucketEntry is one bucket and the key it is filed under, so eviction can
+// remove the map entry it belongs to.
+type bucketEntry struct {
+	key string
+	b   bucket
+}
+
 // RateLimiter is the process-local tenant-and-user token bucket. A single
 // instance is exact; with N instances the effective ceiling is N times the
 // configured rate (documented deployment assumption).
+//
+// The bucket table is bounded by MaxBuckets: at the ceiling the least recently
+// used bucket is dropped, and a bucket dropped that way restarts full — the same
+// state an idle bucket reaches by refilling, so eviction never hands a blocked
+// client more than one extra burst.
 type RateLimiter struct {
 	limits *Limits
 	now    func() time.Time
 
 	mu      sync.Mutex
-	buckets map[string]*bucket
+	buckets map[string]*list.Element // key -> element whose Value is *bucketEntry
+	order   *list.List               // most recently used first
 }
 
 // NewRateLimiter builds a limiter over the shared limit snapshots.
@@ -37,7 +60,10 @@ func NewRateLimiter(limits *Limits, now func() time.Time) *RateLimiter {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	return &RateLimiter{limits: limits, now: now, buckets: map[string]*bucket{}}
+	return &RateLimiter{
+		limits: limits, now: now,
+		buckets: map[string]*list.Element{}, order: list.New(),
+	}
 }
 
 // Check consumes one token for the tenant and one for the user. It returns the
@@ -68,6 +94,14 @@ func (r *RateLimiter) AllowLogin(username, ipHash string) *errs.Error {
 	return r.consume("login", key, rate)
 }
 
+// BucketCount reports how many buckets the table currently holds. It is the
+// observability surface of the hard ceiling: it never exceeds MaxBuckets.
+func (r *RateLimiter) BucketCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.buckets)
+}
+
 // consume takes one token from a bucket and reports retry_after seconds when
 // empty.
 func (r *RateLimiter) consume(dimension, key string, rate int) *errs.Error {
@@ -77,12 +111,18 @@ func (r *RateLimiter) consume(dimension, key string, rate int) *errs.Error {
 	now := r.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pruneLocked(now)
-	b, ok := r.buckets[key]
+	el, ok := r.buckets[key]
 	if !ok {
-		b = &bucket{tokens: float64(rate), last: now, rate: rate}
-		r.buckets[key] = b
+		el = r.order.PushFront(&bucketEntry{
+			key: key,
+			b:   bucket{tokens: float64(rate), last: now, rate: rate},
+		})
+		r.buckets[key] = el
+		r.evictLocked()
+	} else {
+		r.order.MoveToFront(el)
 	}
+	b := &el.Value.(*bucketEntry).b
 	// Adopt a raised or lowered rate immediately; refill is capped by capacity.
 	if b.rate != rate {
 		b.rate = rate
@@ -107,15 +147,18 @@ func (r *RateLimiter) consume(dimension, key string, rate int) *errs.Error {
 	return nil
 }
 
-// pruneLocked drops buckets that have been idle long enough to be full again.
-func (r *RateLimiter) pruneLocked(now time.Time) {
-	if len(r.buckets) < 4096 {
-		return
-	}
-	for key, b := range r.buckets {
-		if now.Sub(b.last) > 10*time.Minute {
-			delete(r.buckets, key)
+// evictLocked drops the least recently used buckets until the table is back at
+// or under MaxBuckets. A regular consume only ever pushes one bucket, so the
+// loop removes at most one entry.
+func (r *RateLimiter) evictLocked() {
+	for len(r.buckets) > MaxBuckets {
+		back := r.order.Back()
+		if back == nil {
+			return
 		}
+		entry := back.Value.(*bucketEntry)
+		r.order.Remove(back)
+		delete(r.buckets, entry.key)
 	}
 }
 
