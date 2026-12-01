@@ -77,17 +77,17 @@ func (e *xlsxEncoder) header(columns []data.Field) error {
 	sheet := book.GetSheetName(0)
 	if err := book.SetSheetName(sheet, xlsxSheetName); err != nil {
 		_ = book.Close()
-		return errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+		return errs.Codec(err)
 	}
 	styles, err := newXlsxStyles(book)
 	if err != nil {
 		_ = book.Close()
-		return errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+		return errs.Codec(err)
 	}
 	stream, err := book.NewStreamWriter(xlsxSheetName)
 	if err != nil {
 		_ = book.Close()
-		return errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+		return errs.Codec(err)
 	}
 	e.book, e.stream, e.styles = book, stream, styles
 	for index, field := range columns {
@@ -142,10 +142,10 @@ func (e *xlsxEncoder) footer() error {
 		return err
 	}
 	if err := e.stream.Flush(); err != nil {
-		return errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+		return errs.Codec(err)
 	}
 	if err := e.book.Write(e.buf); err != nil {
-		return errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+		return errs.Codec(err)
 	}
 	e.close()
 	return nil
@@ -161,7 +161,7 @@ func (e *xlsxEncoder) start() error {
 	e.started = true
 	for index, width := range e.widths {
 		if err := e.stream.SetColWidth(index+1, index+1, columnWidth(width)); err != nil {
-			return errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+			return errs.Codec(err)
 		}
 	}
 	header := make([]any, len(e.columns))
@@ -169,7 +169,7 @@ func (e *xlsxEncoder) start() error {
 		header[index] = excelize.Cell{Value: field.Name, StyleID: e.styles.header}
 	}
 	if err := e.stream.SetRow(xlsxCellName(1, 1), header); err != nil {
-		return errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+		return errs.Codec(err)
 	}
 	for _, cells := range e.pending {
 		if err := e.writeRow(cells); err != nil {
@@ -184,10 +184,10 @@ func (e *xlsxEncoder) start() error {
 func (e *xlsxEncoder) writeRow(cells []any) error {
 	cell, err := excelize.CoordinatesToCellName(1, e.nextRow)
 	if err != nil {
-		return errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+		return errs.Codec(err)
 	}
 	if err := e.stream.SetRow(cell, cells); err != nil {
-		return errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+		return errs.Codec(err)
 	}
 	e.nextRow++
 	return nil
@@ -200,7 +200,7 @@ func (e *xlsxEncoder) writeRow(cells []any) error {
 func (e *xlsxEncoder) cell(field data.Field, value any) (any, error) {
 	wire, err := cellform.ToWire(field, value, cellform.FormatXLSX)
 	if err != nil {
-		return nil, errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+		return nil, errs.Codec(err)
 	}
 	switch typed := wire.(type) {
 	case nil:
@@ -214,7 +214,7 @@ func (e *xlsxEncoder) cell(field data.Field, value any) (any, error) {
 	case bool, int64, float64, string:
 		return typed, nil
 	default:
-		return nil, errs.Internal(fmt.Errorf("encode xlsx: %T is not a cell", wire))
+		return nil, errs.Codec(fmt.Errorf("encode xlsx: %T is not a cell", wire))
 	}
 }
 

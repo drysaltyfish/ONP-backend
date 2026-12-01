@@ -3,7 +3,6 @@ package audit
 import (
 	"context"
 	"encoding/csv"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -76,7 +75,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 func (s *Service) prepareAuditExport(ctx context.Context, filter Filter, actor exportActor) (*exportFile, error) {
 	tmp, err := os.CreateTemp("", "onp-audit-export-*.csv")
 	if err != nil {
-		return nil, errs.Internal(fmt.Errorf("create export file: %w", err))
+		return nil, errs.IO(err)
 	}
 	out := &exportFile{file: tmp}
 	cleanup := func() { out.Close() }
@@ -410,7 +409,7 @@ func (s *Service) exportAuditCSV(ctx context.Context, filter Filter, run *jobs.R
 	}
 	tmp, err := os.CreateTemp("", "onp-audit-export-*.csv")
 	if err != nil {
-		return 0, 0, errs.Internal(fmt.Errorf("create export file: %w", err))
+		return 0, 0, errs.IO(err)
 	}
 	defer func() {
 		name := tmp.Name()
@@ -467,7 +466,7 @@ func (s *Service) exportAuditCSV(ctx context.Context, filter Filter, run *jobs.R
 		return 0, 0, err
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		return 0, 0, errs.Internal(fmt.Errorf("rewind export file: %w", err))
+		return 0, 0, errs.IO(err)
 	}
 	artifact, err := run.Artifact(ctx, jobs.ArtifactInput{
 		Kind:        jobs.ArtifactAuditExport,
