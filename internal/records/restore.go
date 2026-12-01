@@ -39,7 +39,7 @@ const (
 	// is now defined (its type changed, or a limit shrank since).
 	RestoreFieldInvalid = "field.invalid"
 	// RestoreHistoryIncomplete: the operations needed to answer for the cells of
-	// this record were removed by the retention purge, so a replay leaves the
+	// this record were removed by the retention purge, so the replay leaves the
 	// whole record alone instead of reading "no retained write" as "empty".
 	RestoreHistoryIncomplete = "history.incomplete"
 )
@@ -434,12 +434,14 @@ func (sess *writeSession) replayRecord(ctx context.Context, recordID string, poi
 	if len(changed) == 0 {
 		return record, warnings, changed, nil
 	}
-	restored, oldVersion, err := sess.writeRestore(ctx, record, changed)
+	result, err := sess.apply(ctx, writeRequest{
+		Mode: ModeReplay, RecordID: record.ID, Values: changed, Replay: &point,
+	})
 	if err != nil {
 		return Record{}, nil, nil, err
 	}
-	sess.addRestoreAudit("record", restored.ID, oldVersion, restored.Version, changed, nil)
-	return restored, warnings, changed, nil
+	sess.addRestoreAudit("record", record.ID, result.OldVersion, result.Record.Version, result.Changed, nil)
+	return result.Record, warnings, changed, nil
 }
 
 // restoreAll replays every record of the table inside one write session, in id
@@ -496,11 +498,14 @@ func (sess *writeSession) restoreAllOne(ctx context.Context, scope restoreScope,
 	if len(changed) == 0 {
 		return nil
 	}
-	if _, _, err := sess.writeRestore(ctx, record, changed); err != nil {
+	written, err := sess.apply(ctx, writeRequest{
+		Mode: ModeReplay, RecordID: record.ID, Values: changed, Replay: sess.restorePoint,
+	})
+	if err != nil {
 		return err
 	}
 	result.RecordsChanged++
-	result.FieldsChanged += len(changed)
+	result.FieldsChanged += len(written.Changed)
 	return nil
 }
 
@@ -514,73 +519,6 @@ func (sess *writeSession) collectWarnings(result *TableRestoreResult, recordID s
 			result.Warnings = append(result.Warnings, warning)
 		}
 	}
-}
-
-// writeRestore applies one replay to one record: validation, the row predicate,
-// unique values, the relation maintenance, a single version bump and one
-// operation per changed cell.
-func (sess *writeSession) writeRestore(ctx context.Context, record Record, changed map[string]any) (Record, int64, error) {
-	submitted := make(map[string]any, len(changed))
-	for fieldID := range changed {
-		submitted[fieldID] = changed[fieldID]
-	}
-	// A restored cell is a write like any other: a link target that no longer
-	// exists must fail it instead of storing a dangling value.
-	if err := sess.validateFieldValues(ctx, submitted); err != nil {
-		return Record{}, 0, err
-	}
-	derived, err := sess.maintainRelations(ctx, record.ID, submitted)
-	if err != nil {
-		return Record{}, 0, err
-	}
-	for fieldID, value := range derived {
-		if _, touched := changed[fieldID]; !touched {
-			continue
-		}
-		changed[fieldID] = value
-		submitted[fieldID] = value
-	}
-	previous := make(map[string]any, len(changed))
-	merged := make(map[string]any, len(record.Data)+len(changed))
-	for fieldID, value := range record.Data {
-		merged[fieldID] = value
-	}
-	for fieldID, value := range changed {
-		previous[fieldID] = merged[fieldID]
-		if value == nil {
-			delete(merged, fieldID)
-			continue
-		}
-		merged[fieldID] = value
-	}
-	if !sess.matchesRow(merged) {
-		return Record{}, 0, errRowForbidden()
-	}
-	if err := sess.applyUnique(ctx, record.ID, submitted); err != nil {
-		return Record{}, 0, err
-	}
-	oldVersion := record.Version
-	record.Version = oldVersion + 1
-	record.Data = merged
-	record.UpdatedAt = sess.now
-	actor := sess.sub.UserID
-	record.UpdatedBy = &actor
-	sess.injectUpdateValues(record.Data)
-	if err := updateRecordRow(ctx, sess.tx, record); err != nil {
-		return Record{}, 0, err
-	}
-	// seam: 恢复也是一次记录写入（spec D7.3 把「恢复」列入搜索索引维护点），
-	// 所以它和其余写路径一样在同一事务内重建派生索引。
-	if err := sess.maintainSearchIndex(ctx, record); err != nil {
-		return Record{}, 0, err
-	}
-	for _, fieldID := range sortedKeys(changed) {
-		sess.addOp(Operation{
-			RecordID: record.ID, FieldID: fieldID, BaseVersion: oldVersion, ResultVersion: record.Version,
-			Kind: OpCellWrite, Before: previous[fieldID], After: changed[fieldID],
-		})
-	}
-	return record, oldVersion, nil
 }
 
 // replayChanges computes the cells one replay would change on one record: the

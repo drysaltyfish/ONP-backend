@@ -143,6 +143,30 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 	return nil
 }
 
+// previewSession resolves one preview write session: it reads through the
+// pool, holds no transaction and takes no lock, so the dry run of a record
+// create can answer row by row without opening one transaction per row.
+//
+// The relation maintenance is deliberately not prepared: deriving a relation
+// value writes the edge table, and a preview writes nothing. A row predicate
+// that reads a relation field is therefore evaluated on the submitted value in
+// a preview and on the derived value in a real write (docs/records.md, known
+// limits).
+func (s *Service) previewSession(ctx context.Context, tableID string, perm policy.Permission) (*writeSession, error) {
+	sub, table, set, desc, err := s.writeContext(ctx, tableID, perm)
+	if err != nil {
+		return nil, err
+	}
+	check, err := s.prepareFieldValues(ctx, table, set.list)
+	if err != nil {
+		return nil, err
+	}
+	return &writeSession{
+		s: s, q: s.pool, table: table, set: set, sub: sub, desc: desc, now: s.now(),
+		requestID: reqctx.RequestID(ctx), writable: writableSet(desc), fieldCheck: check,
+	}, nil
+}
+
 // writeContext resolves everything the write path needs before the
 // transaction opens: the caller, the active table (whose application is also
 // active), the effective authorization and the field permission list.

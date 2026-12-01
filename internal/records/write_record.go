@@ -10,130 +10,178 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/db"
 )
 
-// createOne validates one record, assigns its server values, checks the unique
-// values and the row scope, inserts it and appends one operation per non-empty
-// client-writable cell.
-func (sess *writeSession) createOne(ctx context.Context, writes map[string]any) (Record, error) {
-	if writes == nil {
-		return Record{}, errValidation("data is required", []map[string]any{
-			fieldDiagnostic("data", "data is required"),
-		})
-	}
-	if err := sess.s.checkRecordLimit(sess.table.TenantID, sess.table, sess.records+1); err != nil {
-		return Record{}, err
-	}
-	normalized, err := sess.normalize(ctx, writes)
-	if err != nil {
-		return Record{}, err
-	}
-	if diags := checkRequired(sess.set, normalized, true); len(diags) > 0 {
-		return Record{}, errValidation("record is invalid", diags)
-	}
-	if err := sess.validateFieldValues(ctx, normalized); err != nil {
-		return Record{}, err
-	}
-	recordID := sess.s.newID()
-	// Relation fields are derived from the edge table: the maintenance writes the
-	// edges of this record first and the stored value follows from them.
-	derived, err := sess.maintainRelations(ctx, recordID, normalized)
-	if err != nil {
-		return Record{}, err
-	}
-	applyDerived(normalized, derived)
-	cellData := make(map[string]any, len(normalized)+4)
-	for fieldID, value := range normalized {
-		cellData[fieldID] = value
-	}
-	autoNumber, err := sess.nextAutoNumber(ctx)
-	if err != nil {
-		return Record{}, err
-	}
-	sess.injectSystemValues(cellData, autoNumber)
+// Mode is what a caller of the record write path chooses. The four record
+// writes share one pipeline and differ only in the five decisions a mode
+// answers: the version check, where the row predicate is evaluated, whether
+// operations are stored, whether an audit entry is written and whether the
+// write only computes its diff.
+//
+// The mode is the interface: a caller that picks one no longer has to know
+// whether the entry it calls stores operations, when the row scope is
+// evaluated or how a dry run differs from a real write.
+type Mode int
 
-	if err := sess.applyUnique(ctx, recordID, normalized); err != nil {
-		return Record{}, err
-	}
-	if !sess.matchesRow(cellData) {
-		return Record{}, errRowForbidden()
-	}
-	now := sess.now
-	actor := sess.sub.UserID
-	record := Record{
-		ID: recordID, TenantID: sess.table.TenantID, TableID: sess.table.ID,
-		Data: cellData, Version: 1, CreatedAt: now, UpdatedAt: now,
-		CreatedBy: &actor, UpdatedBy: &actor,
-	}
-	if err := insertRecord(ctx, sess.tx, record); err != nil {
-		return Record{}, err
-	}
-	if err := sess.maintainSearchIndex(ctx, record); err != nil {
-		return Record{}, err
-	}
-	for _, field := range sess.set.list {
-		if field.System || sess.s.registry.IsServerAssigned(field.Type) {
-			continue
-		}
-		value, present := cellData[field.ID]
-		if !present || isEmptyValue(value) {
-			continue
-		}
-		sess.addOp(Operation{
-			RecordID: record.ID, FieldID: field.ID, BaseVersion: 0, ResultVersion: 1,
-			Kind: OpCellWrite, After: value,
-		})
-	}
-	if sess.summary == nil {
-		// A bulk write audits itself once (import.submit/succeed/fail); the
-		// per-record entry would add one row per imported record and the
-		// operations log already carries the record-level history.
-		sess.addAudit("record.create",
-			nil,
-			map[string]any{"table_id": sess.table.ID, "record_id": record.ID, "fields": sortedKeys(cellData)},
-			record.ID)
-	}
-	sess.records++
-	return record, nil
+const (
+	// ModeStrict creates a record: no version, every required field checked.
+	ModeStrict Mode = iota
+	// ModeLWW updates a record or one of its cells: the optimistic lock is
+	// checked (or the overwrite reported) and the conflict semantics apply.
+	ModeLWW
+	// ModeReplay restores a record to a point of its history: the target state is
+	// written back as a new write. The caller has already checked that the
+	// retained history can answer for every cell.
+	ModeReplay
+	// ModePreview is the dry run of any of the above: the diff is computed and
+	// nothing is written.
+	ModePreview
+)
+
+// cellWrite marks a request as a single-cell write: the REST cell endpoint and
+// the collaboration channel. A cell write always appends an operation, even
+// when it rewrites the current value, because the client operation it stands
+// for has to stay visible in the log.
+type cellWrite struct {
+	FieldID string
+	// ClientOpID is the idempotency key of the collaboration channel: a repeated
+	// delivery replays the committed operation instead of writing again.
+	ClientOpID string
+	// StrictVersion makes a stale base version a 409 instead of an overwrite.
+	StrictVersion bool
 }
 
-// updateOne applies the submitted cells to an existing record. The version is
-// mandatory and a mismatch is a 409 that never overwrites. Only fields whose
-// value actually changes produce an operation, and the version is bumped once.
-func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes map[string]any, expected *int64) (Record, error) {
-	if writes == nil {
-		return Record{}, errValidation("data is required", []map[string]any{
+// writeRequest is the input of the single write function. Which fields a mode
+// reads is fixed: an empty RecordID means create, Expected is the optimistic
+// lock of ModeLWW, Replay names the point of a ModeReplay and Cell marks a
+// one-cell write.
+type writeRequest struct {
+	Mode     Mode
+	RecordID string
+	Values   map[string]any
+	Expected *int64
+	Replay   *restorePoint
+	Cell     *cellWrite
+	Audit    *writeAudit
+}
+
+// writeAudit is the audit entry one write appends inside its transaction. The
+// action name and the shape of the entry stay with the call site (a restore
+// writes history.restore, a record write record.update), so the mode decides
+// only whether an entry is written at all.
+type writeAudit struct {
+	Action string
+	Before func(writeResult) any
+	After  func(writeResult) any
+}
+
+// writeResult is what one write did: the resulting record, the cells it really
+// changed with the values they held before, the warnings of a replay and the
+// outcome of a cell write. A preview returns the same shape with nothing
+// written, which is what makes a dry run answer with the write's own diff.
+type writeResult struct {
+	Record      Record
+	OldVersion  int64
+	Changed     map[string]any
+	Previous    map[string]any
+	Warnings    []RestoreWarning
+	Created     bool
+	Overwritten bool
+	// Duplicate is the committed operation a cell write replayed; the call wrote
+	// nothing of its own.
+	Duplicate *Operation
+}
+
+// apply is the one record write. The four public entry points (create, update,
+// cell, replay) are thin wrappers that name their mode; the steps below run in
+// a fixed order for all of them:
+//
+//  1. the idempotency record of a cell write, inside the transaction,
+//  2. the target record and the version decision of the mode,
+//  3. normalization and the required fields,
+//  4. the cells this write really changes,
+//  5. the database-backed field values,
+//  6. relation derivation (the edge table is the source of truth),
+//  7. the row predicate, on the values the write will store,
+//  8. the unique values,
+//  9. the row write and the derived search index,
+//
+// 10. one operation per changed cell and the audit entry.
+//
+// ModePreview stops after step 8 and returns the diff: it never inserts,
+// updates, appends an operation or writes an audit entry.
+func (sess *writeSession) apply(ctx context.Context, req writeRequest) (writeResult, error) {
+	out := writeResult{}
+	preview := req.Mode == ModePreview
+	replaying := req.Mode == ModeReplay
+	single := req.Cell
+	creating := req.RecordID == ""
+
+	if single != nil {
+		if err := sess.checkCellField(single.FieldID); err != nil {
+			return out, err
+		}
+	}
+	if req.Values == nil {
+		return out, errValidation("data is required", []map[string]any{
 			fieldDiagnostic("data", "data is required"),
 		})
 	}
-	if expected == nil {
-		return Record{}, errValidation("version is required", []map[string]any{
-			fieldDiagnostic("version", "version is required"),
-		})
+
+	// 2. The target record and the version decision of the mode.
+	var record Record
+	if creating {
+		if err := sess.s.checkRecordLimit(sess.table.TenantID, sess.table, sess.records+1); err != nil {
+			return out, err
+		}
+	} else {
+		target, err := sess.writeTarget(ctx, req.RecordID, preview)
+		if err != nil {
+			return out, err
+		}
+		record = target
+		if err := checkWriteVersion(req, record); err != nil {
+			return out, err
+		}
 	}
-	row, rowErr := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, false)
-	record, err := db.One("record", row, rowErr)
-	if err != nil {
-		return Record{}, err
+
+	// The point a replay writes for is also what its audit entry names.
+	if replaying && req.Replay != nil {
+		sess.restorePoint = req.Replay
 	}
-	if record.Version != *expected {
-		return Record{}, errVersionConflict(*expected, record.Version, recordSummary(record))
+
+	// 3. Normalization and the required fields. A replay receives values its own
+	// computation already normalized, and the required-field misses of a replay
+	// are warnings of that computation rather than failures of the write.
+	normalized := req.Values
+	if !replaying {
+		var err error
+		normalized, err = sess.normalize(ctx, req.Values)
+		if err != nil {
+			return out, err
+		}
+		if diags := checkRequired(sess.set, normalized, creating); len(diags) > 0 {
+			return out, errValidation("record is invalid", diags)
+		}
 	}
-	normalized, err := sess.normalize(ctx, writes)
-	if err != nil {
-		return Record{}, err
-	}
-	if diags := checkRequired(sess.set, normalized, false); len(diags) > 0 {
-		return Record{}, errValidation("record is invalid", diags)
-	}
+
+	// 4. The cells this write really changes. A cell write keeps the cell even
+	// when it rewrites the current value: the client operation has to reach the
+	// log.
 	merged := make(map[string]any, len(record.Data)+len(normalized))
 	for fieldID, value := range record.Data {
 		merged[fieldID] = value
 	}
 	changed := make([]string, 0, len(normalized))
-	before := make(map[string]any, len(normalized))
-	for fieldID, value := range normalized {
-		field := sess.set.byID[fieldID]
+	previous := make(map[string]any, len(normalized))
+	touched := make(map[string]any, len(normalized))
+	for _, fieldID := range sortedKeys(normalized) {
+		field, known := sess.set.byID[fieldID]
+		if !known {
+			continue
+		}
+		value := normalized[fieldID]
 		old, had := merged[fieldID]
-		if had && valuesEqual(sess.s.registry, field, old, value) {
+		equal := had && valuesEqual(sess.s.registry, field, old, value)
+		if equal && single == nil {
 			continue
 		}
 		if !had && value == nil {
@@ -141,77 +189,297 @@ func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes
 		}
 		changed = append(changed, fieldID)
 		if had {
-			before[fieldID] = old
+			previous[fieldID] = old
 		} else {
-			before[fieldID] = nil
+			previous[fieldID] = nil
 		}
 		if value == nil {
 			delete(merged, fieldID)
 		} else {
 			merged[fieldID] = value
 		}
+		if !equal {
+			touched[fieldID] = value
+		}
 	}
-	if len(changed) == 0 {
+	if !creating && len(changed) == 0 && single == nil {
 		// Nothing actually changed: no version bump, no operation, no audit.
-		return record, nil
+		out.Record = record
+		out.OldVersion = record.Version
+		out.Changed = map[string]any{}
+		return out, nil
 	}
-	sort.Strings(changed)
-	// Only the values this update actually writes are re-validated, so echoing
-	// an unchanged (possibly dangling) link value back does not fail the write.
-	submitted := make(map[string]any, len(changed))
+
+	// 5. The database-backed values of the cells this write stores.
+	if err := sess.validateFieldValues(ctx, touched); err != nil {
+		return out, err
+	}
+
+	// 6. Relation derivation: a relation value is a cache of the edge table, so
+	// the derived value replaces the submitted one before anything reads it.
+	recordID := req.RecordID
+	if creating && !preview {
+		recordID = sess.s.newID()
+	}
+	if len(touched) > 0 {
+		derived, err := sess.maintainRelations(ctx, recordID, touched)
+		if err != nil {
+			return out, err
+		}
+		for fieldID, value := range derived {
+			if value == nil {
+				delete(merged, fieldID)
+				continue
+			}
+			merged[fieldID] = value
+		}
+	}
+
+	// 7. The row predicate, on the values the write will store: the derived
+	// relation values are in and, for a create, so are the server-maintained ones.
+	autoNumber := int64(0)
+	if creating {
+		if !preview {
+			number, err := sess.nextAutoNumber(ctx)
+			if err != nil {
+				return out, err
+			}
+			autoNumber = number
+		}
+		sess.injectSystemValues(merged, autoNumber)
+	}
+	if !sess.matchesRow(merged) {
+		return out, errRowForbidden()
+	}
+
+	// 8. The unique values. A preview reads them, a write replaces them.
+	after := changedValues(changed, merged)
+	uniqueValues := normalized
+	if creating || single != nil || replaying {
+		uniqueValues = after
+	}
+	if preview {
+		if err := sess.checkUnique(ctx, req.RecordID, uniqueValues); err != nil {
+			return out, err
+		}
+	} else if err := sess.applyUnique(ctx, recordID, uniqueValues); err != nil {
+		return out, err
+	}
+
+	// 9. The row write and the derived index.
+	out.OldVersion = record.Version
+	out.Changed = after
+	out.Previous = previous
+	out.Created = creating
+	if single != nil {
+		out.Overwritten = !single.StrictVersion && req.Expected != nil &&
+			*req.Expected != record.Version &&
+			!valuesEqual(sess.s.registry, sess.set.byID[single.FieldID], previous[single.FieldID], after[single.FieldID])
+	}
+	if preview {
+		record.Data = merged
+		if creating {
+			record.ID = recordID
+			record.TenantID = sess.table.TenantID
+			record.TableID = sess.table.ID
+			record.Version = 1
+		}
+		out.Record = record
+		return out, nil
+	}
+	actor := sess.sub.UserID
+	if creating {
+		record = Record{
+			ID: recordID, TenantID: sess.table.TenantID, TableID: sess.table.ID,
+			Data: merged, Version: 1, CreatedAt: sess.now, UpdatedAt: sess.now,
+			CreatedBy: &actor, UpdatedBy: &actor,
+		}
+		if err := insertRecord(ctx, sess.tx, record); err != nil {
+			return out, err
+		}
+	} else {
+		record.Version = out.OldVersion + 1
+		record.Data = merged
+		record.UpdatedAt = sess.now
+		record.UpdatedBy = &actor
+		sess.injectUpdateValues(record.Data)
+		if err := updateRecordRow(ctx, sess.tx, record); err != nil {
+			return out, err
+		}
+	}
+	if err := sess.maintainSearchIndex(ctx, record); err != nil {
+		return out, err
+	}
+
+	// 10. One operation per changed cell and the audit entry the call site names.
 	for _, fieldID := range changed {
-		submitted[fieldID] = merged[fieldID]
+		op := Operation{
+			RecordID: record.ID, FieldID: fieldID, BaseVersion: out.OldVersion, ResultVersion: record.Version,
+			Kind: OpCellWrite, Before: previous[fieldID], After: after[fieldID],
+		}
+		if single != nil {
+			op.ClientOpID = single.ClientOpID
+			op.Overwritten = out.Overwritten && single.FieldID == fieldID
+		}
+		sess.addOp(op)
 	}
-	if err := sess.validateFieldValues(ctx, submitted); err != nil {
-		return Record{}, err
+	if creating {
+		sess.records++
 	}
-	// The submitted relation values are the desired edge set: the maintenance
-	// writes and deletes the edges, derives the stored value from them and keeps
-	// the reverse side of a bidirectional relation in step.
-	derived, err := sess.maintainRelations(ctx, record.ID, submitted)
+	out.Record = record
+	if req.Audit != nil {
+		sess.addAudit(req.Audit.Action, auditValue(req.Audit.Before, out), auditValue(req.Audit.After, out), record.ID)
+	}
+	return out, nil
+}
+
+// auditValue applies one audit builder of a request to the write outcome.
+func auditValue(build func(writeResult) any, res writeResult) any {
+	if build == nil {
+		return nil
+	}
+	return build(res)
+}
+
+// changedValues reads the stored value of every changed cell; a cleared cell is
+// present with a nil value.
+func changedValues(fieldIDs []string, data map[string]any) map[string]any {
+	out := make(map[string]any, len(fieldIDs))
+	for _, fieldID := range fieldIDs {
+		value, present := data[fieldID]
+		if !present {
+			value = nil
+		}
+		out[fieldID] = value
+	}
+	return out
+}
+
+// checkWriteVersion is the version decision of a mode: a create has none, a
+// replay is resolved by its target point, an update requires the submitted
+// version and a cell write reports the overwrite unless it is strict.
+func checkWriteVersion(req writeRequest, record Record) error {
+	switch req.Mode {
+	case ModeReplay:
+		return nil
+	case ModeLWW, ModePreview:
+		if req.Cell != nil {
+			if req.Cell.StrictVersion && req.Expected != nil && record.Version != *req.Expected {
+				return errVersionConflict(*req.Expected, record.Version, recordSummary(record))
+			}
+			return nil
+		}
+		if req.Expected == nil {
+			if req.Mode == ModePreview {
+				// A dry run of an update may leave the version out; it answers the diff,
+				// not the conflict.
+				return nil
+			}
+			return errValidation("version is required", []map[string]any{
+				fieldDiagnostic("version", "version is required"),
+			})
+		}
+		if record.Version != *req.Expected {
+			return errVersionConflict(*req.Expected, record.Version, recordSummary(record))
+		}
+		return nil
+	}
+	return nil
+}
+
+// writeTarget loads the record a write targets: a locked row for a real write,
+// a plain read for a preview (which holds no transaction and takes no lock).
+func (sess *writeSession) writeTarget(ctx context.Context, recordID string, preview bool) (Record, error) {
+	var (
+		target Record
+		err    error
+	)
+	if preview {
+		target, err = recordByID(ctx, sess.q, sess.table.TenantID, sess.table.ID, recordID, false)
+	} else {
+		target, err = recordForUpdate(ctx, sess.q, sess.table.TenantID, sess.table.ID, recordID, false)
+	}
+	return db.One("record", target, err)
+}
+
+// checkCellField rejects a cell write the field alone decides: an unknown field
+// is a validation failure, a server-assigned one is read-only and one outside
+// the caller's writable set is forbidden.
+func (sess *writeSession) checkCellField(fieldID string) error {
+	field, known := sess.set.byID[fieldID]
+	if !known {
+		return errValidation("field does not exist", []map[string]any{
+			fieldDiagnostic(fieldID, "field does not exist"),
+		})
+	}
+	if field.System || sess.s.registry.IsServerAssigned(field.Type) {
+		return errReadOnlyField([]string{fieldID})
+	}
+	if _, ok := sess.writable[fieldID]; !ok {
+		return errFieldForbidden([]string{fieldID})
+	}
+	return nil
+}
+
+// createOne creates one record. It is the ModeStrict entry of the write path.
+func (sess *writeSession) createOne(ctx context.Context, writes map[string]any) (Record, error) {
+	audit := (*writeAudit)(nil)
+	if sess.summary == nil {
+		// A bulk write audits itself once (import.submit/succeed/fail); the
+		// per-record entry would add one row per imported record and the operations
+		// log already carries the record-level history.
+		audit = &writeAudit{
+			Action: "record.create",
+			After: func(res writeResult) any {
+				return map[string]any{
+					"table_id": sess.table.ID, "record_id": res.Record.ID, "fields": sortedKeys(res.Record.Data),
+				}
+			},
+		}
+	}
+	result, err := sess.apply(ctx, writeRequest{Mode: ModeStrict, Values: writes, Audit: audit})
 	if err != nil {
 		return Record{}, err
 	}
-	for fieldID := range derived {
-		applyDerived(merged, map[string]any{fieldID: derived[fieldID]})
-		normalized[fieldID] = derived[fieldID]
+	return result.Record, nil
+}
+
+// updateOne applies the submitted cells to an existing record. It is the
+// ModeLWW entry of the write path: the version is mandatory, a mismatch is a
+// 409 that never overwrites, and only fields whose value really changes produce
+// an operation.
+func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes map[string]any, expected *int64) (Record, error) {
+	audit := &writeAudit{
+		Action: "record.update",
+		Before: func(res writeResult) any {
+			return map[string]any{
+				"table_id": sess.table.ID, "record_id": res.Record.ID,
+				"fields": sortedKeys(res.Changed), "version": res.OldVersion,
+			}
+		},
+		After: func(res writeResult) any {
+			return map[string]any{
+				"table_id": sess.table.ID, "record_id": res.Record.ID,
+				"fields": sortedKeys(res.Changed), "version": res.Record.Version,
+			}
+		},
 	}
-	if !sess.matchesRow(merged) {
-		return Record{}, errRowForbidden()
-	}
-	if err := sess.applyUnique(ctx, record.ID, normalized); err != nil {
+	result, err := sess.apply(ctx, writeRequest{
+		Mode: ModeLWW, RecordID: recordID, Values: writes, Expected: expected, Audit: audit,
+	})
+	if err != nil {
 		return Record{}, err
 	}
-	oldVersion := record.Version
-	record.Version = oldVersion + 1
-	record.Data = merged
-	record.UpdatedAt = sess.now
-	actor := sess.sub.UserID
-	record.UpdatedBy = &actor
-	sess.injectUpdateValues(record.Data)
-	if err := updateRecordRow(ctx, sess.tx, record); err != nil {
-		return Record{}, err
-	}
-	if err := sess.maintainSearchIndex(ctx, record); err != nil {
-		return Record{}, err
-	}
-	for _, fieldID := range changed {
-		sess.addOp(Operation{
-			RecordID: record.ID, FieldID: fieldID, BaseVersion: oldVersion, ResultVersion: record.Version,
-			Kind: OpCellWrite, Before: before[fieldID], After: normalized[fieldID],
-		})
-	}
-	sess.addAudit("record.update",
-		map[string]any{"table_id": sess.table.ID, "record_id": record.ID, "fields": changed, "version": oldVersion},
-		map[string]any{"table_id": sess.table.ID, "record_id": record.ID, "fields": changed, "version": record.Version},
-		record.ID)
-	return record, nil
+	return result.Record, nil
 }
 
 // deleteOne soft deletes one record. Deleting an already deleted record is
 // idempotent and produces neither an operation nor an audit entry.
+//
+// A delete is a record lifecycle transition, not a cell write: it has no mode,
+// no diff and no field validation, so it stays outside writeRecord.
 func (sess *writeSession) deleteOne(ctx context.Context, recordID string, expected *int64) (Record, bool, error) {
-	row, rowErr := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, true)
+	row, rowErr := recordForUpdate(ctx, sess.q, sess.table.TenantID, sess.table.ID, recordID, true)
 	record, err := db.One("record", row, rowErr)
 	if err != nil {
 		return Record{}, false, err
@@ -254,8 +522,11 @@ func (sess *writeSession) deleteOne(ctx context.Context, recordID string, expect
 
 // restoreOne clears the deletion mark of a record deleted within the restore
 // window. The version stays continuous across delete and restore.
+//
+// This is the undelete of a soft-deleted row, not a replay of history: the
+// history replay is writeRecord(ModeReplay).
 func (sess *writeSession) restoreOne(ctx context.Context, recordID string) (Record, bool, error) {
-	row, rowErr := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, true)
+	row, rowErr := recordForUpdate(ctx, sess.q, sess.table.TenantID, sess.table.ID, recordID, true)
 	record, err := db.One("record", row, rowErr)
 	if err != nil {
 		return Record{}, false, err
@@ -299,7 +570,7 @@ func (sess *writeSession) restoreOne(ctx context.Context, recordID string) (Reco
 // normalize validates and normalizes a submitted data object, turning the
 // problem buckets into the fixed error codes of the write path.
 func (sess *writeSession) normalize(ctx context.Context, writes map[string]any) (map[string]any, error) {
-	out, err := sess.normalizer().normalize(ctx, sess.tx, sess.sub.TenantID, writes)
+	out, err := sess.normalizer().normalize(ctx, sess.q, sess.sub.TenantID, writes)
 	if err != nil {
 		return nil, err
 	}
@@ -319,24 +590,19 @@ func (sess *writeSession) normalize(ctx context.Context, writes map[string]any) 
 // the 409 validation.duplicate_value of the specification; the database
 // primary key arbitrates concurrent writers, so only one side succeeds.
 func (sess *writeSession) applyUnique(ctx context.Context, recordID string, values map[string]any) error {
-	fieldIDs := make([]string, 0, len(values))
-	for fieldID := range values {
-		fieldIDs = append(fieldIDs, fieldID)
-	}
-	sort.Strings(fieldIDs)
-	for _, fieldID := range fieldIDs {
-		field := sess.set.byID[fieldID]
-		if !field.Unique {
+	for _, fieldID := range sortedKeys(values) {
+		field, known := sess.set.byID[fieldID]
+		if !known || !field.Unique {
 			continue
 		}
-		if err := data.DeleteUniqueValue(ctx, sess.tx, sess.table.ID, field.ID, recordID); err != nil {
+		if err := data.DeleteUniqueValue(ctx, sess.q, sess.table.ID, field.ID, recordID); err != nil {
 			return err
 		}
 		canonical, ok := data.CanonicalUniqueValue(sess.s.registry, field, values[fieldID])
 		if !ok {
 			continue
 		}
-		inserted, err := data.InsertUniqueValue(ctx, sess.tx, data.UniqueValue{
+		inserted, err := data.InsertUniqueValue(ctx, sess.q, data.UniqueValue{
 			TenantID: sess.table.TenantID, TableID: sess.table.ID, FieldID: field.ID,
 			RecordID: recordID, Value: canonical,
 		})
@@ -346,7 +612,7 @@ func (sess *writeSession) applyUnique(ctx context.Context, recordID string, valu
 		if inserted {
 			continue
 		}
-		owner, err := uniqueRecordID(ctx, sess.tx, sess.table.ID, field.ID, data.UniqueValueHash(canonical))
+		owner, err := uniqueRecordID(ctx, sess.q, sess.table.ID, field.ID, data.UniqueValueHash(canonical))
 		if err != nil {
 			return err
 		}
@@ -358,14 +624,32 @@ func (sess *writeSession) applyUnique(ctx context.Context, recordID string, valu
 	return nil
 }
 
+// checkUnique reports the unique conflict a real write would hit without
+// reserving anything: a preview never writes the auxiliary rows.
+func (sess *writeSession) checkUnique(ctx context.Context, recordID string, values map[string]any) error {
+	for _, fieldID := range sortedKeys(values) {
+		field, known := sess.set.byID[fieldID]
+		if !known || !field.Unique {
+			continue
+		}
+		canonical, ok := data.CanonicalUniqueValue(sess.s.registry, field, values[fieldID])
+		if !ok {
+			continue
+		}
+		owner, err := uniqueRecordID(ctx, sess.q, sess.table.ID, field.ID, data.UniqueValueHash(canonical))
+		if err != nil {
+			return err
+		}
+		if owner != "" && owner != recordID {
+			return errDuplicateValue(field.ID, owner)
+		}
+	}
+	return nil
+}
+
 // restoreUnique rebuilds the unique rows of a restored record.
 func (sess *writeSession) restoreUnique(ctx context.Context, record Record) error {
-	fieldIDs := make([]string, 0, len(record.Data))
-	for fieldID := range record.Data {
-		fieldIDs = append(fieldIDs, fieldID)
-	}
-	sort.Strings(fieldIDs)
-	for _, fieldID := range fieldIDs {
+	for _, fieldID := range sortedKeys(record.Data) {
 		field, known := sess.set.byID[fieldID]
 		if !known || !field.Unique {
 			continue
