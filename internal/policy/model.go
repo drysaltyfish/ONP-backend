@@ -51,14 +51,15 @@ const (
 	PrincipalGroup PrincipalType = "group"
 )
 
-// BindingResourceType is the resource level a binding is attached to. M1
-// accepts apps and tables; view bindings are M2 and are rejected with
-// validation.unsupported_resource_type.
+// BindingResourceType is the resource level a binding is attached to: an app,
+// a table or (M2) one view. A view binding is the narrowest level: it can only
+// grant view:read/view:manage and never widens records or fields.
 type BindingResourceType string
 
 const (
 	BindApp   BindingResourceType = "app"
 	BindTable BindingResourceType = "table"
+	BindView  BindingResourceType = "view"
 )
 
 // Permission names one action on one resource family, for example
@@ -165,12 +166,17 @@ type Subject struct {
 // loads it (tenant/app/table ownership) so the policy layer never depends on
 // business packages. AppID is required for every decision; TableID must be set
 // for table, view and record resources so table-level bindings can apply.
+//
+// ViewID is the identity of a view resource: a view decision uses the view id,
+// not the table id it lives in (D2.6), so a view-level binding covers exactly
+// one view while table bindings still cover every view of their table.
 type Resource struct {
 	Type     ResourceType
 	ID       string
 	TenantID string
 	AppID    string
 	TableID  string
+	ViewID   string
 }
 
 // Decision is the outcome of one authorization question.
