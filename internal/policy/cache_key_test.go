@@ -13,10 +13,12 @@ import (
 // isolatedCache builds a policy instance that owns its decision cache and has
 // no event listener: the fixtures cannot invalidate it behind the test's back,
 // so the cache key is the only thing that decides whether the second question
-// is answered from the first answer's entry.
+// is answered from the first answer's entry. It is a variant Deps, not a new
+// assembly site: the package constructs policy services only through
+// newPolicyService.
 func isolatedCache(h *harness) *policy.Service {
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	return policy.New(policy.Deps{Pool: h.Pool, Log: log, CacheTTL: time.Hour})
+	return newPolicyService(policy.Deps{Pool: h.Pool, Log: log, CacheTTL: time.Hour})
 }
 
 // The decision cache key must be the same tuple the grant loader filters on:

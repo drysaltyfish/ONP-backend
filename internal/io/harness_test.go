@@ -20,6 +20,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/identity"
+	dataio "github.com/bitnp/onp-backend/internal/io"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -79,6 +80,13 @@ type testReporter interface {
 	testing.TB
 	Setenv(key, value string)
 }
+
+// newIOService is the one construction call of the io package tests: the cases
+// that need a variant instance (a read scope that resolves a table to the
+// table's own tenant, a job store that records the filters it is asked for)
+// express a composition the complete testutil.Stack graph cannot.
+// seam: io 变体实例：自定义 ReadScope 与记录 jobs 过滤条件，完整 Stack 表达不了
+func newIOService(d dataio.Deps) *dataio.Service { return dataio.New(d) }
 
 func newHarness(t testReporter) *harness {
 	t.Helper()
