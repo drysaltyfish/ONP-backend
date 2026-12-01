@@ -178,6 +178,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	// own member, so the view hooks and the link field validator coexist.
 	hooks := viewsSvc.Hooks()
 	hooks.ValidateField = linkValidator.ValidateField
+	// The relation hooks keep the two sides of a bidirectional relation and the
+	// relation edges consistent while the schema changes.
+	linkHooks := link.NewMirrorHooks()
+	hooks.FieldCreated = linkHooks.FieldCreated
+	hooks.FieldDeleting = linkHooks.FieldDeleting
+	hooks.FieldRestored = linkHooks.FieldRestored
+	hooks.PurgeRelations = linkHooks.PurgeRelations
 	dataSvc.SetHooks(hooks)
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
