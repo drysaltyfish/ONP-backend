@@ -82,7 +82,10 @@ type Runtime struct {
 	// reindex). Its worker pool is started by the composition root.
 	Jobs *jobs.Service
 	// Identity issues and validates sessions; callers need it for Bootstrap.
-	Identity      *identity.Service
+	Identity *identity.Service
+	// Link is the relation repair task of ticket 02. The root composition runs it
+	// daily; tests drive it through this field.
+	Link          *link.Repairer
 	Bus           *events.Bus
 	Authenticator server.Authenticator
 	// Mount registers the route table on the versioned router. It is derived
@@ -169,6 +172,14 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
 		Registry: fieldtype.Default(), Targets: recordsSvc,
 	}))
+	// Relation values are derived from the edge table, so every write path goes
+	// through the maintenance instead of storing the submitted set directly.
+	recordsSvc.SetRelationMaintainer(link.NewMaintainer(link.Deps{
+		Registry: fieldtype.Default(), IDs: idgen.Or(ids),
+	}))
+	// The repair task compares the derived relation snapshots with the edge table
+	// and repairs them; app.Run schedules it daily.
+	linkRepair := link.NewRepairer(link.RepairDeps{Pool: pool, Alert: auditSvc, Log: log})
 	// Comments reuse the record read seam for visibility and the table action
 	// family for authorization; they never write records.
 	commentsSvc := comments.New(comments.Deps{
@@ -193,6 +204,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	// own member, so the view hooks and the link field validator coexist.
 	hooks := viewsSvc.Hooks()
 	hooks.ValidateField = linkValidator.ValidateField
+	// The relation hooks keep the two sides of a bidirectional relation and the
+	// relation edges consistent while the schema changes.
+	linkHooks := link.NewMirrorHooks()
+	hooks.FieldCreated = linkHooks.FieldCreated
+	hooks.FieldDeleting = linkHooks.FieldDeleting
+	hooks.FieldRestored = linkHooks.FieldRestored
+	hooks.PurgeRelations = linkHooks.PurgeRelations
 	dataSvc.SetHooks(hooks)
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
@@ -250,6 +268,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Collab:        collabSvc,
 		Jobs:          jobsSvc,
 		Identity:      ident,
+		Link:          linkRepair,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
 	}

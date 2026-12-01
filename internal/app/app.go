@@ -60,12 +60,16 @@ func Run() error {
 	defer rt.Jobs.Close()
 
 	go func() {
-		// Retention cleanup for soft-deleted applications/tables/fields.
+		// Retention cleanup for soft-deleted applications/tables/fields, then the
+		// daily repair of the relation snapshots against the edge table.
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for {
 			if _, err := rt.Data.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
 				log.WarnContext(ctx, "data retention purge failed", "error", err)
+			}
+			if _, err := rt.Link.Run(ctx); err != nil && ctx.Err() == nil {
+				log.WarnContext(ctx, "relation repair failed", "error", err)
 			}
 			select {
 			case <-ctx.Done():
