@@ -12,7 +12,7 @@ import (
 func m1Registrations() []Registration {
 	return []Registration{
 		{
-			Type: Text, Label: m1Labels[Text], Kind: KindText, Index: IndexNone,
+			Type: Text, Label: m1Labels[Text], Kind: KindText, Index: IndexSpec{},
 			Operators:      OperatorsByType[Text],
 			PrimaryAllowed: true, UniqueAllowed: true, RequiredAllowed: true,
 			Conversions:       []Type{SingleSelect, MultiSelect},
@@ -22,18 +22,18 @@ func m1Registrations() []Registration {
 			ConvertValue:      textConvert,
 		},
 		{
-			Type: Number, Label: m1Labels[Number], Kind: KindDecimal, Index: IndexBTreeNumber,
+			Type: Number, Label: m1Labels[Number], Kind: KindDecimal, Index: IndexSpec{Kind: IndexBTreeNumber},
 			Comparable:     true,
 			Operators:      OperatorsByType[Number],
 			PrimaryAllowed: true, UniqueAllowed: true, RequiredAllowed: true,
 			Conversions:       []Type{Text},
-			Default:           map[string]any{"precision": int64(0)},
+			Default:           map[string]any{"precision": int64(0), "max_digits": int64(MaxNumberDigits)},
 			NormalizeProperty: numberProperty,
 			NormalizeValue:    normalizeNumber,
 			ConvertValue:      numberConvert,
 		},
 		{
-			Type: SingleSelect, Label: m1Labels[SingleSelect], Kind: KindOptionID, Index: IndexBTreeText,
+			Type: SingleSelect, Label: m1Labels[SingleSelect], Kind: KindOptionID, Index: IndexSpec{Kind: IndexBTreeText, Grouped: true},
 			Operators:      OperatorsByType[SingleSelect],
 			PrimaryAllowed: false, UniqueAllowed: true, RequiredAllowed: true,
 			Conversions:       []Type{Text},
@@ -43,7 +43,7 @@ func m1Registrations() []Registration {
 			ConvertValue:      selectConvert,
 		},
 		{
-			Type: MultiSelect, Label: m1Labels[MultiSelect], Kind: KindOptionIDs, Index: IndexGIN,
+			Type: MultiSelect, Label: m1Labels[MultiSelect], Kind: KindOptionIDs, Index: IndexSpec{Kind: IndexGIN},
 			Operators:      OperatorsByType[MultiSelect],
 			PrimaryAllowed: false, UniqueAllowed: false, RequiredAllowed: true,
 			Conversions:       []Type{Text},
@@ -53,7 +53,7 @@ func m1Registrations() []Registration {
 			ConvertValue:      selectConvert,
 		},
 		{
-			Type: Date, Label: m1Labels[Date], Kind: KindDate, Index: IndexBTreeDate,
+			Type: Date, Label: m1Labels[Date], Kind: KindDate, Index: IndexSpec{Kind: IndexBTreeDate, Grouped: true},
 			Comparable:     true,
 			Operators:      OperatorsByType[Date],
 			PrimaryAllowed: true, UniqueAllowed: true, RequiredAllowed: true,
@@ -64,7 +64,7 @@ func m1Registrations() []Registration {
 			ConvertValue:      dateConvert,
 		},
 		{
-			Type: Checkbox, Label: m1Labels[Checkbox], Kind: KindBool, Index: IndexBTreeText,
+			Type: Checkbox, Label: m1Labels[Checkbox], Kind: KindBool, Index: IndexSpec{Kind: IndexBTreeText, Grouped: true},
 			Operators:      OperatorsByType[Checkbox],
 			PrimaryAllowed: false, UniqueAllowed: false, RequiredAllowed: true,
 			Conversions:       []Type{Text},
@@ -74,7 +74,7 @@ func m1Registrations() []Registration {
 			ConvertValue:      checkboxConvert,
 		},
 		{
-			Type: User, Label: m1Labels[User], Kind: KindUserIDs, Index: IndexGIN,
+			Type: User, Label: m1Labels[User], Kind: KindUserIDs, Index: IndexSpec{Kind: IndexGIN, Grouped: true},
 			Operators:      OperatorsByType[User],
 			PrimaryAllowed: false, UniqueAllowed: false, RequiredAllowed: true,
 			Default:           map[string]any{"multiple": false},
@@ -82,7 +82,7 @@ func m1Registrations() []Registration {
 			NormalizeValue:    normalizeUser,
 		},
 		{
-			Type: Phone, Label: m1Labels[Phone], Kind: KindText, Index: IndexNone,
+			Type: Phone, Label: m1Labels[Phone], Kind: KindText, Index: IndexSpec{},
 			Operators:      OperatorsByType[Phone],
 			PrimaryAllowed: true, UniqueAllowed: true, RequiredAllowed: true,
 			Default:           map[string]any{},
@@ -90,7 +90,7 @@ func m1Registrations() []Registration {
 			NormalizeValue:    normalizePhone,
 		},
 		{
-			Type: URL, Label: m1Labels[URL], Kind: KindText, Index: IndexNone,
+			Type: URL, Label: m1Labels[URL], Kind: KindText, Index: IndexSpec{},
 			Operators:      OperatorsByType[URL],
 			PrimaryAllowed: true, UniqueAllowed: true, RequiredAllowed: true,
 			Default:           map[string]any{},
@@ -98,7 +98,7 @@ func m1Registrations() []Registration {
 			NormalizeValue:    normalizeURL,
 		},
 		{
-			Type: AutoNumber, Label: m1Labels[AutoNumber], Kind: KindInteger, Index: IndexBTreeText,
+			Type: AutoNumber, Label: m1Labels[AutoNumber], Kind: KindInteger, Index: IndexSpec{Kind: IndexBTreeText},
 			Comparable: true, ServerAssigned: true,
 			Operators:      OperatorsByType[AutoNumber],
 			PrimaryAllowed: false, UniqueAllowed: false, RequiredAllowed: false,
@@ -107,7 +107,7 @@ func m1Registrations() []Registration {
 			NormalizeValue:    normalizeAutoNumber,
 		},
 		{
-			Type: CreatedTime, Label: m1Labels[CreatedTime], Kind: KindTimestamp, Index: IndexNone,
+			Type: CreatedTime, Label: m1Labels[CreatedTime], Kind: KindTimestamp, Index: IndexSpec{},
 			Comparable: true, System: true, ServerAssigned: true,
 			Operators:      OperatorsByType[CreatedTime],
 			PrimaryAllowed: false, UniqueAllowed: false, RequiredAllowed: false,
@@ -116,7 +116,7 @@ func m1Registrations() []Registration {
 			NormalizeValue:    normalizeTimestamp,
 		},
 		{
-			Type: CreatedBy, Label: m1Labels[CreatedBy], Kind: KindUserID, Index: IndexNone,
+			Type: CreatedBy, Label: m1Labels[CreatedBy], Kind: KindUserID, Index: IndexSpec{},
 			System: true, ServerAssigned: true,
 			Operators:      OperatorsByType[CreatedBy],
 			PrimaryAllowed: false, UniqueAllowed: false, RequiredAllowed: false,
@@ -125,7 +125,7 @@ func m1Registrations() []Registration {
 			NormalizeValue:    normalizeUserID,
 		},
 		{
-			Type: UpdatedTime, Label: m1Labels[UpdatedTime], Kind: KindTimestamp, Index: IndexNone,
+			Type: UpdatedTime, Label: m1Labels[UpdatedTime], Kind: KindTimestamp, Index: IndexSpec{},
 			Comparable: true, System: true, ServerAssigned: true,
 			Operators:      OperatorsByType[UpdatedTime],
 			PrimaryAllowed: false, UniqueAllowed: false, RequiredAllowed: false,
@@ -134,7 +134,7 @@ func m1Registrations() []Registration {
 			NormalizeValue:    normalizeTimestamp,
 		},
 		{
-			Type: UpdatedBy, Label: m1Labels[UpdatedBy], Kind: KindUserID, Index: IndexNone,
+			Type: UpdatedBy, Label: m1Labels[UpdatedBy], Kind: KindUserID, Index: IndexSpec{},
 			System: true, ServerAssigned: true,
 			Operators:      OperatorsByType[UpdatedBy],
 			PrimaryAllowed: false, UniqueAllowed: false, RequiredAllowed: false,
@@ -182,8 +182,8 @@ func textProperty(input map[string]any) (map[string]any, error) {
 }
 
 func numberProperty(input map[string]any) (map[string]any, error) {
-	out := map[string]any{"precision": int64(0)}
-	if invalid := unknownKeys(input, "precision", "min", "max"); invalid != nil {
+	out := map[string]any{"precision": int64(0), "max_digits": int64(MaxNumberDigits)}
+	if invalid := unknownKeys(input, "precision", "max_digits", "min", "max"); invalid != nil {
 		return nil, invalid
 	}
 	if raw, ok := input["precision"]; ok {
@@ -192,6 +192,13 @@ func numberProperty(input map[string]any) (map[string]any, error) {
 			return nil, attributeError("property.precision", "must be an integer between 0 and 6")
 		}
 		out["precision"] = value
+	}
+	if raw, ok := input["max_digits"]; ok {
+		value, ok := NumberOf(raw)
+		if !ok || value < 1 || value > MaxNumberDigits {
+			return nil, attributeError("property.max_digits", "must be an integer between 1 and "+strconv.FormatInt(MaxNumberDigits, 10))
+		}
+		out["max_digits"] = value
 	}
 	var errs []AttributeError
 	if raw, ok := input["min"]; ok {
