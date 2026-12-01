@@ -14,8 +14,7 @@ import (
 
 // applySections overlays the configuration sections present in raw on current.
 // A present section replaces the stored one as a whole, an absent section is
-// untouched; group and form are accepted only when empty because M1 does not
-// store them, and an unknown section is a validation failure.
+// untouched and an unknown section is a validation failure.
 func applySections(current Config, raw map[string]json.RawMessage) (Config, error) {
 	out := current
 	// Sections are applied in name order so a request carrying several
@@ -53,13 +52,35 @@ func applySections(current Config, raw map[string]json.RawMessage) (Config, erro
 			}
 			out.RowHeight = height
 		case "group":
-			if !isEmptySection(payload) {
-				return Config{}, errConfigUnsupported("group", "grouped views are not supported in M1")
+			group, err := decodeGroup(payload)
+			if err != nil {
+				return Config{}, err
 			}
+			out.Group = group
 		case "form":
-			if !isEmptySection(payload) {
-				return Config{}, errConfigUnsupported("form", "form views are not supported in M1")
+			form, err := decodeForm(payload)
+			if err != nil {
+				return Config{}, err
 			}
+			out.Form = form
+		case "date_field":
+			fieldID, err := decodeFieldRef(payload, "config.date_field")
+			if err != nil {
+				return Config{}, err
+			}
+			out.DateField = fieldID
+		case "start_field":
+			fieldID, err := decodeFieldRef(payload, "config.start_field")
+			if err != nil {
+				return Config{}, err
+			}
+			out.StartField = fieldID
+		case "end_field":
+			fieldID, err := decodeFieldRef(payload, "config.end_field")
+			if err != nil {
+				return Config{}, err
+			}
+			out.EndField = fieldID
 		default:
 			return Config{}, errValidation("unsupported view config section: "+name,
 				[]map[string]any{errFieldDiagnostic("config."+name, "unsupported config section")})
@@ -69,8 +90,8 @@ func applySections(current Config, raw map[string]json.RawMessage) (Config, erro
 }
 
 // isEmptySection reports a section that carries no configuration: null, an
-// empty array or an empty object. M1 accepts these so a client that always
-// sends the full shape is not refused, but it never stores them.
+// empty array or an empty object. The sections accept these so a client that
+// always sends the full shape is not refused, but they are never stored.
 func isEmptySection(payload json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(payload)
 	if len(trimmed) == 0 {
@@ -139,12 +160,63 @@ func decodeRowHeight(payload json.RawMessage) (string, error) {
 	return height, nil
 }
 
+// decodeGroup decodes the group dimension list. The member is a list of field
+// ids in configuration order; an empty or null list clears the grouping.
+func decodeGroup(payload json.RawMessage) ([]string, error) {
+	if isEmptySection(payload) {
+		return nil, nil
+	}
+	var group []string
+	if err := json.Unmarshal(payload, &group); err != nil {
+		return nil, errValidation("group must be a list of field ids",
+			[]map[string]any{errFieldDiagnostic("config.group", "must be a list of field ids")})
+	}
+	if len(group) == 0 {
+		return nil, nil
+	}
+	return group, nil
+}
+
+// decodeForm decodes the form section. Ticket 11 owns the members of the form
+// configuration; this slice only needs the object itself.
+func decodeForm(payload json.RawMessage) (map[string]any, error) {
+	if isEmptySection(payload) {
+		return nil, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.UseNumber()
+	var form map[string]any
+	if err := decoder.Decode(&form); err != nil {
+		return nil, errValidation("form must be a form configuration object",
+			[]map[string]any{errFieldDiagnostic("config.form", "must be a form configuration object")})
+	}
+	if len(form) == 0 {
+		return nil, nil
+	}
+	return form, nil
+}
+
+// decodeFieldRef decodes one type-specific section that names a single field.
+func decodeFieldRef(payload json.RawMessage, member string) (string, error) {
+	if isEmptySection(payload) {
+		return "", nil
+	}
+	var fieldID string
+	if err := json.Unmarshal(payload, &fieldID); err != nil {
+		return "", errValidation(member+" must be a field id",
+			[]map[string]any{errFieldDiagnostic(member, "must be a field id")})
+	}
+	return fieldID, nil
+}
+
 // validateConfig checks a stored configuration against the active fields of
-// its table and normalizes it: the field list, the filter and the sort keys may
-// only reference active fields, the widths and the row height must be in
-// range. The filter and sort validation is the query pipeline's own compiler,
-// so a saved configuration is always readable by the read path.
-func validateConfig(fields []data.Field, cfg Config) (Config, error) {
+// its table and normalizes it: the field list, the filter, the sort keys, the
+// group dimensions and the type-specific sections may only reference active
+// fields, the widths and the row height must be in range, and the type must be
+// able to use the configuration (D2.2). The filter and sort validation is the
+// query pipeline's own compiler, so a saved configuration is always readable by
+// the read path.
+func validateConfig(fields []data.Field, viewType Type, cfg Config) (Config, error) {
 	byID := make(map[string]data.Field, len(fields))
 	for _, field := range fields {
 		byID[field.ID] = field
@@ -194,10 +266,79 @@ func validateConfig(fields []data.Field, cfg Config) (Config, error) {
 		return Config{}, errValidation("row_height must be short, medium or tall",
 			[]map[string]any{errFieldDiagnostic("config.row_height", "unsupported row height: "+cfg.RowHeight)})
 	}
+	if len(cfg.Group) == 0 {
+		cfg.Group = nil
+	}
 	if cfg.Fields != nil && len(cfg.Fields) == 0 {
 		cfg.Fields = nil
 	}
+	if err := validateGroup(byID, cfg.Group); err != nil {
+		return Config{}, err
+	}
+	if err := validateForm(byID, cfg.Form); err != nil {
+		return Config{}, err
+	}
+	if err := validateTypeConfig(byID, viewType, cfg); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// validateGroup checks the group dimensions: at most MaxGroupFields fields, no
+// duplicate, every field an active field of the table and every field of an
+// enumerable type (D2.3). The type-specific rule on top (a kanban groups by
+// exactly one select field) is validateTypeConfig's.
+func validateGroup(byID map[string]data.Field, group []string) error {
+	if len(group) > MaxGroupFields {
+		return errSection("config.group", "a view groups by at most 2 fields")
+	}
+	seen := make(map[string]struct{}, len(group))
+	for _, fieldID := range group {
+		field, ok := byID[fieldID]
+		if !ok {
+			return errInvalidField("config.group", fieldID, "field is not an active field of the table")
+		}
+		if _, duplicate := seen[fieldID]; duplicate {
+			return errSection("config.group", "the group repeats field "+fieldID)
+		}
+		seen[fieldID] = struct{}{}
+		if !groupableField(field.Type) {
+			return errSection("config.group", "a "+string(field.Type)+" field cannot be a group dimension")
+		}
+	}
+	return nil
+}
+
+// validateForm checks the fields the form configuration names. Ticket 11 owns
+// the semantics of the members; this slice only guarantees that a form cannot
+// point at a field outside the table.
+func validateForm(byID map[string]data.Field, form map[string]any) error {
+	if form == nil {
+		return nil
+	}
+	raw, present := form["fields"]
+	if !present {
+		return nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return errSection("config.form", "form fields must be a list of field ids")
+	}
+	seen := make(map[string]struct{}, len(list))
+	for _, entry := range list {
+		fieldID, ok := entry.(string)
+		if !ok {
+			return errSection("config.form", "form fields must be a list of field ids")
+		}
+		if _, known := byID[fieldID]; !known {
+			return errInvalidField("config.form", fieldID, "field is not an active field of the table")
+		}
+		if _, duplicate := seen[fieldID]; duplicate {
+			return errSection("config.form", "the form repeats field "+fieldID)
+		}
+		seen[fieldID] = struct{}{}
+	}
+	return nil
 }
 
 // errInvalidField is the save-time answer for a configuration that names a
@@ -268,6 +409,20 @@ func rewriteFieldOrder(fields []data.Field, cfg Config) Config {
 	return cfg
 }
 
+// readPlan is one stored configuration resolved against the active fields of
+// its table: the filter, sort and field mask the query pipeline takes, the
+// group dimensions it orders by, and the degradations of the read.
+type readPlan struct {
+	Filter map[string]any
+	Sort   []query.SortKey
+	Mask   []string
+	// Group holds the group dimensions in configuration order. A dimension that
+	// was deleted or converted to a type that cannot be grouped is dropped from
+	// the plan and reported in Warnings instead.
+	Group    []data.Field
+	Warnings []Warning
+}
+
 // effectiveRead turns a stored configuration into the read request of the
 // query pipeline and the degradations it reported. The mask is the visible
 // field set: a field the configuration never listed stays visible (a field
@@ -277,30 +432,32 @@ func rewriteFieldOrder(fields []data.Field, cfg Config) Config {
 // is dropped as a whole: pruning a leaf out of an or/not group would change the
 // meaning of the stored filter, and the row predicate is applied on top anyway,
 // so dropping it can only widen the caller's own result, never its permissions.
-func effectiveRead(fields []data.Field, cfg Config) (map[string]any, []query.SortKey, []string, []Warning) {
-	active := make(map[string]struct{}, len(fields))
+func effectiveRead(fields []data.Field, viewType Type, cfg Config) readPlan {
+	active := make(map[string]data.Field, len(fields))
 	for _, field := range fields {
-		active[field.ID] = struct{}{}
+		active[field.ID] = field
 	}
 	warnings := make([]Warning, 0, 1)
 	warned := make(map[string]struct{}, 1)
-	warn := func(fieldID string) {
+	warn := func(fieldID string, code string, message string) {
 		if _, done := warned[fieldID]; done {
 			return
 		}
 		warned[fieldID] = struct{}{}
-		warnings = append(warnings, Warning{
-			Field:   fieldID,
-			Code:    "view.field_deleted",
-			Message: "the field no longer exists and was ignored",
-		})
+		warnings = append(warnings, Warning{Field: fieldID, Code: code, Message: message})
+	}
+	deleted := func(fieldID string) {
+		warn(fieldID, WarningFieldDeleted, "the field no longer exists and was ignored")
+	}
+	degraded := func(fieldID, member string) {
+		warn(fieldID, WarningConfigDegraded, "the field can no longer serve "+member+" and was ignored")
 	}
 
 	mask := make([]string, 0, len(fields))
 	listed := make(map[string]struct{}, len(cfg.Fields))
 	for _, entry := range cfg.Fields {
 		if _, ok := active[entry.Field]; !ok {
-			warn(entry.Field)
+			deleted(entry.Field)
 			continue
 		}
 		listed[entry.Field] = struct{}{}
@@ -319,7 +476,7 @@ func effectiveRead(fields []data.Field, cfg Config) (map[string]any, []query.Sor
 		drop := false
 		for _, fieldID := range referencedFieldIDs(filter) {
 			if _, ok := active[fieldID]; !ok {
-				warn(fieldID)
+				deleted(fieldID)
 				drop = true
 			}
 		}
@@ -331,7 +488,7 @@ func effectiveRead(fields []data.Field, cfg Config) (map[string]any, []query.Sor
 	sort := make([]query.SortKey, 0, len(cfg.Sort))
 	for _, key := range cfg.Sort {
 		if _, ok := active[key.Field]; !ok {
-			warn(key.Field)
+			deleted(key.Field)
 			continue
 		}
 		sort = append(sort, key)
@@ -339,7 +496,42 @@ func effectiveRead(fields []data.Field, cfg Config) (map[string]any, []query.Sor
 	if len(sort) == 0 {
 		sort = nil
 	}
-	return filter, sort, mask, warnings
+
+	// A group dimension the table no longer has, or whose type can no longer be
+	// grouped (a select field converted to a number), degrades the read to an
+	// ungrouped one instead of failing it.
+	group := make([]data.Field, 0, len(cfg.Group))
+	for _, fieldID := range cfg.Group {
+		field, ok := active[fieldID]
+		if !ok {
+			deleted(fieldID)
+			continue
+		}
+		if !groupableField(field.Type) {
+			degraded(fieldID, "config.group")
+			continue
+		}
+		group = append(group, field)
+	}
+	if len(group) == 0 {
+		group = nil
+	}
+
+	// The type-specific sections degrade the same way: a calendar or gantt
+	// dimension that disappeared or changed type is reported, not fatal. Only
+	// the sections of the stored type are inspected, so a stale member of
+	// another type never produces noise.
+	for _, ref := range typeFieldRefs(viewType, cfg) {
+		field, ok := active[ref.fieldID]
+		if !ok {
+			deleted(ref.fieldID)
+			continue
+		}
+		if field.Type != ref.want {
+			degraded(ref.fieldID, ref.member)
+		}
+	}
+	return readPlan{Filter: filter, Sort: sort, Mask: mask, Group: group, Warnings: warnings}
 }
 
 // normalizeConfig repairs a stored configuration read from the database: a
