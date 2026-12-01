@@ -94,5 +94,8 @@ func scanHistoryEntry(row pgx.Rows) (HistoryEntry, error) {
 	}
 	entry.Before = decodeJSON(before)
 	entry.After = decodeJSON(after)
+	// The database hands timestamptz back in the session zone; the wire form is
+	// always UTC so a client never has to reason about the server locale.
+	entry.At = entry.At.UTC()
 	return entry, nil
 }
