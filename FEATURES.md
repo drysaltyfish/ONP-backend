@@ -142,8 +142,15 @@ gantt
 | 不存在 | `resource.not_found` | 404 |
 | 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict` | 409 |
 | 校验 | `validation.invalid`（附 `details.fields[]`） | 422 |
-| 限额 | `limit.app_count_exceeded`、`limit.record_count_exceeded`、`limit.rate_exceeded` | 429 / 409 |
+| 限额（配额） | `limit.app_count_exceeded`、`limit.record_count_exceeded` | 409 |
+| 限额（体积） | `limit.import_file_exceeded` | 413 |
+| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large` | 422 |
+| 限额（速率） | `limit.rate_exceeded` | 429 |
 | 服务端 | `internal.error`、`internal.unavailable` | 500 / 503 |
+
+限额类跨四档状态码，**不是只有 429/409**：配额（应用/记录数）409、导入文件体积 413、单次请求内上限
+（导入行数、页大小、批量大小、选项数、恢复条数、导出体积）422、速率与并发连接 429。集成者的通用错误
+处理必须把 413/422 一并归到限额分支，只按 429/409 判会把「缩小请求再试」的限额失败误判成参数校验失败。
 
 ### 5.4 分页
 
