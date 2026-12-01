@@ -7,6 +7,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 )
 
@@ -41,7 +42,7 @@ func TestListAuditFiltersCombine(t *testing.T) {
 	ctx := context.Background()
 
 	offset := 0
-	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, audit.PageParams{Limit: 100, Offset: &offset})
+	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, pagination.Form{Limit: 100, Offset: &offset})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -49,7 +50,7 @@ func TestListAuditFiltersCombine(t *testing.T) {
 		t.Fatalf("tenant-a items=%d total=%v, want 4", len(page.Items), page.Total)
 	}
 
-	page, err = h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a", ActorID: "u1"}, audit.PageParams{Limit: 100})
+	page, err = h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a", ActorID: "u1"}, pagination.Form{Limit: 100, Keyset: true})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -57,7 +58,7 @@ func TestListAuditFiltersCombine(t *testing.T) {
 		t.Fatalf("actor filter items = %d, want 2", len(page.Items))
 	}
 
-	page, err = h.svc.ListAudit(ctx, audit.Filter{ResourceType: "group", Action: "group.create"}, audit.PageParams{Limit: 100})
+	page, err = h.svc.ListAudit(ctx, audit.Filter{ResourceType: "group", Action: "group.create"}, pagination.Form{Limit: 100, Keyset: true})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -67,7 +68,7 @@ func TestListAuditFiltersCombine(t *testing.T) {
 
 	from := h.clock.Now().Add(-2 * time.Hour)
 	to := h.clock.Now().Add(-time.Hour)
-	page, err = h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a", From: from, To: to}, audit.PageParams{Limit: 100})
+	page, err = h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a", From: from, To: to}, pagination.Form{Limit: 100, Keyset: true})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -85,7 +86,7 @@ func TestListAuditTenantIsolation(t *testing.T) {
 	h := newHarness(t)
 	seedAudit(t, h)
 	ctx := context.Background()
-	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, audit.PageParams{Limit: 100})
+	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, pagination.Form{Limit: 100, Keyset: true})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -94,7 +95,7 @@ func TestListAuditTenantIsolation(t *testing.T) {
 			t.Fatalf("tenant-a query leaked %q", item.TenantID)
 		}
 	}
-	all, err := h.svc.ListAudit(ctx, audit.Filter{}, audit.PageParams{Limit: 100})
+	all, err := h.svc.ListAudit(ctx, audit.Filter{}, pagination.Form{Limit: 100, Keyset: true})
 	if err != nil {
 		t.Fatalf("list all: %v", err)
 	}
@@ -108,7 +109,7 @@ func TestListAuditOffsetPagination(t *testing.T) {
 	seedAudit(t, h)
 	ctx := context.Background()
 	offset := 0
-	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, audit.PageParams{Limit: 2, Offset: &offset})
+	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, pagination.Form{Limit: 2, Offset: &offset})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -116,7 +117,7 @@ func TestListAuditOffsetPagination(t *testing.T) {
 		t.Fatalf("items=%d total=%v", len(page.Items), page.Total)
 	}
 	offset = 3
-	page, err = h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, audit.PageParams{Limit: 2, Offset: &offset})
+	page, err = h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, pagination.Form{Limit: 2, Offset: &offset})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -130,14 +131,14 @@ func TestListAuditCursorPagination(t *testing.T) {
 	seedAudit(t, h)
 	ctx := context.Background()
 	filter := audit.Filter{TenantID: "tenant-a"}
-	first, err := h.svc.ListAudit(ctx, filter, audit.PageParams{Limit: 2})
+	first, err := h.svc.ListAudit(ctx, filter, pagination.Form{Limit: 2, Keyset: true})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
 	if len(first.Items) != 2 || first.NextCursor == "" || first.Total != nil {
 		t.Fatalf("first page = %+v", first)
 	}
-	second, err := h.svc.ListAudit(ctx, filter, audit.PageParams{Limit: 2, Cursor: first.NextCursor})
+	second, err := h.svc.ListAudit(ctx, filter, pagination.Form{Limit: 2, Cursor: first.NextCursor, Keyset: true})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -155,7 +156,7 @@ func TestListAuditCursorPagination(t *testing.T) {
 		t.Fatalf("4 rows with limit 2 must exhaust after two pages, got cursor %q", second.NextCursor)
 	}
 	// An empty cursor restarts at the first keyset page.
-	firstAgain, err := h.svc.ListAudit(ctx, filter, audit.PageParams{Limit: 2})
+	firstAgain, err := h.svc.ListAudit(ctx, filter, pagination.Form{Limit: 2, Keyset: true})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -167,7 +168,7 @@ func TestListAuditCursorPagination(t *testing.T) {
 func TestListAuditRejectsTamperedCursor(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	_, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, audit.PageParams{Limit: 2, Cursor: "not-a-cursor"})
+	_, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, pagination.Form{Limit: 2, Cursor: "not-a-cursor", Keyset: true})
 	if err == nil {
 		t.Fatal("tampered cursor must be rejected")
 	}

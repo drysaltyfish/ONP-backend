@@ -56,9 +56,3 @@ type Patch struct {
 	Body     *string `json:"body"`
 	Resolved *bool   `json:"resolved"`
 }
-
-// PageParams is one page request of the comment list.
-type PageParams struct {
-	Limit  int
-	Offset int
-}
