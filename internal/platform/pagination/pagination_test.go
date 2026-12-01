@@ -1,9 +1,11 @@
 package pagination_test
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 )
 
@@ -26,5 +28,149 @@ func TestParseEffectiveLimit(t *testing.T) {
 	r = httptest.NewRequest("GET", "/?limit=600", nil)
 	if _, err := pagination.Parse(r, nil, ""); err != nil {
 		t.Fatalf("protocol max should allow 600: %v", err)
+	}
+}
+
+// assertCode fails unless err is a typed error carrying want and 422.
+func assertCode(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected %s, got nil", want)
+	}
+	e, ok := errs.As(err)
+	if !ok {
+		t.Fatalf("expected typed error, got %v", err)
+	}
+	if e.Code != want {
+		t.Fatalf("code = %q, want %q", e.Code, want)
+	}
+	if e.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422", e.Status)
+	}
+}
+
+func TestOffsetRejectsCursor(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/?cursor=abc", nil)
+	_, err := pagination.Offset(r, nil, "")
+	assertCode(t, err, "pagination.cursor_unsupported")
+}
+
+func TestOffsetRejectsEmptyCursor(t *testing.T) {
+	// ?cursor with no value still asks for a form this resource cannot serve.
+	r := httptest.NewRequest(http.MethodGet, "/?cursor=", nil)
+	_, err := pagination.Offset(r, nil, "")
+	assertCode(t, err, "pagination.cursor_unsupported")
+}
+
+func TestKeysetRejectsOffset(t *testing.T) {
+	for _, query := range []string{"/?offset=10", "/?offset=0", "/?offset="} {
+		t.Run(query, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, query, nil)
+			_, err := pagination.Keyset(r, nil, "")
+			assertCode(t, err, "pagination.cursor_unsupported")
+		})
+	}
+}
+
+func TestOffsetParsesOffset(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/?offset=7", nil)
+	got, err := pagination.Offset(r, nil, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Offset != 7 {
+		t.Fatalf("offset = %d, want 7", got.Offset)
+	}
+	// An absent offset means the first page.
+	r = httptest.NewRequest(http.MethodGet, "/", nil)
+	got, err = pagination.Offset(r, nil, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Offset != 0 {
+		t.Fatalf("offset = %d, want 0", got.Offset)
+	}
+}
+
+func TestOffsetRejectsInvalidOffset(t *testing.T) {
+	for _, query := range []string{"/?offset=-1", "/?offset=abc", "/?offset=1.5"} {
+		t.Run(query, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, query, nil)
+			_, err := pagination.Offset(r, nil, "")
+			assertCode(t, err, "validation.invalid")
+		})
+	}
+}
+
+func TestKeysetParsesCursor(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/?cursor=abc", nil)
+	got, err := pagination.Keyset(r, nil, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Cursor != "abc" {
+		t.Fatalf("cursor = %q, want abc", got.Cursor)
+	}
+	// No cursor means the first page.
+	r = httptest.NewRequest(http.MethodGet, "/", nil)
+	got, err = pagination.Keyset(r, nil, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Cursor != "" {
+		t.Fatalf("cursor = %q, want empty", got.Cursor)
+	}
+}
+
+// TestEntriesResolveLimit pins the page-size contract both entries share:
+// protocol cap 1000, default 100, tenant override may only lower the cap.
+func TestEntriesResolveLimit(t *testing.T) {
+	cases := []struct {
+		name     string
+		query    string
+		provider pagination.LimitProvider
+		want     int
+		code     string
+	}{
+		{name: "default", query: "/", want: 100},
+		{name: "explicit", query: "/?limit=250", want: 250},
+		{name: "protocol max", query: "/?limit=1000", want: 1000},
+		{name: "protocol overflow", query: "/?limit=1001", code: "limit.page_size_exceeded"},
+		{name: "tenant lower", query: "/?limit=500", provider: provider(500), want: 500},
+		{name: "tenant lower exceeded", query: "/?limit=501", provider: provider(500), code: "limit.page_size_exceeded"},
+		{name: "tenant cannot raise cap", query: "/?limit=1000", provider: provider(5000), want: 1000},
+		{name: "not a number", query: "/?limit=abc", code: "validation.invalid"},
+		{name: "zero", query: "/?limit=0", code: "validation.invalid"},
+		{name: "negative", query: "/?limit=-10", code: "validation.invalid"},
+	}
+	for _, tc := range cases {
+		t.Run("offset/"+tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, tc.query, nil)
+			got, err := pagination.Offset(r, tc.provider, "t1")
+			if tc.code != "" {
+				assertCode(t, err, tc.code)
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.Limit != tc.want {
+				t.Fatalf("limit = %d, want %d", got.Limit, tc.want)
+			}
+		})
+		t.Run("keyset/"+tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, tc.query, nil)
+			got, err := pagination.Keyset(r, tc.provider, "t1")
+			if tc.code != "" {
+				assertCode(t, err, tc.code)
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.Limit != tc.want {
+				t.Fatalf("limit = %d, want %d", got.Limit, tc.want)
+			}
+		})
 	}
 }
