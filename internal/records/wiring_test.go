@@ -57,12 +57,6 @@ func (wiringValidator) Prepare(context.Context, data.Table, []data.Field) (recor
 	return nil, nil
 }
 
-// wiringNew is the one construction call of this file: the cases below need the
-// smallest Deps that constructs, which the shared Stack cannot express (it only
-// builds the complete graph).
-// seam: 构造契约用例要构造「缺一个接缝」的 Deps，完整 Stack 表达不了
-func wiringNew(d records.Deps) (*records.Service, error) { return records.New(d) }
-
 // wiringDeps is the smallest complete construction input: every required seam
 // is present with an explicit stand-in, so a case can remove exactly one and
 // attribute the failure.
@@ -94,7 +88,7 @@ func TestNewRejectsAMissingAcyclicSeam(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			deps := wiringDeps()
 			tc.mutate(&deps)
-			if _, err := wiringNew(deps); err == nil {
+			if _, err := newRecordsService(deps); err == nil {
 				t.Fatalf("records.New without %s must fail at construction", tc.name)
 			}
 		})
@@ -107,7 +101,7 @@ func TestNewRejectsAMissingAcyclicSeam(t *testing.T) {
 // calls: a graph that never binds them fails before it serves, instead of
 // degrading the first write.
 func TestReadyRejectsUnboundCycleSeams(t *testing.T) {
-	svc, err := wiringNew(wiringDeps())
+	svc, err := newRecordsService(wiringDeps())
 	if err != nil {
 		t.Fatalf("records.New: %v", err)
 	}
