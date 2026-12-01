@@ -137,7 +137,6 @@ type tableHub struct {
 	next     int64
 	pending  map[int64][]byte
 	timer    *time.Timer
-	presence map[string]string
 	lastSeen map[string]string
 }
 
