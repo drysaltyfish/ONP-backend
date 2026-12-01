@@ -3,8 +3,8 @@ package link
 import (
 	"context"
 
-	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/records"
 )
 
@@ -24,7 +24,7 @@ type Deps struct {
 	// Querier reads the target tables and records of a read summary. Production
 	// passes the pool; tests pass a counted wrapper to prove the summary is
 	// grouped instead of issued per record.
-	Querier data.Querier
+	Querier db.Querier
 }
 
 // registryOf returns the configured registry or the process one.

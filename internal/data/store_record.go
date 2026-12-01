@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+
+	"github.com/bitnp/onp-backend/internal/platform/db"
 )
 
 // UniqueValue is one row of the record_unique_values helper table. The key is
@@ -26,7 +28,7 @@ func UniqueValueHash(value string) string {
 // InsertUniqueValue inserts one row and reports whether it was inserted. A
 // false result means the value already exists in the field, which is the
 // duplicate-value conflict ticket 07 surfaces as 409.
-func InsertUniqueValue(ctx context.Context, q Querier, value UniqueValue) (bool, error) {
+func InsertUniqueValue(ctx context.Context, q db.Querier, value UniqueValue) (bool, error) {
 	tag, err := q.Exec(ctx, `INSERT INTO record_unique_values (tenant_id, table_id, field_id, record_id, value, value_hash)
 		VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (table_id, field_id, value_hash) DO NOTHING`,
 		value.TenantID, value.TableID, value.FieldID, value.RecordID, value.Value, UniqueValueHash(value.Value))
@@ -37,20 +39,20 @@ func InsertUniqueValue(ctx context.Context, q Querier, value UniqueValue) (bool,
 }
 
 // DeleteUniqueValuesForRecord removes the unique rows of one record.
-func DeleteUniqueValuesForRecord(ctx context.Context, q Querier, tableID, recordID string) error {
+func DeleteUniqueValuesForRecord(ctx context.Context, q db.Querier, tableID, recordID string) error {
 	_, err := q.Exec(ctx, "DELETE FROM record_unique_values WHERE table_id=$1 AND record_id=$2", tableID, recordID)
 	return err
 }
 
 // DeleteUniqueValue removes one (record, field) unique row.
-func DeleteUniqueValue(ctx context.Context, q Querier, tableID, fieldID, recordID string) error {
+func DeleteUniqueValue(ctx context.Context, q db.Querier, tableID, fieldID, recordID string) error {
 	_, err := q.Exec(ctx, "DELETE FROM record_unique_values WHERE table_id=$1 AND field_id=$2 AND record_id=$3",
 		tableID, fieldID, recordID)
 	return err
 }
 
 // DeleteUniqueValuesForField removes the unique rows of one field.
-func DeleteUniqueValuesForField(ctx context.Context, q Querier, tableID, fieldID string) error {
+func DeleteUniqueValuesForField(ctx context.Context, q db.Querier, tableID, fieldID string) error {
 	_, err := q.Exec(ctx, "DELETE FROM record_unique_values WHERE table_id=$1 AND field_id=$2", tableID, fieldID)
 	return err
 }
@@ -63,7 +65,7 @@ type recordValue struct {
 
 // recordsWithField reads every stored value of one field, deleted records
 // included, so a conversion also covers rows that can still be restored.
-func recordsWithField(ctx context.Context, q Querier, tableID, fieldID string) ([]recordValue, error) {
+func recordsWithField(ctx context.Context, q db.Querier, tableID, fieldID string) ([]recordValue, error) {
 	rows, err := q.Query(ctx, "SELECT id, (data->$2)::text FROM records WHERE table_id=$1 AND data ? $2 ORDER BY id",
 		tableID, fieldID)
 	if err != nil {
@@ -82,7 +84,7 @@ func recordsWithField(ctx context.Context, q Querier, tableID, fieldID string) (
 }
 
 // rewriteRecordValues writes converted values back in one statement.
-func rewriteRecordValues(ctx context.Context, q Querier, fieldID string, ids, values []string) error {
+func rewriteRecordValues(ctx context.Context, q db.Querier, fieldID string, ids, values []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -93,14 +95,14 @@ func rewriteRecordValues(ctx context.Context, q Querier, fieldID string, ids, va
 }
 
 // removeFieldValues drops the key from every record of the table.
-func removeFieldValues(ctx context.Context, q Querier, tableID, fieldID string) error {
+func removeFieldValues(ctx context.Context, q db.Querier, tableID, fieldID string) error {
 	_, err := q.Exec(ctx, "UPDATE records SET data = data - $2 WHERE table_id=$1 AND data ? $2", tableID, fieldID)
 	return err
 }
 
 // archiveFieldValues copies every stored value of the field into the archive
 // row of the deleted field. It runs before the key is removed from records.
-func archiveFieldValues(ctx context.Context, q Querier, archiveID, tableID, fieldID string) error {
+func archiveFieldValues(ctx context.Context, q db.Querier, archiveID, tableID, fieldID string) error {
 	_, err := q.Exec(ctx, `INSERT INTO deleted_field_values (deleted_field_id, tenant_id, table_id, record_id, value)
 		SELECT $1, tenant_id, table_id, id, data->$3 FROM records WHERE table_id=$2 AND data ? $3
 		ON CONFLICT (deleted_field_id, record_id) DO NOTHING`, archiveID, tableID, fieldID)
@@ -108,7 +110,7 @@ func archiveFieldValues(ctx context.Context, q Querier, archiveID, tableID, fiel
 }
 
 // restoreFieldValues puts the archived values back into the active records.
-func restoreFieldValues(ctx context.Context, q Querier, archiveID, fieldID string) error {
+func restoreFieldValues(ctx context.Context, q db.Querier, archiveID, fieldID string) error {
 	_, err := q.Exec(ctx, `UPDATE records AS r SET data = jsonb_set(r.data, ARRAY[$1], v.value)
 		FROM deleted_field_values AS v
 		WHERE v.deleted_field_id=$2 AND v.record_id = r.id AND r.deleted_at IS NULL`, fieldID, archiveID)
@@ -116,7 +118,7 @@ func restoreFieldValues(ctx context.Context, q Querier, archiveID, fieldID strin
 }
 
 // recordsMissingField counts the active records without a value for the field.
-func recordsMissingField(ctx context.Context, q Querier, tableID, fieldID string) (int64, error) {
+func recordsMissingField(ctx context.Context, q db.Querier, tableID, fieldID string) (int64, error) {
 	var total int64
 	err := q.QueryRow(ctx, "SELECT count(*) FROM records "+
 		"WHERE table_id=$1 AND deleted_at IS NULL AND data->>$2 IS NULL", tableID, fieldID).Scan(&total)

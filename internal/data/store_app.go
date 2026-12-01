@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -20,7 +21,7 @@ func scanApp(row rowScanner) (App, error) {
 	return app, nil
 }
 
-func insertApp(ctx context.Context, q Querier, app App) error {
+func insertApp(ctx context.Context, q db.Querier, app App) error {
 	_, err := q.Exec(ctx, "INSERT INTO apps ("+appColumns+") VALUES ($1,$2,$3,$4,$5,$6,$7)",
 		app.ID, app.TenantID, app.Name, nullText(app.Description),
 		app.CreatedAt, app.UpdatedAt, app.DeletedAt)
@@ -29,7 +30,7 @@ func insertApp(ctx context.Context, q Querier, app App) error {
 
 // appByID loads one app. includeDeleted selects soft-deleted rows too, which
 // only the restore path needs.
-func appByID(ctx context.Context, q Querier, tenantID, appID string, includeDeleted bool) (App, error) {
+func appByID(ctx context.Context, q db.Querier, tenantID, appID string, includeDeleted bool) (App, error) {
 	query := "SELECT " + appColumns + " FROM apps WHERE id=$1 AND tenant_id=$2"
 	if !includeDeleted {
 		query += " AND deleted_at IS NULL"
@@ -37,7 +38,7 @@ func appByID(ctx context.Context, q Querier, tenantID, appID string, includeDele
 	return scanApp(q.QueryRow(ctx, query, appID, tenantID))
 }
 
-func appForUpdate(ctx context.Context, q Querier, tenantID, appID string, includeDeleted bool) (App, error) {
+func appForUpdate(ctx context.Context, q db.Querier, tenantID, appID string, includeDeleted bool) (App, error) {
 	query := "SELECT " + appColumns + " FROM apps WHERE id=$1 AND tenant_id=$2"
 	if !includeDeleted {
 		query += " AND deleted_at IS NULL"
@@ -47,7 +48,7 @@ func appForUpdate(ctx context.Context, q Querier, tenantID, appID string, includ
 }
 
 // appsByIDs lists the active apps among the given IDs, in creation order.
-func appsByIDs(ctx context.Context, q Querier, tenantID string, ids []string, limit, offset int) ([]App, error) {
+func appsByIDs(ctx context.Context, q db.Querier, tenantID string, ids []string, limit, offset int) ([]App, error) {
 	rows, err := q.Query(ctx, "SELECT "+appColumns+" FROM apps "+
 		"WHERE tenant_id=$1 AND deleted_at IS NULL AND id = ANY($2) "+
 		"ORDER BY created_at, id LIMIT $3 OFFSET $4", tenantID, ids, limit, offset)
@@ -66,46 +67,46 @@ func appsByIDs(ctx context.Context, q Querier, tenantID string, ids []string, li
 	return out, rows.Err()
 }
 
-func countAppsByIDs(ctx context.Context, q Querier, tenantID string, ids []string) (int, error) {
+func countAppsByIDs(ctx context.Context, q db.Querier, tenantID string, ids []string) (int, error) {
 	var total int
 	err := q.QueryRow(ctx, "SELECT count(*) FROM apps "+
 		"WHERE tenant_id=$1 AND deleted_at IS NULL AND id = ANY($2)", tenantID, ids).Scan(&total)
 	return total, err
 }
 
-func countActiveApps(ctx context.Context, q Querier, tenantID string) (int64, error) {
+func countActiveApps(ctx context.Context, q db.Querier, tenantID string) (int64, error) {
 	var total int64
 	err := q.QueryRow(ctx, "SELECT count(*) FROM apps WHERE tenant_id=$1 AND deleted_at IS NULL", tenantID).Scan(&total)
 	return total, err
 }
 
-func updateApp(ctx context.Context, q Querier, app App) error {
+func updateApp(ctx context.Context, q db.Querier, app App) error {
 	_, err := q.Exec(ctx, "UPDATE apps SET name=$1, description=$2, updated_at=$3 WHERE id=$4 AND tenant_id=$5",
 		app.Name, nullText(app.Description), app.UpdatedAt, app.ID, app.TenantID)
 	return err
 }
 
-func softDeleteApp(ctx context.Context, q Querier, tenantID, appID string, at time.Time) error {
+func softDeleteApp(ctx context.Context, q db.Querier, tenantID, appID string, at time.Time) error {
 	_, err := q.Exec(ctx, "UPDATE apps SET deleted_at=$1, updated_at=$1 WHERE id=$2 AND tenant_id=$3 AND deleted_at IS NULL",
 		at, appID, tenantID)
 	return err
 }
 
-func restoreAppRow(ctx context.Context, q Querier, tenantID, appID string, at time.Time) error {
+func restoreAppRow(ctx context.Context, q db.Querier, tenantID, appID string, at time.Time) error {
 	_, err := q.Exec(ctx, "UPDATE apps SET deleted_at=NULL, updated_at=$1 WHERE id=$2 AND tenant_id=$3",
 		at, appID, tenantID)
 	return err
 }
 
 // appExists reports whether the app exists for the tenant, deleted or not.
-func appExists(ctx context.Context, q Querier, tenantID, appID string) (bool, error) {
+func appExists(ctx context.Context, q db.Querier, tenantID, appID string) (bool, error) {
 	var exists bool
 	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM apps WHERE id=$1 AND tenant_id=$2)", appID, tenantID).Scan(&exists)
 	return exists, err
 }
 
 // expiredAppIDs lists apps soft-deleted before the cutoff.
-func expiredAppIDs(ctx context.Context, q Querier, cutoff time.Time) ([]string, error) {
+func expiredAppIDs(ctx context.Context, q db.Querier, cutoff time.Time) ([]string, error) {
 	rows, err := q.Query(ctx, "SELECT id FROM apps WHERE deleted_at IS NOT NULL AND deleted_at < $1", cutoff)
 	if err != nil {
 		return nil, err
@@ -122,7 +123,7 @@ func expiredAppIDs(ctx context.Context, q Querier, cutoff time.Time) ([]string, 
 	return ids, rows.Err()
 }
 
-func deleteAppRow(ctx context.Context, q Querier, appID string) error {
+func deleteAppRow(ctx context.Context, q db.Querier, appID string) error {
 	_, err := q.Exec(ctx, "DELETE FROM apps WHERE id=$1", appID)
 	return err
 }

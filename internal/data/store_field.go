@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 )
 
 const fieldSelectColumns = "id, tenant_id, table_id, name, type, description, \"position\", is_primary, " +
@@ -39,7 +40,7 @@ func scanField(row rowScanner) (Field, error) {
 	return field, nil
 }
 
-func insertField(ctx context.Context, q Querier, field Field) error {
+func insertField(ctx context.Context, q db.Querier, field Field) error {
 	options, err := json.Marshal(field.Options)
 	if err != nil {
 		return err
@@ -55,7 +56,7 @@ func insertField(ctx context.Context, q Querier, field Field) error {
 	return err
 }
 
-func updateFieldRow(ctx context.Context, q Querier, field Field) error {
+func updateFieldRow(ctx context.Context, q db.Querier, field Field) error {
 	options, err := json.Marshal(field.Options)
 	if err != nil {
 		return err
@@ -71,12 +72,12 @@ func updateFieldRow(ctx context.Context, q Querier, field Field) error {
 	return err
 }
 
-func fieldByID(ctx context.Context, q Querier, tenantID, tableID, fieldID string) (Field, error) {
+func fieldByID(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) (Field, error) {
 	return scanField(q.QueryRow(ctx, "SELECT "+fieldSelectColumns+" FROM fields "+
 		"WHERE id=$1 AND table_id=$2 AND tenant_id=$3 AND deleted_at IS NULL", fieldID, tableID, tenantID))
 }
 
-func fieldsByTable(ctx context.Context, q Querier, tableID string) ([]Field, error) {
+func fieldsByTable(ctx context.Context, q db.Querier, tableID string) ([]Field, error) {
 	rows, err := q.Query(ctx, "SELECT "+fieldSelectColumns+" FROM fields "+
 		"WHERE table_id=$1 AND deleted_at IS NULL ORDER BY \"position\", id", tableID)
 	if err != nil {
@@ -94,7 +95,7 @@ func fieldsByTable(ctx context.Context, q Querier, tableID string) ([]Field, err
 	return out, rows.Err()
 }
 
-func maxFieldPosition(ctx context.Context, q Querier, tableID string) (int, error) {
+func maxFieldPosition(ctx context.Context, q db.Querier, tableID string) (int, error) {
 	var position int
 	err := q.QueryRow(ctx, "SELECT COALESCE(max(\"position\"), -1) FROM fields WHERE table_id=$1 AND deleted_at IS NULL", tableID).Scan(&position)
 	return position, err
@@ -102,18 +103,18 @@ func maxFieldPosition(ctx context.Context, q Querier, tableID string) (int, erro
 
 // countUserFields counts the active client-writable fields, the unit of the
 // limit.field_count key.
-func countUserFields(ctx context.Context, q Querier, tableID string) (int64, error) {
+func countUserFields(ctx context.Context, q db.Querier, tableID string) (int64, error) {
 	var total int64
 	err := q.QueryRow(ctx, "SELECT count(*) FROM fields WHERE table_id=$1 AND deleted_at IS NULL AND NOT system", tableID).Scan(&total)
 	return total, err
 }
 
-func deleteFieldRow(ctx context.Context, q Querier, tenantID, tableID, fieldID string) error {
+func deleteFieldRow(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) error {
 	_, err := q.Exec(ctx, "DELETE FROM fields WHERE id=$1 AND table_id=$2 AND tenant_id=$3", fieldID, tableID, tenantID)
 	return err
 }
 
-func updateFieldPositions(ctx context.Context, q Querier, tableID string, ids []string) error {
+func updateFieldPositions(ctx context.Context, q db.Querier, tableID string, ids []string) error {
 	_, err := q.Exec(ctx, `UPDATE fields SET "position"=ordered.ord - 1, updated_at=now()
 		FROM (SELECT id, row_number() OVER () AS ord FROM unnest($2::text[]) AS id) AS ordered
 		WHERE fields.id = ordered.id AND fields.table_id=$1`, tableID, ids)
@@ -121,7 +122,7 @@ func updateFieldPositions(ctx context.Context, q Querier, tableID string, ids []
 }
 
 // fieldExists reports whether the field belongs to the table and is active.
-func fieldExists(ctx context.Context, q Querier, tenantID, tableID, fieldID string) (bool, error) {
+func fieldExists(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) (bool, error) {
 	var exists bool
 	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM fields WHERE id=$1 AND table_id=$2 AND tenant_id=$3 AND deleted_at IS NULL)",
 		fieldID, tableID, tenantID).Scan(&exists)
@@ -133,7 +134,7 @@ func fieldExists(ctx context.Context, q Querier, tenantID, tableID, fieldID stri
 const deletedFieldColumns = "id, tenant_id, table_id, field_id, name, type, description, \"position\", " +
 	"is_primary, required, unique_flag, options::text, property::text, system, created_at, updated_at, deleted_at, purge_after"
 
-func insertDeletedField(ctx context.Context, q Querier, field Field, archiveID string, deletedAt, purgeAfter time.Time) error {
+func insertDeletedField(ctx context.Context, q db.Querier, field Field, archiveID string, deletedAt, purgeAfter time.Time) error {
 	options, err := json.Marshal(field.Options)
 	if err != nil {
 		return err
@@ -152,7 +153,7 @@ func insertDeletedField(ctx context.Context, q Querier, field Field, archiveID s
 	return err
 }
 
-func archivedFieldByFieldID(ctx context.Context, q Querier, tenantID, tableID, fieldID string) (Field, string, time.Time, error) {
+func archivedFieldByFieldID(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) (Field, string, time.Time, error) {
 	var (
 		field      Field
 		archiveID  string
@@ -178,12 +179,12 @@ func archivedFieldByFieldID(ctx context.Context, q Querier, tenantID, tableID, f
 	return field, archiveID, purgeAfter, nil
 }
 
-func deleteArchivedField(ctx context.Context, q Querier, archiveID string) error {
+func deleteArchivedField(ctx context.Context, q db.Querier, archiveID string) error {
 	_, err := q.Exec(ctx, "DELETE FROM deleted_fields WHERE id=$1", archiveID)
 	return err
 }
 
-func deleteExpiredFieldArchives(ctx context.Context, q Querier, cutoff time.Time) (int64, error) {
+func deleteExpiredFieldArchives(ctx context.Context, q db.Querier, cutoff time.Time) (int64, error) {
 	tag, err := q.Exec(ctx, "DELETE FROM deleted_fields WHERE deleted_at < $1", cutoff)
 	if err != nil {
 		return 0, err
@@ -191,7 +192,7 @@ func deleteExpiredFieldArchives(ctx context.Context, q Querier, cutoff time.Time
 	return tag.RowsAffected(), nil
 }
 
-func deleteFieldArchiveForField(ctx context.Context, q Querier, tableID, fieldID string) error {
+func deleteFieldArchiveForField(ctx context.Context, q db.Querier, tableID, fieldID string) error {
 	_, err := q.Exec(ctx, "DELETE FROM deleted_fields WHERE table_id=$1 AND field_id=$2", tableID, fieldID)
 	return err
 }
