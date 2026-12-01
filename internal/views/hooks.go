@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/jackc/pgx/v5"
 )
@@ -33,8 +33,8 @@ func (s *Service) onTableCreated(ctx context.Context, tx pgx.Tx, table data.Tabl
 		CreatedBy: actorID(ctx), Config: defaultConfig(fields),
 		Version: 1, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := insertView(ctx, tx, view); err != nil {
-		return errs.Internal(err)
+	if _, err := db.One("view", view, insertView(ctx, tx, view)); err != nil {
+		return err
 	}
 	return nil
 }
@@ -50,16 +50,17 @@ func (s *Service) onFieldsReordered(ctx context.Context, tx pgx.Tx, table data.T
 	if tenantID == "" {
 		tenantID = reqctx.TenantID(ctx)
 	}
-	views, err := viewsByTable(ctx, tx, tenantID, table.ID)
+	listed, listErr := viewsByTable(ctx, tx, tenantID, table.ID)
+	views, err := db.One("view", listed, listErr)
 	if err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	now := s.now()
 	for _, view := range views {
 		view.Config = rewriteFieldOrder(fields, view.Config)
 		view.UpdatedAt = now
-		if err := updateViewRow(ctx, tx, view); err != nil {
-			return errs.Internal(err)
+		if _, err := db.One("view", view, updateViewRow(ctx, tx, view)); err != nil {
+			return err
 		}
 	}
 	return nil
