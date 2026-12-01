@@ -37,17 +37,13 @@ func (s *Service) Mount(r chi.Router) {
 	r.Post("/tables/{table_id}/fields/{field_id}/restore", httpx.Endpoint(s.handleRestoreField))
 }
 
-type appListResponse struct {
-	Items []App `json:"items"`
-	Total int   `json:"total"`
-}
-
-type tableListResponse struct {
-	Items []Table `json:"items"`
-}
-
-type fieldListResponse struct {
-	Items []Field `json:"items"`
+// pageOf returns the slice window an offset request selects. The items-only
+// lists report no total, so the window is clamped to the list bounds: an
+// offset past the end is an empty page rather than an error.
+func pageOf[T any](items []T, p pagination.OffsetRequest) []T {
+	start := min(p.Offset, len(items))
+	end := min(start+p.Limit, len(items))
+	return items[start:end]
 }
 
 // pageLimits returns the page cap provider of the configuration service.
@@ -61,19 +57,15 @@ func (s *Service) pageLimits() pagination.LimitProvider {
 // --- apps ---
 
 func (s *Service) handleListApps(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	p, err := pagination.Parse(r, s.pageLimits(), reqctx.TenantID(r.Context()))
+	p, err := pagination.Offset(r, s.pageLimits(), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	offset := 0
-	if p.Offset != nil {
-		offset = *p.Offset
-	}
-	apps, total, err := s.ListApps(r.Context(), p.Limit, offset)
+	apps, total, err := s.ListApps(r.Context(), p.Limit, p.Offset)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: appListResponse{Items: apps, Total: total}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(apps, total)}, nil
 }
 
 func (s *Service) handleCreateApp(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
