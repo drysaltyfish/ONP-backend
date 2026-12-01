@@ -96,10 +96,16 @@ func validateTypeConfig(byID map[string]data.Field, viewType Type, cfg Config) e
 			return err
 		}
 	case TypeForm:
-		// M2 stores and validates the form configuration; ticket 11 owns its
-		// members and M3 the public submission endpoint.
+		// M2 stores and validates the form configuration (ticket 11); the public
+		// submission endpoint belongs to M3.
 		if cfg.Form == nil {
 			return errSection("config.form", "a form view needs a form configuration")
+		}
+	default:
+		// A form configuration is the configuration of a form view: storing one
+		// on another type would be a section no renderer ever reads (D2.8).
+		if cfg.Form != nil {
+			return errSection("config.form", "only a form view carries a form configuration")
 		}
 	}
 	return nil

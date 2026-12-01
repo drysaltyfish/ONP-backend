@@ -275,9 +275,10 @@ func validateConfig(fields []data.Field, viewType Type, cfg Config) (Config, err
 	if err := validateGroup(byID, cfg.Group); err != nil {
 		return Config{}, err
 	}
-	if err := validateForm(byID, cfg.Form); err != nil {
+	if err := validateFormSection(byID, cfg.Form); err != nil {
 		return Config{}, err
 	}
+	cfg.Form = normalizeFormSection(cfg.Form)
 	if err := validateTypeConfig(byID, viewType, cfg); err != nil {
 		return Config{}, err
 	}
@@ -305,38 +306,6 @@ func validateGroup(byID map[string]data.Field, group []string) error {
 		if !groupableField(field.Type) {
 			return errSection("config.group", "a "+string(field.Type)+" field cannot be a group dimension")
 		}
-	}
-	return nil
-}
-
-// validateForm checks the fields the form configuration names. Ticket 11 owns
-// the semantics of the members; this slice only guarantees that a form cannot
-// point at a field outside the table.
-func validateForm(byID map[string]data.Field, form map[string]any) error {
-	if form == nil {
-		return nil
-	}
-	raw, present := form["fields"]
-	if !present {
-		return nil
-	}
-	list, ok := raw.([]any)
-	if !ok {
-		return errSection("config.form", "form fields must be a list of field ids")
-	}
-	seen := make(map[string]struct{}, len(list))
-	for _, entry := range list {
-		fieldID, ok := entry.(string)
-		if !ok {
-			return errSection("config.form", "form fields must be a list of field ids")
-		}
-		if _, known := byID[fieldID]; !known {
-			return errInvalidField("config.form", fieldID, "field is not an active field of the table")
-		}
-		if _, duplicate := seen[fieldID]; duplicate {
-			return errSection("config.form", "the form repeats field "+fieldID)
-		}
-		seen[fieldID] = struct{}{}
 	}
 	return nil
 }
@@ -406,6 +375,7 @@ func rewriteFieldOrder(fields []data.Field, cfg Config) Config {
 		next = append(next, entry)
 	}
 	cfg.Fields = next
+	cfg.Form = rewriteFormFieldOrder(fields, cfg.Form)
 	return cfg
 }
 
@@ -530,6 +500,12 @@ func effectiveRead(fields []data.Field, viewType Type, cfg Config) readPlan {
 		if field.Type != ref.want {
 			degraded(ref.fieldID, ref.member)
 		}
+	}
+	// The form field list degrades the same way: an entry whose field was
+	// deleted is dropped from the form and a field that can no longer be
+	// required is reported instead of failing the read.
+	for _, warning := range formWarnings(cfg.Form, fields) {
+		warn(warning.Field, warning.Code, warning.Message)
 	}
 	return readPlan{Filter: filter, Sort: sort, Mask: mask, Group: group, Warnings: warnings}
 }
