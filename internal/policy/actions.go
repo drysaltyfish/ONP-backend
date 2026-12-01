@@ -6,10 +6,29 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 )
 
+// The comment actions are declared on the table family rather than on a family
+// of their own: a comment belongs to one record of one table, so the grant that
+// allows commenting is the table grant. A record binding therefore never
+// carries them and comment is not a binding resource type.
+const (
+	// ActionCommentCreate allows publishing a comment on a record the caller
+	// may read.
+	ActionCommentCreate Action = "comment:create"
+	// ActionCommentManage allows editing and deleting any comment of the table
+	// and resolving any of its threads, not only the caller's own.
+	ActionCommentManage Action = "comment:manage"
+)
+
+// Registered comment permissions.
+var (
+	PermTableCommentCreate = Permission{ResourceTable, ActionCommentCreate}
+	PermTableCommentManage = Permission{ResourceTable, ActionCommentManage}
+)
+
 // registry declares every action a role may name for each resource family.
 var registry = map[ResourceType][]Action{
 	ResourceApp:    {ActionRead, ActionManage},
-	ResourceTable:  {ActionRead, ActionCreate, ActionUpdate, ActionDelete, ActionManage},
+	ResourceTable:  {ActionRead, ActionCreate, ActionUpdate, ActionDelete, ActionManage, ActionCommentCreate, ActionCommentManage},
 	ResourceView:   {ActionRead, ActionManage},
 	ResourceRecord: {ActionRead, ActionCreate, ActionUpdate, ActionDelete},
 	ResourceRole:   {ActionManage},

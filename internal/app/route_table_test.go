@@ -9,6 +9,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/app"
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/collab"
+	"github.com/bitnp/onp-backend/internal/comments"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/identity"
@@ -33,6 +34,7 @@ func routeTable(t *testing.T) httpx.Routes {
 		Records:  new(records.Service),
 		Query:    new(query.Service),
 		Views:    new(views.Service),
+		Comments: new(comments.Service),
 		Collab:   new(collab.Service),
 		Config:   new(configsvc.Service),
 		Audit:    new(audit.Service),
@@ -54,6 +56,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"DELETE /apps/{app_id}",
 		"DELETE /apps/{app_id}/role-bindings/{binding_id}",
 		"DELETE /apps/{app_id}/roles/{role_id}",
+		"DELETE /comments/{comment_id}",
 		"DELETE /groups/{group_id}",
 		"DELETE /groups/{group_id}/members",
 		"DELETE /tables/{table_id}",
@@ -90,9 +93,11 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /users",
 		"GET /users/{user_id}",
 		"GET /views/{view_id}",
+		"GET /records/{record_id}/comments",
 		"GET /views/{view_id}/records",
 		"PATCH /apps/{app_id}",
 		"PATCH /apps/{app_id}/roles/{role_id}",
+		"PATCH /comments/{comment_id}",
 		"PATCH /groups/{group_id}",
 		"PATCH /tables/{table_id}",
 		"PATCH /tables/{table_id}/fields/{field_id}",
@@ -117,6 +122,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"POST /tables/{table_id}/fields/{field_id}/restore",
 		"POST /tables/{table_id}/records",
 		"POST /tables/{table_id}/records/{record_id}/restore",
+		"POST /records/{record_id}/comments",
 		"POST /tables/{table_id}/records:aggregate",
 		"POST /tables/{table_id}/records:batchCreate",
 		"POST /tables/{table_id}/records:batchDelete",
