@@ -146,21 +146,43 @@ func (s *session) handleOp(in opFrame) {
 
 // confirmUnpublished answers an operation the broadcast did not deliver to this
 // connection: the write is committed but the initiator would otherwise wait for
-// a frame that is not coming. lastSeq is the last sequence this connection
-// received, so no value has to travel through the write context to tell the two
-// cases apart.
+// a frame that is not coming.
+//
+// The broadcast runs after the commit and is not ordered by the table row lock,
+// so a later sequence can reach the sequencer first: the earlier frame then
+// waits in the ordered buffer instead of being delivered. "Not delivered" is
+// therefore not "not coming", and the sequencer decides: it owns the sequence
+// as soon as it delivered or buffered it, and a direct answer here would carry
+// the same sequence twice on this connection and ahead of its predecessor.
+// Only a sequence no frame will ever bring — the broadcast failed — is answered
+// from the operation log, through the same sequencer so a missing predecessor
+// still orders it.
 func (s *session) confirmUnpublished(opID string, seq int64) {
-	if seq > 0 && s.lastSeq.Load() >= seq {
+	if seq <= 0 || s.svc.sequencerOwns(s.tableID, seq) {
 		return
 	}
 	stored, found, err := s.svc.store.lookupClientOp(s.ctx, s.tableID, s.userID, opID)
 	if err == nil && found {
-		s.enqueue(duplicateFrameOf(stored))
-		return
+		if data, encErr := encode(duplicateFrameOf(stored)); encErr == nil {
+			if s.enqueueSequenced(seq, data) {
+				return
+			}
+		}
 	}
 	if opID != "" {
 		s.sendError("internal.error", "the operation was committed but not confirmed", opID, nil)
 	}
+}
+
+// enqueueSequenced hands one frame of an already committed sequence to the
+// table sequencer, which is the single point that decides delivery order and
+// deduplication. A table without a sequencer for this connection falls back to
+// the queue: there is no order to preserve then.
+func (s *session) enqueueSequenced(seq int64, data []byte) bool {
+	if err := s.svc.submit(s.tableID, seq, data); err == nil && s.svc.sequencerOwns(s.tableID, seq) {
+		return true
+	}
+	return s.pushFrame(data) != queueOverflow
 }
 
 // textCell reports whether one field of a table is a text field. The read scope

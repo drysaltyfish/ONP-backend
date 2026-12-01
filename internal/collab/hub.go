@@ -556,6 +556,30 @@ func (s *Service) flushGap(tableID string) {
 	}
 }
 
+// sequencerOwns reports whether the table sequencer has taken responsibility
+// for one sequence on the subscribers of that table: it already delivered the
+// sequence (the sequencer moved past it) or it holds it in the ordered buffer
+// behind a missing predecessor. Either way the connection receives a frame for
+// that sequence in sequence order, so no other delivery path may carry it: a
+// frame sent directly would arrive twice and, when the sequence is buffered,
+// ahead of its predecessor.
+func (s *Service) sequencerOwns(tableID string, seq int64) bool {
+	h := s.hubOf(tableID)
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.subs) == 0 || h.next == 0 {
+		return false
+	}
+	if seq < h.next {
+		return true
+	}
+	_, buffered := h.pending[seq]
+	return buffered
+}
+
 // deliverLocked queues one encoded operation frame for every subscriber.
 func (s *Service) deliverLocked(h *tableHub, seq int64, data []byte) error {
 	overflow := false
