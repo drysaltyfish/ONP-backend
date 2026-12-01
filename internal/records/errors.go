@@ -27,18 +27,6 @@ func errReadOnlyField(fields []string) *errs.Error {
 	return e
 }
 
-// errFieldForbidden rejects a write to a field the caller may not write.
-func errFieldForbidden(fields []string) *errs.Error {
-	e := errs.Forbidden("field.forbidden", "the caller may not write these fields")
-	e.Details = map[string]any{"fields": fields}
-	return e
-}
-
-// errRowForbidden rejects a write that lands outside the writable row scope.
-func errRowForbidden() *errs.Error {
-	return errs.Forbidden("perm.row_forbidden", "the record is outside the writable row scope")
-}
-
 // errVersionConflict reports an optimistic-lock mismatch together with the
 // current version and a summary of the current values.
 func errVersionConflict(expected, current int64, summary map[string]any) *errs.Error {

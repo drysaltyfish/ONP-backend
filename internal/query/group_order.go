@@ -5,6 +5,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/policy"
 )
 
 // maxGroupOrder is the number of group dimensions one read may order by. It
@@ -70,7 +71,7 @@ func (c *catalog) groupOrderField(fieldID string) (data.Field, error) {
 		return data.Field{}, errGroupOrderShape("unknown field: " + fieldID)
 	}
 	if !c.isReadable(fieldID) {
-		return data.Field{}, errFieldForbidden([]string{fieldID})
+		return data.Field{}, policy.FieldForbidden([]string{fieldID})
 	}
 	if !groupable(field.Type) {
 		return data.Field{}, errGroupOrderShape("a " + string(field.Type) + " field cannot be a group dimension")

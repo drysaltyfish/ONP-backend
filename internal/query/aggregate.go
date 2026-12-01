@@ -12,6 +12,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -328,7 +329,7 @@ func (c *catalog) aggregateField(fieldID string) (data.Field, error) {
 		return data.Field{}, errAggregateShape("unknown field: " + fieldID)
 	}
 	if !c.isReadable(fieldID) {
-		return data.Field{}, errFieldForbidden([]string{fieldID})
+		return data.Field{}, policy.FieldForbidden([]string{fieldID})
 	}
 	return field, nil
 }

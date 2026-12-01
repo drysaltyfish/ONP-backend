@@ -153,21 +153,35 @@ func TestDescribeGrantsForeignTenant(t *testing.T) {
 	}
 }
 
-func TestCheckField(t *testing.T) {
+// The field-level question has one interface: DescribeGrants reports the
+// readable and writable sets, and a restricted field is in neither. A view
+// binding and a subject without grants contribute nothing.
+func TestDescribeGrantsFieldSets(t *testing.T) {
 	sub := policy.Subject{TenantID: "t1", UserID: "u1"}
 	res := tableResource("t1", "app1", "tbl1")
 	restricted := scopedGrant("tbl1", policy.PrincipalUser, "u1",
 		policy.SystemRolePermissions(policy.SystemEditor), nil,
 		policy.FieldPerms{"secret": {Read: boolPtr(false), Write: boolPtr(false)}})
-	grants := []policy.Grant{restricted}
 
-	mustDecide(t, policy.CheckField(grants, sub, res, "name", policy.FieldRead), true, "")
-	mustDecide(t, policy.CheckField(grants, sub, res, "name", policy.FieldWrite), true, "")
-	mustDecide(t, policy.CheckField(grants, sub, res, "secret", policy.FieldRead), false, policy.CodeFieldForbidden)
-	mustDecide(t, policy.CheckField(grants, sub, res, "secret", policy.FieldWrite), false, policy.CodeFieldForbidden)
+	desc := policy.DescribeGrants([]policy.Grant{restricted}, sub, res, []string{"name", "secret"})
+	if !equalFieldSets(desc.ReadableFields, []string{"name"}) {
+		t.Fatalf("readable = %v, want only name", desc.ReadableFields)
+	}
+	if !equalFieldSets(desc.WritableFields, []string{"name"}) {
+		t.Fatalf("writable = %v, want only name", desc.WritableFields)
+	}
+	if !equalFieldSets(desc.OmittedFields, []string{"secret"}) {
+		t.Fatalf("omitted = %v, want the restricted field", desc.OmittedFields)
+	}
 
 	reader := tableGrant("tbl1", policy.PrincipalUser, "u1", policy.SystemRolePermissions(policy.SystemReader))
-	mustDecide(t, policy.CheckField([]policy.Grant{reader}, sub, res, "name", policy.FieldWrite), false, policy.CodePermDenied)
-	mustDecide(t, policy.CheckField(nil, sub, res, "name", policy.FieldRead), false, policy.CodePermDenied)
-	mustDecide(t, policy.CheckField(grants, sub, res, "name", policy.FieldMode("bogus")), false, policy.CodePermDenied)
+	desc = policy.DescribeGrants([]policy.Grant{reader}, sub, res, []string{"name"})
+	if !equalFieldSets(desc.ReadableFields, []string{"name"}) || len(desc.WritableFields) != 0 {
+		t.Fatalf("reader sets = readable %v / writable %v, want read-only",
+			desc.ReadableFields, desc.WritableFields)
+	}
+
+	if desc := policy.DescribeGrants(nil, sub, res, []string{"name"}); len(desc.ReadableFields) != 0 {
+		t.Fatalf("readable without grants = %v, want none", desc.ReadableFields)
+	}
 }

@@ -147,8 +147,8 @@ func TestEvaluateViewBindingGrantsViewOnly(t *testing.T) {
 	mustDecide(t, policy.Evaluate([]policy.Grant{reader}, sub, res, policy.PermViewManage), false, policy.CodePermDenied)
 	mustDecide(t, policy.Evaluate([]policy.Grant{reader}, sub, res, policy.PermTableRead), false, policy.CodePermDenied)
 	mustDecide(t, policy.Evaluate([]policy.Grant{reader}, sub, res, policy.PermRecordRead), false, policy.CodePermDenied)
-	if d := policy.CheckField([]policy.Grant{reader}, sub, res, "f1", policy.FieldRead); d.Allowed {
-		t.Fatalf("a view binding must not grant field read: %+v", d)
+	if desc := policy.DescribeGrants([]policy.Grant{reader}, sub, res, []string{"f1"}); len(desc.ReadableFields) != 0 {
+		t.Fatalf("a view binding must not grant field read: %v", desc.ReadableFields)
 	}
 
 	// manage implies read on the same view.

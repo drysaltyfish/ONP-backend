@@ -14,6 +14,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
+	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/views"
@@ -242,7 +243,7 @@ func selectColumns(scope records.ReadScope, mask map[string]struct{}, selection 
 		}
 		if len(forbidden) > 0 {
 			sort.Strings(forbidden)
-			return nil, errFieldForbidden(forbidden)
+			return nil, policy.FieldForbidden(forbidden)
 		}
 	}
 	columns := make([]data.Field, 0, len(scope.Fields))
