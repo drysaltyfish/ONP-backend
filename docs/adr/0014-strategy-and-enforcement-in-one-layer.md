@@ -37,6 +37,21 @@ M2 只读评审给出 11 个「深化候选」，形状各不相同（记录写�
 一条写入路径（例如将来的「按视图批量改单元格」）不需要重新回答「行谓词在关系派生之前还是之后」，因为它没有
 第二处可以回答；这份顺序表只写在 `apply` 的文档注释与 `docs/records.md` 里。
 
+## 案例（工单 06）
+
+`fieldtype.Registry` 早就可注入：`data`/`records`/`query`/`views` 的 `Deps` 都有 `Registry` 字段，但口径是「nil 即全局」，
+而 `data` 自己的索引 DDL 走 `fieldtype.Default()`——一个可变、导出、还能 `Register` 的进程级全局。于是 seam 只在
+测试里唯一：生产里「定义按注入的 registry 校验、索引按全局 registry 建」可以同时成立，直到一条 38 位以外的数字
+在 numeric 转换时变成 500 `internal.error` 而不是 422。这是决定 4 的反面——策略（哪种字段类型怎么建索引）声明在
+注册点，执行却在另一个实例上。
+
+收敛后的形状：registry 由 `app.Build` 用一次 `fieldtype.New(M1Registrations() + link.Registrations())` 构造，构造后
+不可变（`Register` 删除；`Default()` 收敛为组合根一次性 `SetDefault` 的过渡入口，随 io 编码器接线删除），
+`Deps.Registry` 必填，索引策略从 `data/index.go` 的类型 switch 搬进 `Registration.Index`（`IndexSpec{Kind, Grouped}`），
+数据层只把策略渲染成 DDL。
+
+删除测试：删掉「注入」只留全局，复杂度不会集中到任何一处，只会让「同一构建可以有两个 registry」重新成为合法状态。
+
 ## Consequences
 
 - 接口是变小而不是变大：调用方**少**知道三件事（这个入口会不会写 `operations`、行谓词在关系派生之前还是之后、

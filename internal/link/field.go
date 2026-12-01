@@ -9,10 +9,8 @@
 package link
 
 import (
-	"errors"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
@@ -27,24 +25,20 @@ const (
 	typeLabel = "关联"
 )
 
-// RegisterFieldType registers the link type in reg. Registering the same type
-// twice is an error: a duplicated registration is a composition bug, and the
-// registry refuses to silently override a declaration.
-//
-// Composition calls this once, before the data, record and query services are
-// built, so their value normalizers, index strategies and operator whitelists
-// already see link.
-func RegisterFieldType(reg *fieldtype.Registry) error {
-	if reg == nil {
-		return errors.New("link: a field type registry is required")
-	}
-	return reg.Register(fieldtype.Registration{
+// FieldType returns the declaration of the single-value relation type. The
+// composition root appends it to the field type registry it builds, so the type
+// is installed at the one place the registry is constructed instead of through
+// a process-wide side effect; the data, record and query services then see its
+// value normalizer, index strategy and operator whitelist by construction.
+func FieldType() fieldtype.Registration {
+	return fieldtype.Registration{
 		Type:  fieldtype.Link,
 		Label: typeLabel,
 		Kind:  fieldtype.KindLinkID,
 		// A link filter is an equality test on the stored id, so the canonical
-		// text btree index serves eq/neq. Ordering stays unsupported.
-		Index:             fieldtype.IndexBTreeText,
+		// text btree index serves eq/neq. Ordering stays unsupported. The group
+		// index is migration 0012's, which indexes a link cell for grouping.
+		Index:             fieldtype.IndexSpec{Kind: fieldtype.IndexBTreeText, Grouped: true},
 		Comparable:        false,
 		Operators:         []string{fieldtype.OpEq, fieldtype.OpNeq, fieldtype.OpIsEmpty, fieldtype.OpIsNotEmpty},
 		PrimaryAllowed:    false,
@@ -53,31 +47,16 @@ func RegisterFieldType(reg *fieldtype.Registry) error {
 		Default:           map[string]any{},
 		NormalizeProperty: normalizeProperty,
 		NormalizeValue:    normalizeValue,
-	})
+	}
 }
 
-// Install registers the relation types (link and duplex_link) in the
-// process-wide registry exactly once. Root composition calls it before every
-// service build, so a process that builds several graphs (tests) may call it
-// repeatedly: later calls are no-ops. Tests that build their own registry use
-// RegisterFieldType and RegisterDuplexFieldType.
-func Install() error {
-	installOnce.Do(func() {
-		if installErr = RegisterFieldType(fieldtype.Default()); installErr != nil {
-			return
-		}
-		if installErr = RegisterDuplexFieldType(fieldtype.Default()); installErr != nil {
-			return
-		}
-		installErr = RegisterLookupFieldType(fieldtype.Default())
-	})
-	return installErr
+// Registrations lists the field type declarations of this slice in composition
+// order: the single-value link, the bidirectional duplex link and the lookup.
+// The composition root appends the list to the M1 declarations and builds the
+// one registry of the process with fieldtype.New.
+func Registrations() []fieldtype.Registration {
+	return []fieldtype.Registration{FieldType(), DuplexFieldType(), LookupFieldType()}
 }
-
-var (
-	installOnce sync.Once
-	installErr  error
-)
 
 // TargetTableID returns the configured target table of a relation field: the
 // single-value link type and the bidirectional duplex_link type.

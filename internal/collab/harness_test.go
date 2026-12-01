@@ -20,6 +20,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/collab"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -136,18 +137,22 @@ func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harne
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	cfg := configsvc.New(configsvc.Deps{Pool: pool, Log: log, Clock: clk, Audit: auditSvc})
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
+	// The custom harness builds the same declaration set as app.Build: the
+	// field types are immutable, so nothing registers them later.
+	registry := fieldtype.M1()
 	dataSvc := data.New(data.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Policy: policySvc, Config: cfg,
+		Registry: registry,
 	})
 	alert := &recordingAlert{}
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	recordsSvc := records.New(records.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Alert: alert,
-		Policy: policySvc, Config: cfg, Tables: dataSvc,
+		Policy: policySvc, Config: cfg, Tables: dataSvc, Registry: registry,
 	})
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	querySvc, err := query.New(query.Deps{
-		Pool: pool, Log: log, Config: cfg, Records: recordsSvc,
+		Pool: pool, Log: log, Config: cfg, Records: recordsSvc, Registry: registry,
 		CursorSecret: []byte("collab-test-cursor-secret-0123456789"),
 	})
 	if err != nil {
@@ -165,7 +170,7 @@ func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harne
 	// seam: 视图配置协同（spec D2.9）：view_op 广播与可见性过滤需要真实 views 服务，Stack 不暴露 collab 接缝
 	viewsSvc := views.New(views.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
-		Policy: policySvc, Config: cfg, Records: querySvc,
+		Policy: policySvc, Config: cfg, Records: querySvc, Registry: registry,
 	})
 	h := &harness{
 		t: t, pool: pool, clk: clk, ids: ids, log: log, audit: auditSvc, policy: policySvc,

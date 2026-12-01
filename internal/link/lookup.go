@@ -33,25 +33,20 @@ const (
 	lookupHops = 1
 )
 
-// RegisterLookupFieldType registers the read-only lookup type in reg.
-// Registering the same type twice is an error: a duplicated registration is a
-// composition bug.
+// LookupFieldType returns the declaration of the read-only lookup type.
 //
 // The type stores no cell. It is server assigned, which makes the record write
 // path reject a client write to the cell with field.readonly, and it declares
 // the whole filter operator vocabulary because the effective whitelist is the
 // target field type: the query compiler narrows it once the target is resolved
 // (ticket 09).
-func RegisterLookupFieldType(reg *fieldtype.Registry) error {
-	if reg == nil {
-		return errors.New("link: a field type registry is required")
-	}
-	return reg.Register(fieldtype.Registration{
+func LookupFieldType() fieldtype.Registration {
+	return fieldtype.Registration{
 		Type:  fieldtype.Lookup,
 		Label: lookupTypeLabel,
 		Kind:  fieldtype.KindLookup,
-		// Nothing is stored, so the data layer creates no value index for it.
-		Index:      fieldtype.IndexNone,
+		// Nothing is stored, so the data layer creates no index for it.
+		Index:      fieldtype.IndexSpec{},
 		Comparable: false,
 		// The target field decides which operators apply; see the doc comment.
 		Operators:         append([]string(nil), fieldtype.OpSet...),
@@ -62,7 +57,7 @@ func RegisterLookupFieldType(reg *fieldtype.Registry) error {
 		Default:           map[string]any{},
 		NormalizeProperty: normalizeLookupProperty,
 		NormalizeValue:    normalizeLookupValue,
-	})
+	}
 }
 
 // LookupSource returns the relation field and the target field a lookup reads.

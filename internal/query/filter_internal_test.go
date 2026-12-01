@@ -38,7 +38,12 @@ func testFields() []data.Field {
 	}
 }
 
-func testCatalog() *catalog { return newCatalog(testFields()) }
+func testCatalog() *catalog { return newTestCatalog(testFields()) }
+
+// newTestCatalog builds a catalogue with the M1 declarations. The unit tests
+// compile filters and predicates, so the production registry is irrelevant:
+// the declarations they need are the fourteen M1 types.
+func newTestCatalog(fields []data.Field) *catalog { return newCatalog(fields, fieldtype.M1()) }
 
 // decodeFilter turns a JSON literal into the decoded AST a request carries.
 func decodeFilter(t *testing.T, raw string) map[string]any {
@@ -186,7 +191,7 @@ func TestFilterRejectsUnknownAndUnreadableFieldInTheSameWay(t *testing.T) {
 	_, unknownErr := cat.compileFilter(unknown, compileOptions{enforceReadable: true})
 	assertAPIError(t, unknownErr, 403, "field.forbidden")
 
-	limited := newCatalog(testFields())
+	limited := newTestCatalog(testFields())
 	limited.readable = map[string]struct{}{fid(2): {}}
 	forbidden := map[string]any{"field": fid(1), "op": "eq", "value": "x"}
 	_, err := limited.compileFilter(forbidden, compileOptions{enforceReadable: true})

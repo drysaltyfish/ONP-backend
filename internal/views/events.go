@@ -2,6 +2,7 @@ package views
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -82,17 +83,192 @@ type EventSink interface {
 // channel; a nil sink (tests, tools) simply turns the channel off.
 func (s *Service) SetEventSink(sink EventSink) { s.sink = sink }
 
-// publishView hands one committed change to the channel. A failure is logged
-// and swallowed: the write is committed, and the catch-up semantics of the view
-// channel is snapshot consistency, so the frame is only a hint that the client
-// may also obtain by pulling GET /v1/views/{id}.
+// viewOutboxDepth bounds the committed view changes waiting for the channel.
+// A change that does not fit is dropped and counted: the frame is a hint, the
+// catch-up semantics of the channel is snapshot consistency, and a slow
+// delivery must never stall a committed write.
+const viewOutboxDepth = 256
+
+const (
+	// viewPublishTimeout bounds one delivery, so a stuck channel cannot hold the
+	// drainer forever.
+	viewPublishTimeout = 30 * time.Second
+	// viewPublishLagAlert is the age of a committed change whose delivery is
+	// reported: the configuration of a table takes milliseconds, not seconds.
+	viewPublishLagAlert = 2 * time.Second
+)
+
+// ViewOutboxStats reports the delivery counters of the view configuration
+// channel: how many changes were queued, delivered and dropped, the depth of
+// the pending set and the age of the delivered changes (committed At to
+// delivered). It is the metric an operator reads.
+type ViewOutboxStats struct {
+	Enqueued  int64
+	Delivered int64
+	Dropped   int64
+	Depth     int
+	MaxDepth  int
+	LastLag   time.Duration
+	MaxLag    time.Duration
+}
+
+// viewJob is one committed change together with the channel it was committed
+// against. The sink is captured on the request thread, so the drainer never
+// reads the service field another goroutine may be installing.
+type viewJob struct {
+	sink EventSink
+	ev   ViewEvent
+}
+
+// viewOutbox is the bounded pending set of committed view changes and the
+// handoff to its drainer: the request thread only enqueues, one goroutine
+// publishes in commit order. The set is bounded and the drainer is started on
+// demand, so the service needs no lifecycle of its own.
+type viewOutbox struct {
+	mu        sync.Mutex
+	pending   []viewJob
+	running   bool
+	enqueued  int64
+	delivered int64
+	dropped   int64
+	depth     int
+	maxDepth  int
+	lastLag   time.Duration
+	maxLag    time.Duration
+}
+
+// push appends one committed change without blocking.
+func (o *viewOutbox) push(sink EventSink, ev ViewEvent) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.pending) >= viewOutboxDepth {
+		o.dropped++
+		return false
+	}
+	o.pending = append(o.pending, viewJob{sink: sink, ev: ev})
+	o.enqueued++
+	o.depth = len(o.pending)
+	if o.depth > o.maxDepth {
+		o.maxDepth = o.depth
+	}
+	return true
+}
+
+// pop removes the oldest pending change.
+func (o *viewOutbox) pop() (viewJob, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.pending) == 0 {
+		o.depth = 0
+		return viewJob{}, false
+	}
+	job := o.pending[0]
+	o.pending = o.pending[1:]
+	o.depth = len(o.pending)
+	return job, true
+}
+
+// claim starts the drainer unless one is already running.
+func (o *viewOutbox) claim() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.running {
+		return false
+	}
+	o.running = true
+	return true
+}
+
+// retire clears the running flag once the pending set is empty. It reports
+// false when a change arrived meanwhile, so the drainer keeps going.
+func (o *viewOutbox) retire() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.pending) > 0 {
+		return false
+	}
+	o.running = false
+	return true
+}
+
+// record folds one delivery into the counters.
+func (o *viewOutbox) record(lag time.Duration) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.delivered++
+	o.lastLag = lag
+	if lag > o.maxLag {
+		o.maxLag = lag
+	}
+}
+
+func (o *viewOutbox) stats() ViewOutboxStats {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return ViewOutboxStats{
+		Enqueued: o.enqueued, Delivered: o.delivered, Dropped: o.dropped,
+		Depth: o.depth, MaxDepth: o.maxDepth, LastLag: o.lastLag, MaxLag: o.maxLag,
+	}
+}
+
+// ViewOutboxStats reports the delivery counters of the configuration channel.
+func (s *Service) ViewOutboxStats() ViewOutboxStats { return s.outbox.stats() }
+
+// publishView hands one committed change to the channel without waiting for the
+// fan-out. A failure is logged and swallowed: the write is committed, and the
+// catch-up semantics of the view channel is snapshot consistency, so the frame
+// is only a hint that the client may also obtain by pulling GET
+// /v1/views/{id}.
+//
+// The handoff is what decouples the latency of a configuration change from the
+// number of subscribers: the delivery filters the frame per subscriber, and
+// that costs queries. Running it here would make a PATCH cost 2 x subscribers x
+// round trip before it can return. The per-subscriber check still uses the
+// session of the subscriber, so a disconnected subscriber stops costing work
+// immediately; the delivery as a whole is not cancelled by the request that
+// committed it.
 func (s *Service) publishView(ctx context.Context, ev ViewEvent) {
 	if s.sink == nil {
 		return
 	}
-	if err := s.sink.PublishViewEvent(context.WithoutCancel(ctx), ev); err != nil {
+	if !s.outbox.push(s.sink, ev) {
+		s.log.WarnContext(ctx, "view change queue is full; the frame is dropped",
+			"view_id", ev.ViewID, "kind", string(ev.Kind), "depth", viewOutboxDepth)
+		return
+	}
+	if s.outbox.claim() {
+		go s.drainViewEvents()
+	}
+}
+
+// drainViewEvents publishes the queued changes in commit order.
+func (s *Service) drainViewEvents() {
+	for {
+		if job, ok := s.outbox.pop(); ok {
+			s.deliverView(job.sink, job.ev)
+			continue
+		}
+		if s.outbox.retire() {
+			return
+		}
+	}
+}
+
+// deliverView publishes one committed change off the request thread and records
+// its age.
+func (s *Service) deliverView(sink EventSink, ev ViewEvent) {
+	ctx, cancel := context.WithTimeout(context.Background(), viewPublishTimeout)
+	defer cancel()
+	if err := sink.PublishViewEvent(ctx, ev); err != nil {
 		s.log.WarnContext(ctx, "failed to publish view change",
 			"view_id", ev.ViewID, "kind", string(ev.Kind), "error", err)
+	}
+	lag := time.Since(ev.At)
+	s.outbox.record(lag)
+	if lag > viewPublishLagAlert {
+		s.log.WarnContext(ctx, "view change delivery lag exceeds the threshold",
+			"view_id", ev.ViewID, "kind", string(ev.Kind), "lag", lag.String(),
+			"threshold", viewPublishLagAlert.String())
 	}
 }
 
