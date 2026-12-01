@@ -1769,18 +1769,18 @@ paths:
     get:
       tags: [notifications]
       summary: 我的通知
-      x-milestone: false
-      x-reason: M4 · F-CLB-006
+      x-milestone: true
       x-pagination: offset
       parameters:
-        - name: unread
+        - name: unread_only
           in: query
-          schema: { type: boolean }
+          schema: { type: boolean, default: false }
+          description: 只返回未读；此时 total 即未读数
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
       responses:
         '200':
-          description: 通知列表
+          description: 通知列表（仅本人，created_at 倒序）
           content:
             application/json:
               schema:
@@ -1790,13 +1790,13 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/Notification' }
                   total: { type: integer }
-                  unread_count: { type: integer }
+        '401': { description: 未认证 }
+        '422': { description: 参数非法（validation.invalid） }
   /notifications:read:
     post:
       tags: [notifications]
       summary: 标记已读
-      x-milestone: false
-      x-reason: M4 · F-CLB-006
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
@@ -1804,13 +1804,16 @@ paths:
           application/json:
             schema:
               type: object
+              required: [ids]
               properties:
                 ids:
                   type: array
+                  minItems: 1
                   items: { type: string }
-                all: { type: boolean }
       responses:
-        '204': { description: 已标记 }
+        '204': { description: 已标记（幂等） }
+        '404': { description: 他人/跨租户/不存在 id（resource.not_found） }
+        '422': { description: ids 为空（validation.invalid） }
   /notification-subscriptions:
     get:
       tags: [notifications]
@@ -3950,11 +3953,13 @@ components:
       type: object
       properties:
         id: { type: string }
-        kind: { type: string, enum: [mention, assigned, record_changed, workflow, system] }
-        title: { type: string }
-        body: { type: string }
-        resource: { type: string, nullable: true }
-        read: { type: boolean }
+        kind: { type: string, enum: [mention] }
+        actor_id: { type: string }
+        resource_type: { type: string, enum: [comment] }
+        resource_id: { type: string }
+        payload: { type: object, additionalProperties: true }
+        read_at: { type: string, format: date-time, nullable: true }
+        resource_deleted: { type: boolean }
         created_at: { type: string, format: date-time }
     Job:
       type: object
