@@ -10,9 +10,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
-	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -28,9 +26,10 @@ func (s *Service) ListFields(ctx context.Context, tableID string) ([]Field, erro
 // FieldsForTable loads the active fields of a table. Ticket 07 uses it on the
 // write path to validate and normalize submitted values.
 func (s *Service) FieldsForTable(ctx context.Context, q db.Querier, tableID string) ([]Field, error) {
-	fields, err := fieldsByTable(ctx, q, tableID)
+	listed, listErr := fieldsByTable(ctx, q, tableID)
+	fields, err := db.One("field", listed, listErr)
 	if err != nil {
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	if fields == nil {
 		fields = []Field{}
@@ -40,12 +39,10 @@ func (s *Service) FieldsForTable(ctx context.Context, q db.Querier, tableID stri
 
 // Field loads one active field of a table.
 func (s *Service) Field(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) (Field, error) {
-	field, err := fieldByID(ctx, q, tenantID, tableID, fieldID)
+	row, rowErr := fieldByID(ctx, q, tenantID, tableID, fieldID)
+	field, err := db.One("field", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Field{}, errNotFound("field")
-		}
-		return Field{}, errs.Internal(err)
+		return Field{}, err
 	}
 	return field, nil
 }
@@ -53,18 +50,14 @@ func (s *Service) Field(ctx context.Context, q db.Querier, tenantID, tableID, fi
 // LockTable locks a table row and validates that the table and its application
 // are active. It is the first step of every schema or record mutation.
 func (s *Service) LockTable(ctx context.Context, q db.Querier, tenantID, tableID string) (Table, error) {
-	table, err := tableForUpdate(ctx, q, tenantID, tableID, false)
+	row, rowErr := tableForUpdate(ctx, q, tenantID, tableID, false)
+	table, err := db.One("table", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Table{}, errNotFound("table")
-		}
-		return Table{}, errs.Internal(err)
+		return Table{}, err
 	}
-	if _, err := appByID(ctx, q, tenantID, table.AppID, false); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Table{}, errNotFound("table")
-		}
-		return Table{}, errs.Internal(err)
+	appRow, appErr := appByID(ctx, q, tenantID, table.AppID, false)
+	if _, err := db.One("table", appRow, appErr); err != nil {
+		return Table{}, err
 	}
 	return table, nil
 }
@@ -76,45 +69,47 @@ func (s *Service) CreateField(ctx context.Context, tableID string, in FieldInput
 	if err != nil {
 		return Field{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
-	if err != nil {
-		return Field{}, err
-	}
-	if s.limits() != nil {
-		if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindFields, int64(locked.FieldCount), 1); err != nil {
-			return Field{}, err
+	var field Field
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
+		if err != nil {
+			return err
 		}
-	}
-	if err := s.hooks.validateField(ctx, tx, locked, in); err != nil {
-		return Field{}, err
-	}
-	position, err := maxFieldPosition(ctx, tx, locked.ID)
+		if s.limits() != nil {
+			if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindFields, int64(locked.FieldCount), 1); err != nil {
+				return err
+			}
+		}
+		if err := s.hooks.validateField(ctx, tx, locked, in); err != nil {
+			return err
+		}
+		position, positionErr := maxFieldPosition(ctx, tx, locked.ID)
+		position, err = db.One("field", position, positionErr)
+		if err != nil {
+			return err
+		}
+		created, err := s.createFieldTx(ctx, tx, locked, fieldSpec{Input: in}, position+1)
+		if err != nil {
+			return err
+		}
+		if _, err := adjustFieldCount(ctx, tx, locked.ID, 1); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "field.create", ResourceType: "field", ResourceID: created.ID,
+			After: map[string]any{"table_id": created.TableID, "name": created.Name, "type": string(created.Type)},
+		}); err != nil {
+			return err
+		}
+		if err := s.completeIdempotency(ctx, tx, 201, created); err != nil {
+			return err
+		}
+		field = created
+		return nil
+	})
+	field, err = db.One("field", field, txErr)
 	if err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	field, err := s.createFieldTx(ctx, tx, locked, fieldSpec{Input: in}, position+1)
-	if err != nil {
 		return Field{}, err
-	}
-	if _, err := adjustFieldCount(ctx, tx, locked.ID, 1); err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "field.create", ResourceType: "field", ResourceID: field.ID,
-		After: map[string]any{"table_id": field.TableID, "name": field.Name, "type": string(field.Type)},
-	}); err != nil {
-		return Field{}, err
-	}
-	if err := s.completeIdempotency(ctx, tx, 201, field); err != nil {
-		return Field{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Field{}, errs.Internal(err)
 	}
 	return field, nil
 }
@@ -126,140 +121,139 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 	if err != nil {
 		return Field{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
-	if err != nil {
-		return Field{}, err
-	}
-	current, err := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Field{}, errNotFound("field")
-		}
-		return Field{}, errs.Internal(err)
-	}
-
-	target, err := applyFieldPatch(current, patch)
-	if err != nil {
-		return Field{}, err
-	}
-	if target.Type != current.Type {
-		// A type change starts from the target type's defaults: the source
-		// property and options do not apply to the new type.
-		if patch.Property == nil || string(patch.Property) == "null" {
-			target.Property = nil
-		}
-		if patch.Options == nil {
-			target.Options = []fieldtype.Option{}
-		}
-	}
-	if current.System {
-		if err := ensureSystemFieldUnchanged(current, target); err != nil {
-			return Field{}, err
-		}
-	}
-	if target.Type != current.Type {
-		if s.registry.IsSystem(target.Type) {
-			return Field{}, errReadOnlyField("a field cannot be converted to a system type")
-		}
-		if current.IsPrimary && !s.registry.CanBePrimary(target.Type) {
-			return Field{}, errConversionRefused(fieldID, string(current.Type), string(target.Type),
-				"the primary field only accepts text, number, date, phone or url")
-		}
-		if !s.registry.CanConvert(current.Type, target.Type) {
-			return Field{}, errConversionRefused(fieldID, string(current.Type), string(target.Type),
-				"conversion from "+string(current.Type)+" to "+string(target.Type)+" is not allowed")
-		}
-	}
-	if err := s.checkPropertyTransition(current, target); err != nil {
-		return Field{}, err
-	}
-	allowEmptyOptions := patch.Options == nil && current.Type != target.Type &&
-		(target.Type == fieldtype.SingleSelect || target.Type == fieldtype.MultiSelect)
-	target, err = s.validateFieldDefinition(ctx, table, target, &current, allowEmptyOptions)
-	if err != nil {
-		return Field{}, err
-	}
-	if target.Type != current.Type || !reflect.DeepEqual(target.Property, current.Property) {
-		// A definition change re-runs the slice hooks (ticket 11 validates the
-		// link target table here). Renaming or re-flagging an existing field is
-		// not a definition change: a field whose target table was deleted
-		// afterwards must stay editable so the operator can repair it.
-		if err := s.hooks.validateField(ctx, tx, locked, fieldInputOf(target)); err != nil {
-			return Field{}, err
-		}
-	}
-
-	definitionChanged := target.Type != current.Type ||
-		!reflect.DeepEqual(target.Property, current.Property) ||
-		!reflect.DeepEqual(target.Options, current.Options)
-	if definitionChanged {
-		result, err := s.convertFieldValues(ctx, tx, current, target)
+	var updated Field
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
 		if err != nil {
-			return Field{}, err
+			return err
 		}
-		if len(result.Conflicts) > 0 {
-			return Field{}, errConversionFailed(fieldID, string(current.Type), string(target.Type), result.Conflicts)
-		}
-		if err := rewriteValues(ctx, tx, current.ID, result); err != nil {
-			return Field{}, errs.Internal(err)
-		}
-		target.Options = result.Options
-		if (target.Type == fieldtype.SingleSelect || target.Type == fieldtype.MultiSelect) && len(result.Options) == 0 {
-			return Field{}, errValidation("a select field needs at least one option", []map[string]any{
-				fieldDiagnostic("options", "a select field needs at least one option"),
-			})
-		}
-	}
-	if err := ensureFieldIndex(ctx, tx, target); err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	if target.Unique {
-		if err := s.rebuildUniqueValues(ctx, tx, target); err != nil {
-			return Field{}, err
-		}
-	} else if current.Unique {
-		if err := DeleteUniqueValuesForField(ctx, tx, target.TableID, target.ID); err != nil {
-			return Field{}, errs.Internal(err)
-		}
-	}
-	if target.Required && !current.Required {
-		missing, err := recordsMissingField(ctx, tx, target.TableID, target.ID)
+		row, rowErr := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
+		current, err := db.One("field", row, rowErr)
 		if err != nil {
-			return Field{}, errs.Internal(err)
+			return err
 		}
-		if missing > 0 {
-			return Field{}, errValidation("cannot require a field with empty values", []map[string]any{
-				fieldDiagnostic("required", "the field still has empty values in existing records"),
-			})
+
+		target, err := applyFieldPatch(current, patch)
+		if err != nil {
+			return err
 		}
-	}
-	target.UpdatedAt = s.now()
-	if err := updateFieldRow(ctx, tx, target); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "fields_table_name_key" {
-			return Field{}, errFieldNameConflict()
+		if target.Type != current.Type {
+			// A type change starts from the target type's defaults: the source
+			// property and options do not apply to the new type.
+			if patch.Property == nil || string(patch.Property) == "null" {
+				target.Property = nil
+			}
+			if patch.Options == nil {
+				target.Options = []fieldtype.Option{}
+			}
 		}
-		return Field{}, errs.Internal(err)
-	}
-	action := "field.update"
-	if target.Type != current.Type {
-		action = "field.convert"
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: action, ResourceType: "field", ResourceID: target.ID,
-		Before: map[string]any{"name": current.Name, "type": string(current.Type)},
-		After:  map[string]any{"table_id": target.TableID, "name": target.Name, "type": string(target.Type)},
-	}); err != nil {
+		if current.System {
+			if err := ensureSystemFieldUnchanged(current, target); err != nil {
+				return err
+			}
+		}
+		if target.Type != current.Type {
+			if s.registry.IsSystem(target.Type) {
+				return errReadOnlyField("a field cannot be converted to a system type")
+			}
+			if current.IsPrimary && !s.registry.CanBePrimary(target.Type) {
+				return errConversionRefused(fieldID, string(current.Type), string(target.Type),
+					"the primary field only accepts text, number, date, phone or url")
+			}
+			if !s.registry.CanConvert(current.Type, target.Type) {
+				return errConversionRefused(fieldID, string(current.Type), string(target.Type),
+					"conversion from "+string(current.Type)+" to "+string(target.Type)+" is not allowed")
+			}
+		}
+		if err := s.checkPropertyTransition(current, target); err != nil {
+			return err
+		}
+		allowEmptyOptions := patch.Options == nil && current.Type != target.Type &&
+			(target.Type == fieldtype.SingleSelect || target.Type == fieldtype.MultiSelect)
+		target, err = s.validateFieldDefinition(ctx, table, target, &current, allowEmptyOptions)
+		if err != nil {
+			return err
+		}
+		if target.Type != current.Type || !reflect.DeepEqual(target.Property, current.Property) {
+			// A definition change re-runs the slice hooks (ticket 11 validates the
+			// link target table here). Renaming or re-flagging an existing field is
+			// not a definition change: a field whose target table was deleted
+			// afterwards must stay editable so the operator can repair it.
+			if err := s.hooks.validateField(ctx, tx, locked, fieldInputOf(target)); err != nil {
+				return err
+			}
+		}
+
+		definitionChanged := target.Type != current.Type ||
+			!reflect.DeepEqual(target.Property, current.Property) ||
+			!reflect.DeepEqual(target.Options, current.Options)
+		if definitionChanged {
+			result, err := s.convertFieldValues(ctx, tx, current, target)
+			if err != nil {
+				return err
+			}
+			if len(result.Conflicts) > 0 {
+				return errConversionFailed(fieldID, string(current.Type), string(target.Type), result.Conflicts)
+			}
+			if err := rewriteValues(ctx, tx, current.ID, result); err != nil {
+				return err
+			}
+			target.Options = result.Options
+			if (target.Type == fieldtype.SingleSelect || target.Type == fieldtype.MultiSelect) && len(result.Options) == 0 {
+				return errValidation("a select field needs at least one option", []map[string]any{
+					fieldDiagnostic("options", "a select field needs at least one option"),
+				})
+			}
+		}
+		if err := ensureFieldIndex(ctx, tx, target); err != nil {
+			return err
+		}
+		if target.Unique {
+			if err := s.rebuildUniqueValues(ctx, tx, target); err != nil {
+				return err
+			}
+		} else if current.Unique {
+			if err := DeleteUniqueValuesForField(ctx, tx, target.TableID, target.ID); err != nil {
+				return err
+			}
+		}
+		if target.Required && !current.Required {
+			missing, err := recordsMissingField(ctx, tx, target.TableID, target.ID)
+			if err != nil {
+				return err
+			}
+			if missing > 0 {
+				return errValidation("cannot require a field with empty values", []map[string]any{
+					fieldDiagnostic("required", "the field still has empty values in existing records"),
+				})
+			}
+		}
+		target.UpdatedAt = s.now()
+		if err := updateFieldRow(ctx, tx, target); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "fields_table_name_key" {
+				return errFieldNameConflict()
+			}
+			return err
+		}
+		action := "field.update"
+		if target.Type != current.Type {
+			action = "field.convert"
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: action, ResourceType: "field", ResourceID: target.ID,
+			Before: map[string]any{"name": current.Name, "type": string(current.Type)},
+			After:  map[string]any{"table_id": target.TableID, "name": target.Name, "type": string(target.Type)},
+		}); err != nil {
+			return err
+		}
+		updated = target
+		return nil
+	})
+	updated, err = db.One("field", updated, txErr)
+	if err != nil {
 		return Field{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	return target, nil
+	return updated, nil
 }
 
 // DeleteField archives the definition and every stored value, removes the key
@@ -269,58 +263,54 @@ func (s *Service) DeleteField(ctx context.Context, tableID, fieldID string) erro
 	if err != nil {
 		return err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := s.LockTable(ctx, tx, sub.TenantID, table.ID); err != nil {
-		return err
-	}
-	current, err := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound("field")
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if _, err := s.LockTable(ctx, tx, sub.TenantID, table.ID); err != nil {
+			return err
 		}
-		return errs.Internal(err)
-	}
-	if current.IsPrimary {
-		return errIndexLocked("the primary field cannot be deleted")
-	}
-	if current.System {
-		return errReadOnlyField("system fields cannot be deleted")
-	}
-	now := s.now()
-	archiveID := s.ids.New()
-	if err := insertDeletedField(ctx, tx, current, archiveID, now, now.Add(RestoreWindow)); err != nil {
-		return errs.Internal(err)
-	}
-	if err := archiveFieldValues(ctx, tx, archiveID, current.TableID, current.ID); err != nil {
-		return errs.Internal(err)
-	}
-	if err := removeFieldValues(ctx, tx, current.TableID, current.ID); err != nil {
-		return errs.Internal(err)
-	}
-	if err := DeleteUniqueValuesForField(ctx, tx, current.TableID, current.ID); err != nil {
-		return errs.Internal(err)
-	}
-	if err := dropFieldIndex(ctx, tx, current.TableID, current.ID); err != nil {
-		return errs.Internal(err)
-	}
-	if err := deleteFieldRow(ctx, tx, sub.TenantID, current.TableID, current.ID); err != nil {
-		return errs.Internal(err)
-	}
-	if _, err := adjustFieldCount(ctx, tx, current.TableID, -1); err != nil {
-		return errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "field.delete", ResourceType: "field", ResourceID: current.ID,
-		Before: map[string]any{"table_id": current.TableID, "name": current.Name},
-	}); err != nil {
+		row, rowErr := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
+		current, err := db.One("field", row, rowErr)
+		if err != nil {
+			return err
+		}
+		if current.IsPrimary {
+			return errIndexLocked("the primary field cannot be deleted")
+		}
+		if current.System {
+			return errReadOnlyField("system fields cannot be deleted")
+		}
+		now := s.now()
+		archiveID := s.ids.New()
+		if err := insertDeletedField(ctx, tx, current, archiveID, now, now.Add(RestoreWindow)); err != nil {
+			return err
+		}
+		if err := archiveFieldValues(ctx, tx, archiveID, current.TableID, current.ID); err != nil {
+			return err
+		}
+		if err := removeFieldValues(ctx, tx, current.TableID, current.ID); err != nil {
+			return err
+		}
+		if err := DeleteUniqueValuesForField(ctx, tx, current.TableID, current.ID); err != nil {
+			return err
+		}
+		if err := dropFieldIndex(ctx, tx, current.TableID, current.ID); err != nil {
+			return err
+		}
+		if err := deleteFieldRow(ctx, tx, sub.TenantID, current.TableID, current.ID); err != nil {
+			return err
+		}
+		if _, err := adjustFieldCount(ctx, tx, current.TableID, -1); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "field.delete", ResourceType: "field", ResourceID: current.ID,
+			Before: map[string]any{"table_id": current.TableID, "name": current.Name},
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if _, err = db.One("field", Field{}, txErr); err != nil {
 		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
 	}
 	return nil
 }
@@ -332,74 +322,81 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 	if err != nil {
 		return Field{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
+	var restored Field
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
+		if err != nil {
+			return err
+		}
+		archived, archiveID, purgeAfter, archErr := archivedFieldByFieldID(ctx, tx, sub.TenantID, tableID, fieldID)
+		if errors.Is(archErr, pgx.ErrNoRows) {
+			return errNotFound("field")
+		}
+		archived, archErr = db.One("field", archived, archErr)
+		if archErr != nil {
+			return archErr
+		}
+		if s.now().After(purgeAfter) {
+			return errNotFound("field")
+		}
+		existing, existingErr := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
+		if existingErr == nil {
+			restored = existing
+			return nil
+		}
+		if !errors.Is(existingErr, pgx.ErrNoRows) {
+			_, existingErr = db.One("field", Field{}, existingErr)
+			return existingErr
+		}
+		if s.limits() != nil {
+			if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindFields, int64(locked.FieldCount), 1); err != nil {
+				return err
+			}
+		}
+		position, positionErr := maxFieldPosition(ctx, tx, tableID)
+		position, positionErr = db.One("field", position, positionErr)
+		if positionErr != nil {
+			return positionErr
+		}
+		archived.Position = position + 1
+		archived.UpdatedAt = s.now()
+		if err := insertField(ctx, tx, archived); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "fields_table_name_key" {
+				return errFieldNameConflict()
+			}
+			return err
+		}
+		if err := ensureFieldIndex(ctx, tx, archived); err != nil {
+			return err
+		}
+		if err := restoreFieldValues(ctx, tx, archiveID, fieldID); err != nil {
+			return err
+		}
+		if archived.Unique {
+			if err := s.rebuildUniqueValues(ctx, tx, archived); err != nil {
+				return err
+			}
+		}
+		if err := deleteArchivedField(ctx, tx, archiveID); err != nil {
+			return err
+		}
+		if _, err := adjustFieldCount(ctx, tx, tableID, 1); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "field.restore", ResourceType: "field", ResourceID: archived.ID,
+			After: map[string]any{"table_id": tableID, "name": archived.Name},
+		}); err != nil {
+			return err
+		}
+		restored = archived
+		return nil
+	})
+	restored, err = db.One("field", restored, txErr)
 	if err != nil {
 		return Field{}, err
 	}
-	archived, archiveID, purgeAfter, err := archivedFieldByFieldID(ctx, tx, sub.TenantID, tableID, fieldID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Field{}, errNotFound("field")
-		}
-		return Field{}, errs.Internal(err)
-	}
-	if s.now().After(purgeAfter) {
-		return Field{}, errNotFound("field")
-	}
-	if existing, err := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID); err == nil {
-		return existing, nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return Field{}, errs.Internal(err)
-	}
-	if s.limits() != nil {
-		if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindFields, int64(locked.FieldCount), 1); err != nil {
-			return Field{}, err
-		}
-	}
-	position, err := maxFieldPosition(ctx, tx, tableID)
-	if err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	archived.Position = position + 1
-	archived.UpdatedAt = s.now()
-	if err := insertField(ctx, tx, archived); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "fields_table_name_key" {
-			return Field{}, errFieldNameConflict()
-		}
-		return Field{}, errs.Internal(err)
-	}
-	if err := ensureFieldIndex(ctx, tx, archived); err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	if err := restoreFieldValues(ctx, tx, archiveID, fieldID); err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	if archived.Unique {
-		if err := s.rebuildUniqueValues(ctx, tx, archived); err != nil {
-			return Field{}, err
-		}
-	}
-	if err := deleteArchivedField(ctx, tx, archiveID); err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	if _, err := adjustFieldCount(ctx, tx, tableID, 1); err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "field.restore", ResourceType: "field", ResourceID: archived.ID,
-		After: map[string]any{"table_id": tableID, "name": archived.Name},
-	}); err != nil {
-		return Field{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Field{}, errs.Internal(err)
-	}
-	return archived, nil
+	return restored, nil
 }
 
 // ReorderFields rewrites the position of every active field from a complete
@@ -409,45 +406,47 @@ func (s *Service) ReorderFields(ctx context.Context, tableID string, ids []strin
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := s.LockTable(ctx, tx, sub.TenantID, table.ID); err != nil {
-		return nil, err
-	}
-	active, err := fieldsByTable(ctx, tx, tableID)
-	if err != nil {
-		return nil, errs.Internal(err)
-	}
-	if err := validatePermutation(active, ids); err != nil {
-		return nil, err
-	}
-	for _, field := range active {
-		if field.IsPrimary && indexOf(ids, field.ID) != 0 {
-			return nil, errIndexLocked("the primary field cannot be moved")
+	var reordered []Field
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if _, err := s.LockTable(ctx, tx, sub.TenantID, table.ID); err != nil {
+			return err
 		}
-	}
-	if err := updateFieldPositions(ctx, tx, tableID, ids); err != nil {
-		return nil, errs.Internal(err)
-	}
-	reordered, err := fieldsByTable(ctx, tx, tableID)
+		listed, listErr := fieldsByTable(ctx, tx, tableID)
+		active, err := db.One("field", listed, listErr)
+		if err != nil {
+			return err
+		}
+		if err := validatePermutation(active, ids); err != nil {
+			return err
+		}
+		for _, field := range active {
+			if field.IsPrimary && indexOf(ids, field.ID) != 0 {
+				return errIndexLocked("the primary field cannot be moved")
+			}
+		}
+		if err := updateFieldPositions(ctx, tx, tableID, ids); err != nil {
+			return err
+		}
+		next, nextErr := fieldsByTable(ctx, tx, tableID)
+		reordered, nextErr = db.One("field", next, nextErr)
+		if nextErr != nil {
+			return nextErr
+		}
+		if err := s.hooks.fieldsReordered(ctx, tx, table, reordered); err != nil {
+			return err
+		}
+		idsSnapshot := append([]string(nil), ids...)
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "field.reorder", ResourceType: "field", ResourceID: tableID,
+			After: map[string]any{"table_id": tableID, "field_ids": idsSnapshot},
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	reordered, err = db.One("field", reordered, txErr)
 	if err != nil {
-		return nil, errs.Internal(err)
-	}
-	if err := s.hooks.fieldsReordered(ctx, tx, table, reordered); err != nil {
 		return nil, err
-	}
-	idsSnapshot := append([]string(nil), ids...)
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "field.reorder", ResourceType: "field", ResourceID: tableID,
-		After: map[string]any{"table_id": tableID, "field_ids": idsSnapshot},
-	}); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, errs.Internal(err)
 	}
 	return reordered, nil
 }
@@ -717,6 +716,3 @@ func indexOf(values []string, want string) int {
 	}
 	return -1
 }
-
-var _ = pgx.ErrNoRows
-var _ = policy.PermTableRead
