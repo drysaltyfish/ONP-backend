@@ -421,3 +421,118 @@ func TestLookupCostDoesNotGrowWithPageSize(t *testing.T) {
 		t.Fatalf("the lookup issued %d statements for one target table: %v", full, h.counter.statements())
 	}
 }
+
+func TestFilterByLookupValueMatchesTheRightRecords(t *testing.T) {
+	h, f := newLookupFixture(t)
+	lookup := h.addLookupField(f, "customer name", f.linkField, f.titleField)
+	title := h.primaryField(f.tenant, f.admin, f.targetTable)
+	other := h.mustCreate(f.targetTable, f.tenant, f.admin, map[string]any{title.ID: "Globex"})["id"].(string)
+	acme := h.mustCreate(f.sourceTable, f.tenant, f.admin, map[string]any{f.linkField: f.targetID})["id"].(string)
+	h.mustCreate(f.sourceTable, f.tenant, f.admin, map[string]any{f.linkField: other})
+	h.mustCreate(f.sourceTable, f.tenant, f.admin, map[string]any{})
+
+	res := h.queryRecords(f.sourceTable, f.tenant, f.admin, map[string]any{
+		"filter": map[string]any{"field": lookup.ID, "op": "eq", "value": f.targetTitle},
+	})
+	if res.status != http.StatusOK {
+		t.Fatalf("query: %d %s", res.status, res.raw)
+	}
+	if len(res.items()) != 1 {
+		t.Fatalf("matched %d records, want 1: %s", len(res.items()), res.raw)
+	}
+	if res.item(0)["id"] != acme {
+		t.Fatalf("matched %v, want the Acme record", res.item(0)["id"])
+	}
+
+	// is_empty covers both "no relation" and "target field empty".
+	empty := h.queryRecords(f.sourceTable, f.tenant, f.admin, map[string]any{
+		"filter": map[string]any{"field": lookup.ID, "op": "is_empty"},
+	})
+	if empty.status != http.StatusOK || len(empty.items()) != 1 {
+		t.Fatalf("is_empty matched %d records: %s", len(empty.items()), empty.raw)
+	}
+}
+
+func TestLookupFilterMatchesAMultiValueRelation(t *testing.T) {
+	h, f := newLookupFixture(t)
+	lookup := h.addLookupField(f, "deal names", f.duplexField, f.titleField)
+	title := h.primaryField(f.tenant, f.admin, f.targetTable)
+	other := h.mustCreate(f.targetTable, f.tenant, f.admin, map[string]any{title.ID: "Globex"})["id"].(string)
+	both := h.mustCreate(f.sourceTable, f.tenant, f.admin, map[string]any{
+		f.duplexField: []string{f.targetID, other},
+	})["id"].(string)
+	h.mustCreate(f.sourceTable, f.tenant, f.admin, map[string]any{f.duplexField: []string{other}})
+
+	res := h.queryRecords(f.sourceTable, f.tenant, f.admin, map[string]any{
+		"filter": map[string]any{"field": lookup.ID, "op": "eq", "value": f.targetTitle},
+	})
+	if res.status != http.StatusOK || len(res.items()) != 1 {
+		t.Fatalf("multi-value lookup filter: %d %d items: %s", res.status, len(res.items()), res.raw)
+	}
+	if res.item(0)["id"] != both {
+		t.Fatalf("matched %v, want the record holding both targets", res.item(0)["id"])
+	}
+}
+
+func TestLookupFilterRespectsTheTargetRowPredicate(t *testing.T) {
+	h, f := newLookupFixture(t)
+	lookup := h.addLookupField(f, "customer name", f.linkField, f.titleField)
+	h.mustCreate(f.sourceTable, f.tenant, f.admin, map[string]any{f.linkField: f.targetID})
+	reader := h.user(f.tenant, "reader")
+	h.scopedRole(f.tenant, f.admin, f.appID, f.sourceTable, reader,
+		map[string][]string{"record": {"read"}}, nil, nil)
+	// The caller may read the target table, but not the target row.
+	h.scopedRole(f.tenant, f.admin, f.appID, f.targetTable, reader,
+		map[string][]string{"record": {"read"}},
+		map[string]any{"field": f.titleField, "op": "neq", "value": f.targetTitle}, nil)
+
+	res := h.queryRecords(f.sourceTable, f.tenant, reader, map[string]any{
+		"filter": map[string]any{"field": lookup.ID, "op": "eq", "value": f.targetTitle},
+	})
+	if res.status != http.StatusOK {
+		t.Fatalf("query: %d %s", res.status, res.raw)
+	}
+	if len(res.items()) != 0 {
+		t.Fatalf("a target row outside the predicate must not match: %s", res.raw)
+	}
+
+	empty := h.queryRecords(f.sourceTable, f.tenant, reader, map[string]any{
+		"filter": map[string]any{"field": lookup.ID, "op": "is_empty"},
+	})
+	if empty.status != http.StatusOK || len(empty.items()) != 1 {
+		t.Fatalf("an invisible target row leaves the lookup empty: %d %d items: %s",
+			empty.status, len(empty.items()), empty.raw)
+	}
+}
+
+func TestSortingByLookupIsRejected(t *testing.T) {
+	h, f := newLookupFixture(t)
+	lookup := h.addLookupField(f, "customer name", f.linkField, f.titleField)
+	res := h.queryRecords(f.sourceTable, f.tenant, f.admin, map[string]any{
+		"sort": []map[string]any{{"field": lookup.ID, "direction": "asc"}},
+	})
+	if res.status != http.StatusUnprocessableEntity || res.code() != "validation.sort_not_supported" {
+		t.Fatalf("status/code = %d %q: %s", res.status, res.code(), res.raw)
+	}
+	if field, _ := res.details()["field"].(string); field != lookup.ID {
+		t.Fatalf("details.field = %v, want %q", res.details()["field"], lookup.ID)
+	}
+}
+
+func TestAggregatingALookupIsRejected(t *testing.T) {
+	h, f := newLookupFixture(t)
+	lookup := h.addLookupField(f, "customer name", f.linkField, f.titleField)
+	group := h.post("/v1/tables/"+f.sourceTable+"/records:aggregate", map[string]any{
+		"group_by": []string{lookup.ID},
+		"metrics":  []map[string]any{{"fn": "count"}},
+	}, f.tenant, f.admin)
+	if group.status != http.StatusUnprocessableEntity || group.code() != "validation.aggregate_not_supported" {
+		t.Fatalf("group_by status/code = %d %q: %s", group.status, group.code(), group.raw)
+	}
+	metric := h.post("/v1/tables/"+f.sourceTable+"/records:aggregate", map[string]any{
+		"metrics": []map[string]any{{"field": lookup.ID, "fn": "count"}},
+	}, f.tenant, f.admin)
+	if metric.status != http.StatusUnprocessableEntity || metric.code() != "validation.aggregate_not_supported" {
+		t.Fatalf("metric status/code = %d %q: %s", metric.status, metric.code(), metric.raw)
+	}
+}
