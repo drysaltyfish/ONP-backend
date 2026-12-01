@@ -44,8 +44,8 @@ const (
 
 	KeyAuditRetentionDays   = "audit.retention_days"
 	KeyHistoryRetentionDays = "history.retention_days"
-	KeyRequestTimeout     = "request.timeout_seconds"
-	KeyAppCreatePolicy    = "app.create_policy"
+	KeyRequestTimeout       = "request.timeout_seconds"
+	KeyAppCreatePolicy      = "app.create_policy"
 )
 
 // FeatureKey is the configuration key behind a feature switch.

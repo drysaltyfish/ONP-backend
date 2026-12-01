@@ -72,6 +72,23 @@ func Run() error {
 		}
 	}()
 
+	go func() {
+		// Operation-log retention (history.retention_days). The record write
+		// path only appends; this loop is the single place the log is trimmed.
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			if _, err := rt.Records.PurgeOperations(ctx); err != nil && ctx.Err() == nil {
+				log.WarnContext(ctx, "operation retention purge failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
 	if migrationErr == nil {
 		if _, berr := rt.Identity.Bootstrap(ctx, cfg.BootstrapUsername, cfg.BootstrapEmail, cfg.BootstrapPassword); berr != nil {
 			return berr
