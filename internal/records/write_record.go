@@ -115,6 +115,20 @@ func (sess *writeSession) apply(ctx context.Context, req writeRequest) (writeRes
 	single := req.Cell
 	creating := req.RecordID == ""
 
+	// 1. A duplicated client operation replays the committed write. The lookup
+	// runs inside the transaction, after the table row lock, so two deliveries of
+	// one client operation are serialized by that lock and the second one finds
+	// the first instead of colliding on the unique index of the operation log.
+	if single != nil && single.ClientOpID != "" && !preview {
+		previous, found, err := operationByClientOp(ctx, sess.q, sess.table.ID, sess.sub.UserID, single.ClientOpID)
+		if err != nil {
+			return out, err
+		}
+		if found {
+			out.Duplicate = &previous
+			return out, nil
+		}
+	}
 	if single != nil {
 		if err := sess.checkCellField(single.FieldID); err != nil {
 			return out, err
