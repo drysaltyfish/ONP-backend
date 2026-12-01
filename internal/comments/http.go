@@ -1,0 +1,28 @@
+package comments
+
+import (
+	"net/http"
+
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
+)
+
+// Routes describes the comment endpoints. Every path is relative to the
+// version prefix; the record id alone is enough because the table and the
+// application are resolved from the record.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Post("/records/{record_id}/comments", httpx.Endpoint(s.handleCreate)),
+	}
+}
+
+func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	var in CreateInput
+	if err := httpx.Decode(w, r, &in); err != nil {
+		return httpx.Result{}, err
+	}
+	comment, err := s.Create(r.Context(), httpx.PathParam(r, "record_id"), in)
+	if err != nil {
+		return httpx.Result{}, err
+	}
+	return httpx.Result{Status: http.StatusCreated, Body: comment}, nil
+}
