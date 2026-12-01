@@ -56,15 +56,18 @@ func appsByIDs(ctx context.Context, q db.Querier, tenantID string, ids []string,
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]App, 0, len(ids))
-	for rows.Next() {
-		app, err := scanApp(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, app)
+	out, err := db.Collect(rows, func(r pgx.Rows) (App, error) {
+		return scanApp(r)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+
+	if out == nil {
+		out = make([]App, 0, len(ids))
+	}
+
+	return out, nil
 }
 
 func countAppsByIDs(ctx context.Context, q db.Querier, tenantID string, ids []string) (int, error) {
@@ -112,15 +115,16 @@ func expiredAppIDs(ctx context.Context, q db.Querier, cutoff time.Time) ([]strin
 		return nil, err
 	}
 	defer rows.Close()
-	var ids []string
-	for rows.Next() {
+	ids, err := db.Collect(rows, func(r pgx.Rows) (string, error) {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
+		err := r.Scan(&id)
+		return id, err
+	})
+	if err != nil {
+		return nil, err
 	}
-	return ids, rows.Err()
+
+	return ids, nil
 }
 
 func deleteAppRow(ctx context.Context, q db.Querier, appID string) error {

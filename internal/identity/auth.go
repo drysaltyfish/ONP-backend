@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/clock"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -140,12 +140,13 @@ func (a *Authenticator) snapshot(ctx context.Context, userID string) (sessionEnt
 func (a *Authenticator) load(ctx context.Context, userID string) (sessionEntry, error) {
 	entry := sessionEntry{UserID: userID, LoadedAt: a.clock.Now()}
 	u, err := a.store.User(ctx, a.pool, userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		entry.Missing = true
+		return entry, nil
+	}
+	u, err = db.One("user", u, err)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			entry.Missing = true
-			return entry, nil
-		}
-		return sessionEntry{}, errs.Internal(err)
+		return sessionEntry{}, err
 	}
 	entry.TenantID = u.TenantID
 	entry.Scopes = u.Scopes
@@ -153,12 +154,13 @@ func (a *Authenticator) load(ctx context.Context, userID string) (sessionEntry, 
 	entry.Status = u.Status
 	if u.TenantID != nil {
 		t, err := a.store.Tenant(ctx, a.pool, *u.TenantID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			entry.Missing = true
+			return entry, nil
+		}
+		t, err = db.One("tenant", t, err)
 		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				entry.Missing = true
-				return entry, nil
-			}
-			return sessionEntry{}, errs.Internal(err)
+			return sessionEntry{}, err
 		}
 		entry.TenantStatus = t.Status
 	}

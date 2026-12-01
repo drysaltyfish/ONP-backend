@@ -28,9 +28,10 @@ type conversionResult struct {
 // definition. It never writes: the caller reports the conflicts or applies the
 // result inside its transaction.
 func (s *Service) convertFieldValues(ctx context.Context, q db.Querier, current, target Field) (conversionResult, error) {
-	stored, err := recordsWithField(ctx, q, current.TableID, current.ID)
+	raw, rawErr := recordsWithField(ctx, q, current.TableID, current.ID)
+	stored, err := db.One("field", raw, rawErr)
 	if err != nil {
-		return conversionResult{}, errs.Internal(err)
+		return conversionResult{}, err
 	}
 	options := make([]fieldtype.Option, len(target.Options))
 	copy(options, target.Options)
@@ -166,9 +167,10 @@ func uniqueText(value any) (string, bool) {
 // duplicate normalized values with the first conflicting record IDs and then
 // inserts one row per non-empty value.
 func (s *Service) rebuildUniqueValues(ctx context.Context, q db.Querier, field Field) error {
-	stored, err := recordsWithFieldActive(ctx, q, field.TableID, field.ID)
+	raw, rawErr := recordsWithFieldActive(ctx, q, field.TableID, field.ID)
+	stored, err := db.One("field", raw, rawErr)
 	if err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	grouped := make(map[string][]string, len(stored))
 	for _, value := range stored {
@@ -200,14 +202,14 @@ func (s *Service) rebuildUniqueValues(ctx context.Context, q db.Querier, field F
 		return errDuplicateValue(field.ID, conflicts)
 	}
 	if err := DeleteUniqueValuesForField(ctx, q, field.TableID, field.ID); err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	for canonical, recordIDs := range grouped {
 		if _, err := InsertUniqueValue(ctx, q, UniqueValue{
 			TenantID: field.TenantID, TableID: field.TableID, FieldID: field.ID,
 			RecordID: recordIDs[0], Value: canonical,
 		}); err != nil {
-			return errs.Internal(err)
+			return err
 		}
 	}
 	return nil
