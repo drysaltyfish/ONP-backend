@@ -27,6 +27,7 @@ func TestRegistryDefaults(t *testing.T) {
 		{"limit.rate_user", int64(20)},
 		{"limit.import_file_bytes", int64(52_428_800)},
 		{"limit.import_rows", int64(100_000)},
+		{"limit.mentions_per_comment", int64(50)},
 		{"collab.message_bytes", int64(65_536)},
 		{"collab.inbound_per_second", int64(50)},
 		{"collab.queue_messages", int64(256)},

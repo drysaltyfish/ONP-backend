@@ -161,7 +161,53 @@ _Avoid_: 索引版本、分析器、词表
 代码标识：view_subjects(subject_type, subject_id)。
 _Avoid_: 白名单成员、共享对象、协作者
 
+**评论（Comment）**：
+记录或单元格上的一条讨论，可带一层线程回复与解决标记；评论是讨论而不是数据写入——不改变记录 `version`、
+不写 `operations`、不推进表 `seq`。
+代码标识：`comments` 表与 `internal/comments` 包；动作族 `comment:create`（发表/回复）与 `comment:manage`
+（改删任意评论、解决任意线程）。
+_Avoid_: 留言、备注、annotation
+
+**通知（Notification）**：
+投递给某个主体的站内消息，来源是评论里的 @提及；只投递给对目标记录有读权限的主体。本人收件箱用
+`GET /v1/notifications` 读取（offset 分页，`unread_only` 时 `total` 即未读数），`POST /v1/notifications:read`
+幂等标记已读；订阅与 Webhook 仍属 M4（F-CLB-006）。
+代码标识：`notifications` 表与 `internal/notifications` 包。
+_Avoid_: 消息、推送、提醒
+
+**提及（Mention）**：
+评论正文里对用户或用户组的结构化引用（请求体 `mentions[]`）；组按成员展开、逐人判权，额度按**解析成本**
+计（给出的 ID 数 + 群组展开出的成员数），上限是 `limit.mentions_per_comment`（默认 50），超限 422
+`limit.mention_count_exceeded` 且被拒请求不落任何行。
+代码标识：`mentions` 表与 `internal/comments/mentions.go`。
+_Avoid_: @、引用、tag
+
+**表单（Form）**：
+视图的一种呈现类型：把记录字段排成可填写的表单项并控制可见与必填；配置是视图配置的一个区段，公开提交
+端点属 M3。
+代码标识：`views.FormConfig`、`views` 包 `config.go` 里的 `"form"` 视图类型。
+_Avoid_: 问卷、填报表、收集表
+
+**共享令牌（Share Token）**：
+绑定到一个 `restricted` 视图的短期访问凭证：只存哈希、明文仅在创建响应出现一次、可撤销，且仍然需要登录
+——令牌只解锁视图，不放宽记录与字段权限。
+代码标识：`view_share_tokens` 表与 `views.DefaultShareTokenTTL`（30 天）。
+_Avoid_: 分享链接、公开链接、越权凭证
+
+**在线状态（Presence）**：
+协同通道里广播的瞬时成员状态（在线成员、正在编辑的单元格、光标位置）；不落库、不进入审计，高频变化按
+节流合并而非逐条转发。
+代码标识：`collab.FramePresence`（帧类型 `presence`）。
+_Avoid_: 心跳、在线列表、光标同步
+
+**抑制广播（Suppressed Broadcast）**：
+一次批量写入（导入、表级恢复）把逐条操作的广播状态置为抑制：操作照常落库并为历史与审计所见，但不逐条
+广播，提交后只发一条摘要帧（如 `table_changed{reason:"restore"}`），客户端据此整体刷新。
+代码标识：`records.BroadcastSuppressed`（落库为 `operations.broadcast_status`）。
+_Avoid_: 静默写入、不广播、批量跳过
+
 **行谓词语义（Row Predicate Semantics）**：
 一条存储的行谓词在「字段类型 × 算子 × 比较值」上「是否接受、如何判定、比较值如何规范化」的唯一答案。读路径把它编译成 SQL、写路径在进程内求值，两边是同一张语义表的两个 adapter，新增算子只改语义表与字段类型声明；谓词无法求值时两条路径都按「无行命中」处理，绝不放宽。零值表示「不设限」而不是「全放行」，消费点用 `Restricts()` 显式区分。
 代码标识：`records.RowPredicate`、`records.Resolve`、`records.NormalizeOperand`、`records.MatchCell`（进程内 adapter）、`query.compileLeaf`（SQL adapter）、`query.GroupableType`（分组白名单唯一来源）。
 _Avoid_: 过滤器实现两份、进程内谓词副本、全放行零值
+

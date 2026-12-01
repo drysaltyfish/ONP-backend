@@ -7,7 +7,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
-	"github.com/bitnp/onp-backend/internal/records"
 )
 
 // Routes describes the view endpoints. Every path is relative to the version
@@ -31,22 +30,6 @@ func (s *Service) Routes() []httpx.Route {
 		httpx.Delete("/views/{view_id}/sharing/tokens/{token_id}", httpx.Endpoint(s.handleRevokeShareToken)),
 		httpx.Get("/shared/views/{token}/records", httpx.Endpoint(s.handleSharedRecords)),
 	}
-}
-
-// viewRecordsResponse is the view read envelope: the shared page plus the group
-// summary of a grouped view and the warnings of a stored configuration member
-// that was ignored. The page members are promoted, so the JSON stays flat:
-// items, total while paging by offset, next_cursor while another page exists,
-// groups while the view groups, warnings when there is one.
-type viewRecordsResponse struct {
-	pagination.Page[records.Record]
-	// Groups is the group summary of a grouped read, in the same order as the
-	// first appearance of each group key in items. Absent when the view does not
-	// group.
-	Groups []Group `json:"groups,omitempty"`
-	// GroupsTruncated reports a summary cut at the aggregate bucket limit.
-	GroupsTruncated bool      `json:"groups_truncated,omitempty"`
-	Warnings        []Warning `json:"warnings,omitempty"`
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -109,16 +92,9 @@ func (s *Service) handleRecords(w http.ResponseWriter, r *http.Request) (httpx.R
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	page, err := s.Records(r.Context(), httpx.PathParam(r, "view_id"), PageParams{
-		Limit: both.Limit, Offset: both.OffsetPointer(), Cursor: both.Cursor,
-	})
+	page, err := s.Records(r.Context(), httpx.PathParam(r, "view_id"), both.Form())
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: viewRecordsResponse{
-		Page:            pagination.NewBothPage(page.Items, page.Total, page.NextCursor),
-		Groups:          page.Groups,
-		GroupsTruncated: page.GroupsTruncated,
-		Warnings:        page.Warnings,
-	}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: page}, nil
 }
