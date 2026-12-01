@@ -3,6 +3,7 @@ package idgen
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"sync"
 
 	"github.com/oklog/ulid/v2"
@@ -64,8 +65,15 @@ func Valid(value string) bool {
 	return err == nil
 }
 
-// Fixed returns IDs from a sequence; the fallback is a stable prefix so
-// tests remain readable while still unique.
+// fixedFallbackPrefix is the ULID-shaped prefix of the synthesised IDs: four
+// Crockford characters, so a fallback id has the 26 characters every id this
+// package mints has.
+const fixedFallbackPrefix = "01HX"
+
+// Fixed returns IDs from a sequence. The seeded ids are returned in order and
+// the remaining ones are synthesised from a stable prefix and a strictly
+// increasing call counter, so tests stay readable without two objects ever
+// sharing an id.
 type Fixed struct {
 	mu   sync.Mutex
 	next int
@@ -82,8 +90,12 @@ func (f *Fixed) New() string {
 		f.next++
 		return id
 	}
+	// The counter is never taken modulo anything: %022d pads the strictly
+	// increasing call number to the 22 characters a ULID has after its
+	// 4-character prefix. A modulo would repeat the last ten fallbacks, which
+	// is what a test that seeds one id and mints a dozen objects did.
 	f.next++
-	return "01HX00000000000000000000" + string(rune('0'+f.next%10))
+	return fmt.Sprintf("%s%022d", fixedFallbackPrefix, f.next)
 }
 
 // RandomToken returns a URL-safe random token.
