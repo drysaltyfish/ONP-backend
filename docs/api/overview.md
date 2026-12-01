@@ -38,9 +38,11 @@ curl -s -X POST http://127.0.0.1:8080/v1/auth/login \
 
 | 形态 | 资源 | 请求 | 响应 |
 |---|---|---|---|
-| offset | apps、tables、fields、users、groups、tenants、roles、role-bindings | `?offset=&limit=` | `items` + `total` |
+| offset | apps、tables、fields、users、groups、tenants、roles、role-bindings、comments、table history、imports、exports、notifications、jobs | `?offset=&limit=` | `items` + `total` |
 | both | records、records:query、view records、admin/audit、admin/alerts | `?offset=&limit=` 或 `?cursor=&limit=` | `items` + `total`/`next_cursor` |
-| none | 其余列表 | 仅 `limit`（若有） | 无翻页游标 |
+| none | 其余端点（含 `records:search`、`records:aggregate`、记录级 history、单资源 GET） | 仅 `limit`（若有） | 无翻页游标 |
+
+分组视图（`config.group` 非空）只支持 offset：带 `cursor` 返回 422 `pagination.cursor_unsupported`。
 
 - `limit` 默认 100、上限 1000；租户覆盖只许下调。
 - offset-only 资源收到 `cursor` 返回 422 `pagination.cursor_unsupported`；both 资源同时给 `offset` 与 `cursor` 返回 422 `validation.invalid`。
@@ -56,7 +58,9 @@ curl -s -X POST http://127.0.0.1:8080/v1/auth/login \
 
 ## 7. 索引
 
-- [openapi.yaml](openapi.yaml)：完整 REST 契约（158 operations，含 `x-milestone`/`x-pagination`）。
+- [openapi.yaml](openapi.yaml)：完整 REST 契约（115 paths / 168 operations，含 `x-milestone`/`x-pagination`；M2 起没有 `x-reason` 残留）。
 - [routes.md](routes.md)：不参与 REST 差集的端点（协同、健康探针）与尾斜杠约定。
 - [collab-protocol.md](collab-protocol.md)：WebSocket 协议。
 - [docs/records.md](../records.md)、[docs/queries.md](../queries.md)、[docs/views.md](../views.md)：写入与读取语义。
+- [docs/comments.md](../comments.md)、[docs/crdt.md](../crdt.md)、[docs/lookup.md](../lookup.md)、[docs/search.md](../search.md)：M2 协作与检索。
+- [docs/imports-exports.md](../imports-exports.md)、[docs/jobs.md](../jobs.md)：数据进出与异步任务/产物。

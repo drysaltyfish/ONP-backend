@@ -7,7 +7,7 @@
 - 单一 Go 二进制 + PostgreSQL 16；无独立消息队列、无缓存服务、无前端。
 - 服务端权威：所有写入、权限判定、序号推进都在服务端与同一事务内完成。
 - 多租户：`tenant_id` 是数据与权限的硬边界；平台管理员可跨租户，但写入仍留审计。
-- M1 只做数据内核与实时协同；工作流、仪表盘、AI、页面、OIDC 等见 [FEATURES.md](FEATURES.md) 的里程碑矩阵。
+- M1 交付数据内核与实时协同，M2 交付呈现与协作（多视图、评论与历史、数据进出、关系与检索、字符级 CRDT）；工作流、仪表盘、AI、页面、OIDC 等见 [FEATURES.md](FEATURES.md) 的里程碑矩阵。
 
 ## 2. 技术栈
 
@@ -20,6 +20,10 @@
 | 协同 | gorilla/websocket | 单实例广播；事件总线用 `LISTEN/NOTIFY` |
 | 认证 | JWT + bcrypt | access/refresh 轮换、重放吊销、授权纪元 |
 | 可观测 | log/slog | 结构化 JSON 日志 + request_id + 告警事件 |
+| 文本协同 | reearth/ygo（仅 `crdt`） | Yjs V1/V2 update 线格式，纯 Go 无 CGO |
+| 分词 | go-ego/gse + PG `simple` tsvector | 中文分词在 Go 侧，索引是 `to_tsvector('simple', tokens)` 的 GIN 表达式索引 |
+| 表格文件 | xuri/excelize v2 | 流式读写；数字与日期保持原生类型 |
+| 任务 | 自建 `platform/jobs` | worker 池 + 租约 + 本地磁盘产物，无外部队列 |
 | 测试 | embedded-postgres | 每个测试进程内起临时库，无外部依赖 |
 
 ## 3. 运行时装配
@@ -31,6 +35,9 @@ cmd/onp/main.go
        ├─ db.Open(ctx, DATABASE_URL)       连接池（20 连接）
        ├─ db.Migrate(ctx, pool)            迁移随启动执行（失败不退出，readiness 503）
        ├─ app.Build(ctx, app.Deps{...})    唯一装配根：服务、事件总线、审计、认证器、路由表
+       ├─ Bus.Start / Audit.Start / Config.Start
+       ├─ Jobs.Start                        任务 worker 池 + 租约维护
+       ├─ 后台循环                          数据保留清理、关系边修复、操作日志清理（每日）
        ├─ identity.Bootstrap(...)          幂等创建平台管理员
        ├─ server.New(server.Deps{...})     中间件链 + /v1 路由 + 探针
        ├─ ListenAndServe
@@ -65,6 +72,13 @@ cmd/onp/main.go
 
 协同通道（`GET /v1/collab`）走单独的 WebSocket 生命周期，不套请求超时；握手自行认证。
 
+**两个白名单例外**（登记在 [routes.md](docs/api/routes.md) 与 [http-layer](docs/agents/http-layer.md)）：
+
+- `POST /v1/tables/{table_id}/imports` 是 multipart：挂独立子路由、跳过 `RequireJSON`，但认证、授权、限流、租户判定与体积上限（`limit.import_file_bytes`）照旧；解码由 io 切片自己做。
+- `GET /v1/artifacts/{artifact_id}/content` 是流式下载：鉴权与租户/归属校验在写第一个字节之前完成，之后直接流式复制，不经过 JSON 信封。
+
+**异步分支**：导入、导出、表级恢复、搜索重建、审计异步导出都先落一条 `jobs` 记录并返回 202，worker 从租约队列里取；进度、取消、重试、过期与产物下载只有一套端点（`/v1/jobs/*`、`/v1/artifacts/*`）。
+
 ## 5. 模块职责
 
 | 包 | 职责 | 关键不变量 |
@@ -76,10 +90,17 @@ cmd/onp/main.go
 | `internal/records` | 记录写入、批量、逐单元格、序号与广播 | 表序号单调无空洞；审计同事务；乐观锁 `version` |
 | `internal/query` | 读取、筛选 DSL、排序、分页、字段裁剪 | 行谓词强制注入；只读快照入口 |
 | `internal/views` | 视图定义与视图取数 | 每表至少一个视图；权限与字段可见集取交集 |
-| `internal/collab` | WebSocket 会话、广播、合并、补齐、presence | 服务端权威；背压可丢弃并告警 |
+| `internal/collab` | WebSocket 会话、广播、合并、补齐、presence、视图配置帧 | 服务端权威；背压可丢弃并告警 |
+| `internal/crdt` | 单元格级 Yjs 文档封装（ygo） | 一个 `(record, field)` 一个文档；渲染文本写入 `records.data` |
+| `internal/comments` | 评论、回复串、解决标记、软删、@提及 | 客户端不可自增评论数；提及不越权 |
+| `internal/notifications` | 通知收件箱与已读 | 只投递给对目标有读权限的主体 |
+| `internal/io` | CSV/JSON/xlsx 导入导出、干跑报告、任务适配 | 导入整次单事务；导出走视图 mask 与行谓词 |
+| `internal/search` | 分词、索引、模型自检与重建 | 索引只从渲染文本派生；模型不一致 409 |
+| `internal/link` | 关联字段、双向关联镜像、查找引用、边修复 | 边表是事实源；jsonb 关联值是派生 |
 | `internal/audit` | 审计写入、告警聚合与持久化 | 审计与业务同事务；action 注册表 + `AllowSystem` |
-| `internal/link` | 单向关联字段 | 目标校验；悬空引用保留摘要不可用 |
+| `internal/link` | 关联字段（单向/双向）、查找引用、边表修复 | 边表是关系事实源；lookup 只一跳、只读 |
 | `internal/fieldtype` | 字段类型、校验、转换 | 类型白名单；精确小数（UseNumber） |
+| `internal/platform/jobs` | 任务状态机、租约、worker 池、产物存储与过期 | 任务状态不代替业务事实；产物路径只由服务端 ID 组成 |
 | `internal/platform/*` | httpx、db、errs、pagination、events、idempotency、config、server 等 | 每个能力只有一个入口，见 [docs/agents/](docs/agents/) |
 
 ## 6. 数据与存储
@@ -89,6 +110,19 @@ cmd/onp/main.go
 - 协同操作写入 `operations`，表内 `seq` 单调递增；断线补齐依赖序号与保留窗口。
 - 审计 `audit_logs` 只追加；告警 `alerts` 支持聚合与确认。
 - 迁移随启动执行，失败时 liveness 仍 200、readiness 503，避免无谓重启。
+
+**M2 新增的存储与事实源**：
+
+| 对象 | 作用 | 事实源/派生 |
+|---|---|---|
+| `record_links` | 关系边（唯一事实源） | 事实源；`records.data` 的关联值是派生快照（[ADR-0011](docs/adr/0011-record-links-source-of-truth.md)） |
+| `text_crdt` + `text_crdt_updates` | 文本快照与增量 | 事实源；`records.data` 的文本是渲染快照（[ADR-0009](docs/adr/0009-character-crdt-with-ygo.md)） |
+| `record_search` | 分词后的检索行 + GIN 表达式索引 | 派生（来自渲染文本，[ADR-0013](docs/adr/0013-search-tokenizer-model.md)） |
+| `jobs` + `job_artifacts` | 异步任务与产物元数据 | 运维事实（[ADR-0008](docs/adr/0008-async-jobs-and-artifacts.md)） |
+| `comments` / `notifications` / `mentions` | 讨论与提及投递 | 业务事实（不进 `operations`、不推进表 `seq`） |
+| `view_subjects` / `view_share_tokens` | 视图主体白名单与共享令牌哈希 | 业务事实（令牌只存哈希） |
+
+不变量：表 `seq` 只由记录写入推进；视图配置不写 `operations`；派生数据都能从事实源重建。
 
 更细的模型与写入语义：[docs/data-model.md](docs/data-model.md)、[docs/records.md](docs/records.md)、[docs/queries.md](docs/queries.md)。
 
@@ -103,6 +137,12 @@ cmd/onp/main.go
 | [0005](docs/adr/0005-signed-keyset-cursor.md) | 游标经 HMAC 签名，绑定表与排序 |
 | [0006](docs/adr/0006-route-registry-source-of-truth.md) | 路由注册表是挂载与规格的单一事实来源 |
 | [0007](docs/adr/0007-pagination-shape.md) | 分页形态按资源声明，类型上禁止静默忽略 |
+| [0008](docs/adr/0008-async-jobs-and-artifacts.md) | 异步任务与产物存储是数据进出的唯一基座 |
+| [0009](docs/adr/0009-character-crdt-with-ygo.md) | 字符级协同文本用 ygo，单元格是文档粒度 |
+| [0010](docs/adr/0010-lookup-single-hop.md) | 查找引用单跳求值，值不落库 |
+| [0011](docs/adr/0011-record-links-source-of-truth.md) | `record_links` 是关系唯一事实源，jsonb 关联值是派生快照 |
+| [0012](docs/adr/0012-history-retention-and-restore.md) | 变更历史来自 `operations`，恢复是一次新的写入 |
+| [0013](docs/adr/0013-search-tokenizer-model.md) | 全表搜索用 gse 分词 + `simple` tsvector，不依赖扩展 |
 
 ## 8. 工程约定（横切）
 
@@ -130,10 +170,10 @@ cmd/onp/main.go
 
 ## 10. 已知边界
 
-- 协同合并为 LWW/段落级，不是字符级 CRDT。
-- 审计导出只有同步 CSV；异步导出属 M2。
-- 无内置 UI；无 OIDC（M5）；无跨区域复制。
-- 详细清单与验收证据：[docs/m1-acceptance.md](docs/m1-acceptance.md)。
+- 协同广播、限流、判定缓存、任务 worker 与产物存储都是单实例实现；水平扩容需要共享发布者、共享限流/缓存与对象存储。
+- 字符级 CRDT 只在同一进程内按单元格串行；降级路径（缺基线、状态损坏、与渲染值分歧）回落段落级三段合并并告警。
+- 公开表单提交、完整通知中心、工作流、仪表盘、公式引擎、附件字段、AI、页面、OIDC 属 M3–M5。
+- 详细清单与验收证据：[docs/m2-acceptance.md](docs/m2-acceptance.md)（M2）、[docs/m1-acceptance.md](docs/m1-acceptance.md)（M1）。
 
 ## 11. 代码地图
 
@@ -142,7 +182,9 @@ cmd/onp/                进程入口（仅调用 app.Run）
 internal/app/           装配根 Build/Run、路由汇总、端到端用例
 internal/platform/      平台层（无业务语义）
   httpx/  db/  errs/  pagination/  events/  idempotency/  server/  config/  reqctx/  ports/
-internal/<slice>/       业务切片（identity/policy/data/records/query/views/collab/audit/configsvc/link/fieldtype）
+internal/<slice>/       业务切片（identity/policy/data/records/query/views/collab/comments/
+                        notifications/io/search/link/crdt/audit/configsvc/fieldtype）
+internal/platform/jobs/ 异步任务与产物基座（worker 池、租约、过期）
 docs/  scripts/  .github/
 ```
 
