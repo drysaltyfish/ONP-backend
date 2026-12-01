@@ -187,6 +187,11 @@ def check_docs():
     for path in doc_files():
         checked += 1
         text = path.read_text(encoding='utf-8')
+        # Code is not a link target: a Go signature such as
+        # `pagination.Slice[T](items, Form)` contains ]( in an inline span, and
+        # fenced examples contain them too. Strip both before scanning.
+        text = re.sub(r'```.*?```', '', text, flags=re.S)
+        text = re.sub(r'`[^`]*`', '', text)
         for match in re.finditer(r'\]\(([^)\s]+)', text):
             target = match.group(1)
             if target.startswith(('http://', 'https://', 'mailto:', '#')):
@@ -213,7 +218,6 @@ BARE_HANDLER_ALLOWED = (
     'internal/platform/idempotency/',
     'internal/testutil/',
     'internal/configsvc/ratelimit.go',
-    'internal/configsvc/features.go',
 )
 
 # A pagination.Page is produced by pagination's constructors; a slice that
@@ -281,6 +285,69 @@ def check_structural(prod, tests):
               % sum(1 for sites in per_file_kind.values() if len(sites) > 1))
 
 
+
+# --- pagination shapes -----------------------------------------------------
+# pagination owns both shapes of a paginated list: Form on the way in and
+# Page[T] on the way out. Before refactor-07 every slice kept its own copy (four
+# PageParams, audit.Page, audit.AlertPage) and the name enumeration above could
+# not see a fifth one under a new name. These checks are structural: they read
+# the declarations instead of a fixed list of names.
+
+def struct_blocks(paths):
+    """Yield (path, line number, type name, body lines) per `type X struct {`."""
+    for path in paths:
+        lines = path.read_text(encoding='utf-8').splitlines()
+        index = 0
+        while index < len(lines):
+            opened = re.match(r'^type (\w+) struct \{\s*$', lines[index])
+            if not opened:
+                index += 1
+                continue
+            start = index
+            body = []
+            index += 1
+            while index < len(lines) and not lines[index].startswith('}'):
+                body.append(lines[index])
+                index += 1
+            index += 1
+            yield path, start + 1, opened.group(1), body
+
+
+def carries(tags, wire_name):
+    return re.search(r'`json:"' + wire_name + r'(?:,[^"]*)?"`', tags) is not None
+
+
+def check_pagination_shapes(prod):
+    """Fail when a package declares its own paging request or response shape.
+
+    A duplicate is found by shape, not by name: the gate that enumerated
+    wrapper names let a new copy through, so the response check looks for the
+    envelope's three wire members (items, total, next_cursor) under any type
+    name, and the request check refuses the PageParams name outright.
+    """
+    forms = []
+    envelopes = []
+    for path, lineno, name, body in struct_blocks(prod):
+        relative = rel(path)
+        if relative.startswith('internal/platform/pagination/'):
+            continue
+        if name == 'PageParams':
+            forms.append((path, lineno, 'type PageParams struct'))
+            continue
+        tags = '\n'.join(body)
+        if carries(tags, 'items') and carries(tags, 'total') and carries(tags, 'next_cursor'):
+            envelopes.append((path, lineno, 'type %s struct' % name))
+    if forms:
+        fail('no-pagination-form-copies',
+             'services take pagination.Form; no package may declare PageParams', forms)
+    else:
+        print('ok   no-pagination-form-copies')
+    if envelopes:
+        fail('no-pagination-envelope-copies',
+             'services return pagination.Page[T]; no package may declare the envelope again', envelopes)
+    else:
+        print('ok   no-pagination-envelope-copies')
+
 def main():
     check_docs()
     check_file_length()
@@ -291,6 +358,7 @@ def main():
     expect_none('no-ad-hoc-decoders', r'func decodeBody\(|func decodeQuery\(', prod)
     expect_none('no-legacy-pagination', r'pagination\.Parse\(|pagination\.Params', prod)
     expect_none('no-response-wrappers', r'type (pageResponse|appListResponse|tableListResponse|fieldListResponse|viewListResponse|usersResponse|rolesResponse) struct', prod)
+    check_pagination_shapes(prod)
     expect_none('no-duplicated-db-helpers', r'func uniqueConstraint\(|func isNoRows\(', prod)
     expect_none('no-service-mount', r'func \(s \*Service\) Mount\(|func \(s \*Service\) PublicPaths\(', prod)
     expect_none('no-audit-helpers', r'func \(s \*Service\) auditEvent|s\.audit\.Record\(', prod)

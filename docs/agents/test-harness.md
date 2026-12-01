@@ -5,12 +5,13 @@
 ## 1. 装配来源
 
 - 服务装配只有一个来源：`app.Build(ctx, app.Deps) (*app.Runtime, error)`。测试调同一个函数，禁止在测试里重写构造链。
-- `Build` 只装配服务，不组装路由。测试用 `server.New` 组路由，中间件链与生产一致（含限流），后台循环（bus、audit、config）也随之启动。
-- 认证差异落在 `server.New` 的 Authenticator 参数上，不落在路由或中间件上。
+- `Build` 只装配服务，不组装路由。HTTP 面只有一个组装点：`app.Serve(rt, cfg, log, authenticator)` —— 探针、中间件链（request id → recover → access log → timeout → body 默认 → 认证 → 限流 → 幂等）、公开路径与路由表都在这里。`app.Run` 与 `testutil` 都调它，测试只替换 authenticator，不复制中间件链。
+- 后台循环由 `Runtime.Start(ctx)` / `Runtime.Close()` 成对管理：`Close` 收回 Build 创建的全部资源（Event Bus、audit 消费者、config reconciler、job worker、collab 会话），调用点不再各自 defer。各组件自带关闭守卫，未启动的图与重复 `Close` 都安全。
 
 ## 2. Stack
 
-- `testutil.NewStack(t)` 提供 `Pool`、`Runtime`、`Server`、`Client()`；所有清理走 `t.Cleanup`。构造器不能叫 `Stack`：Go 同一包不允许同名类型与函数。
+- `testutil.NewStack(t)` 提供 `Pool`、`Runtime`、`Server`、`Client()`；所有清理走 `t.Cleanup`，退出时只调一次 `Runtime.Close()`。构造器不能叫 `Stack`：Go 同一包不允许同名类型与函数。
+- **Stack 只替换 authenticator，不复制中间件链**：`Server` 的 handler 由 `app.Serve` 产出。`X-Test-*` 是测试专用的凭据桥（把请求头翻译成合成 Bearer），挂在 `app.Serve` 产出的 handler 外层，不是第二份中间件链。后台循环仍由 Stack 自行启动，因为它们是构造期 seam：`KeepAuditIdle` 暂停 audit 消费者，job worker 由用例按需调 `Runtime.Jobs.Start`。
 - 测试认证默认用 `X-Test-Tenant` 适配器：`X-Test-Tenant` 取租户 ID（或 `tenant:user`），`X-Test-User`/`X-Test-Scopes`/`X-Test-Request` 依次细化；请求经生产认证中间件，缺凭据仍返回 401。
 - 适配器只接受合成令牌（`xtest:` 前缀），其余令牌交给真实 `identity.Authenticator`，因此 `NewStack` 上的真实会话同样可用。
 - 需要真实令牌的用例用 `Stack.LoginAs(userID)`：走 `POST /v1/auth/login`，返回带 Bearer 的客户端。租户用户若密码未知，先重置为 `DefaultPassword` 再登录；无租户的平台管理员直接用 `DefaultPassword` 登录，所以它必须用该密码 bootstrap。

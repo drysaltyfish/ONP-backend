@@ -140,7 +140,7 @@ gantt
 | 认证 | `auth.invalid_credentials`、`auth.token_expired` | 401 |
 | 授权 | `perm.denied`、`field.forbidden`、`scope.insufficient` | 403 |
 | 不存在 | `resource.not_found` | 404 |
-| 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict`、`group.name_conflict`、`tenant.name_conflict`、`user.username_conflict`、`role.bound`、`role.system`、`group.bound`、`idempotency.in_progress`、`idempotency.key_reused` | 409 |
+| 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict`、`group.name_conflict`、`tenant.name_conflict`、`user.username_conflict`、`role.bound`、`role.system`、`group.bound`、`idempotency.in_progress`、`idempotency.key_reused`、`records.table_busy` | 409 |
 | 校验 | `validation.invalid`（附 `details.fields[]`）、`validation.limits_not_supported`、`validation.unsupported_resource_type` | 422 |
 | 请求体 | `request.unsupported_media_type` | 415 |
 | 限额（配额） | `limit.app_count_exceeded`、`limit.record_count_exceeded` | 409 |
@@ -149,7 +149,7 @@ gantt
 | 限额（速率） | `limit.rate_exceeded` | 429 |
 | 功能开关 | `feature.disabled`（F-PLT-003 的开关关闭时） | 501 |
 | 任务终态 | `job.cancelled`、`job.failed`、`job.handler_unavailable` | 非 HTTP 码：任务行终态的 `job.error.code`（`GET /v1/jobs/{job_id}`） |
-| 服务端 | `internal.error`、`internal.unavailable` | 500 / 503 |
+| 服务端 | `internal.error`、`internal.unavailable`、`records.write_timeout`（导入语句超时，可重试） | 500 / 503 |
 
 限额类跨四档状态码，**不是只有 429/409**：配额（应用/记录数）409、导入文件体积 413、单次请求内上限
 （导入行数、页大小、批量大小、选项数、恢复条数、导出体积）422、速率与并发连接 429。集成者的通用错误
@@ -852,9 +852,10 @@ gantt
 - API：`GET /v1/admin/config/versions`、`POST /v1/admin/config:rollback`｜数据：`config_versions`｜权限：`platform_admin`
 
 ### F-PLT-003 功能开关
-- 里程碑：M1
-- 行为：按租户开关能力（AI、工作流、仪表盘、公开表单、xlsx 导入导出）；关闭时相关端点返回 501 并带 `feature` 名。
-- 验收：Given 关闭工作流，Then 工作流端点 501 而记录接口正常；Given 开关变更，Then 已运行的工作流不被强制中断（下次触发时生效）。
+- 里程碑：M1（开关读写与审计）、M3+（端点门控）
+- 行为：按租户开关能力（AI、工作流、仪表盘、公开表单、xlsx 导入导出）；开关的生效值可读、变更进审计，平台管理员写全局值、租户管理员只读生效值。
+- 端点门控（D15 裁决，2026-12）：M2 没有任何端点可以挂开关（工作流与 AI 属 M3+，xlsx 导入导出已交付且规格未要求门控），因此「关闭时相关端点返回 501 并带 `feature` 名」的语义**随 M3+ 首个需要门控的端点一起交付**，交付时该端点自己的路由挂门控并补这条验收。原先零生产调用方的 `configsvc.RequireFeature` 中间件已删除：留一个没有调用方的中间件会让文档承诺一个二进制里不存在的开关效果。
+- 验收：Given 平台管理员关闭工作流，Then 开关生效值立即变为关闭且写入进审计；Given 租户管理员读取开关，Then 只返回该租户的生效值。端点 501 的验收随 M3+ 门控端点交付。
 - API：`GET|PUT /v1/admin/features`｜数据：`configs`｜权限：`platform_admin` / `tenant_admin`
 
 ### F-PLT-004 限额与用量
