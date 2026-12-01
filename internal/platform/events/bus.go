@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/ports"
@@ -43,6 +44,7 @@ type Bus struct {
 	mu       sync.RWMutex
 	handlers map[string][]Handler
 	cancel   context.CancelFunc
+	started  atomic.Bool
 	done     chan struct{}
 }
 
@@ -58,12 +60,18 @@ func (b *Bus) Subscribe(kind string, h Handler) {
 
 func (b *Bus) Start(ctx context.Context) {
 	ctx, b.cancel = context.WithCancel(ctx)
+	b.started.Store(true)
 	go b.loop(ctx)
 }
 
+// Close stops the listener. It is safe on a bus that was never started: the
+// composition root may build and discard a graph without running it.
 func (b *Bus) Close() {
 	if b.cancel != nil {
 		b.cancel()
+	}
+	if !b.started.Load() {
+		return
 	}
 	<-b.done
 }

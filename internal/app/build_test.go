@@ -1,0 +1,60 @@
+package app_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/bitnp/onp-backend/internal/app"
+	"github.com/bitnp/onp-backend/internal/testutil"
+)
+
+const testSecret = "01234567890123456789012345678901"
+
+// Build is the single service composition root: it wires the whole service
+// graph from a pool and the signing secrets, leaving Clock/IDs/Log at their
+// per-service defaults.
+func TestBuildAssemblesServicesFromPoolOnly(t *testing.T) {
+	pool := testutil.Pool(t)
+	rt, err := app.Build(context.Background(), app.Deps{
+		Pool: pool, JWTSecret: testSecret, CursorSecret: []byte(testSecret),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	if rt.Audit == nil || rt.Config == nil || rt.Policy == nil || rt.Data == nil ||
+		rt.Records == nil || rt.Query == nil || rt.Views == nil || rt.Collab == nil ||
+		rt.Identity == nil || rt.Bus == nil {
+		t.Fatalf("Build left a service unset: %+v", rt)
+	}
+	if rt.Authenticator == nil {
+		t.Fatal("Build must expose the identity authenticator")
+	}
+	if rt.Mount == nil {
+		t.Fatal("Build must expose the route mount")
+	}
+}
+
+func TestBuildRequiresPool(t *testing.T) {
+	if _, err := app.Build(context.Background(), app.Deps{JWTSecret: testSecret}); err == nil {
+		t.Fatal("Build with a nil pool must fail")
+	}
+}
+
+// Close releases what Build created (bus, config cache) but never the pool:
+// the caller owns the pool lifetime.
+func TestRuntimeCloseKeepsPoolOpen(t *testing.T) {
+	pool := testutil.Pool(t)
+	rt, err := app.Build(context.Background(), app.Deps{
+		Pool: pool, JWTSecret: testSecret, CursorSecret: []byte(testSecret),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Close()
+
+	if err := pool.Ping(context.Background()); err != nil {
+		t.Fatalf("Close closed the caller-owned pool: %v", err)
+	}
+}
