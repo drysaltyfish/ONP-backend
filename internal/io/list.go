@@ -27,7 +27,7 @@ func (s *Service) listExports(ctx context.Context, tenantID, tableID string, lim
 	countErr := s.pool.QueryRow(ctx, `SELECT count(*) FROM jobs
 		WHERE tenant_id=$1 AND type=$2 AND params->>'table_id'=$3`,
 		tenantID, string(jobs.KindExport), tableID).Scan(&total)
-	if _, err := db.One("export", total, countErr); err != nil {
+	if err := db.Classify(countErr); err != nil {
 		return nil, 0, err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT `+exportColumns+` FROM jobs
@@ -39,7 +39,7 @@ func (s *Service) listExports(ctx context.Context, tenantID, tableID string, lim
 	}
 	defer rows.Close()
 	items, err := db.Collect(rows, scanExport)
-	if _, err := db.One("export", items, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return nil, 0, err
 	}
 	if items == nil {
@@ -109,7 +109,7 @@ func (s *Service) artifactURLs(ctx context.Context, jobIDs []string) (map[string
 		err := rows.Scan(&ref.jobID, &ref.artifactID)
 		return ref, err
 	})
-	if _, err := db.One("artifact", found, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return nil, err
 	}
 	for _, ref := range found {
