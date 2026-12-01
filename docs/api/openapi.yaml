@@ -2100,9 +2100,12 @@ paths:
     get:
       tags: [io]
       summary: 导入任务列表
-      x-milestone: false
-      x-reason: M2 · F-IOF-001
-      x-pagination: none
+      x-milestone: true
+      x-pagination: offset
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
       responses:
         '200':
           description: 任务列表
@@ -2114,33 +2117,49 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/Job' }
+                  total: { type: integer }
+        '403': { $ref: '#/components/responses/Forbidden' }
     post:
       tags: [io]
-      summary: 创建导入任务（CSV/xlsx，可干跑）
-      x-milestone: false
-      x-reason: M2 · F-IOF-001
+      summary: 创建导入任务（CSV，可干跑）
+      description: |
+        multipart 上传一个 CSV 文件并排队一次导入。表头映射、文件体积、行数与
+        格式在这里判定（413 / 422），只有通过校验的文件才会产生任务。
+        确认导入在单一事务内写入，任一行失败或取消即整体回滚；干跑不写任何记录，
+        只产出逐行错误报告产物（CSV：row, column, code, reason）。
+      x-milestone: true
       x-pagination: none
+      security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
           multipart/form-data:
             schema:
               type: object
-              required: [file, format]
+              required: [file]
               properties:
-                file: { type: string, format: binary }
-                format: { type: string, enum: [csv, xlsx] }
+                file: { type: string, format: binary, description: 待导入的 CSV 文件（UTF-8，可带 BOM，兼容 CRLF） }
+                format:
+                  type: string
+                  enum: [csv]
+                  default: csv
+                  description: 缺省为 csv；xlsx 由 M2 的 xlsx 工单加入
                 mapping:
-                  type: object
-                  additionalProperties: { type: string }
+                  type: string
+                  description: |
+                    JSON 对象字符串：表头 → field_id（也接受字段名）。缺省时按字段名
+                    匹配表头；未知表头在 ignore_unknown_headers=false 时 422
                 dry_run: { type: boolean, default: false }
+                ignore_unknown_headers: { type: boolean, default: false }
       responses:
         '202':
           description: 任务已接受
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
-        '413': { description: 文件超限 }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { description: 文件超过 limit.import_file_bytes（limit.import_file_exceeded） }
+        '422': { description: 行数超过 limit.import_rows（limit.import_rows_exceeded）或表头映射无法解析（validation.mapping_invalid） }
   /imports/{import_id}:
     parameters:
       - name: import_id
@@ -2150,15 +2169,17 @@ paths:
     get:
       tags: [io]
       summary: 导入任务详情（含错误报告）
-      x-milestone: false
-      x-reason: M2 · F-IOF-001
+      x-milestone: true
       x-pagination: none
+      security: [{ bearerAuth: [] }]
       responses:
         '200':
           description: 任务详情
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: 任务不存在、跨租户或不是导入任务（job.not_found） }
   /tables/{table_id}/exports:
     parameters:
       - $ref: '#/components/parameters/TableId'

@@ -79,10 +79,15 @@ func (sess *writeSession) createOne(ctx context.Context, writes map[string]any) 
 			Kind: OpCellWrite, After: value,
 		})
 	}
-	sess.addAudit("record.create",
-		nil,
-		map[string]any{"table_id": sess.table.ID, "record_id": record.ID, "fields": sortedKeys(cellData)},
-		record.ID)
+	if sess.summary == nil {
+		// A bulk write audits itself once (import.submit/succeed/fail); the
+		// per-record entry would add one row per imported record and the
+		// operations log already carries the record-level history.
+		sess.addAudit("record.create",
+			nil,
+			map[string]any{"table_id": sess.table.ID, "record_id": record.ID, "fields": sortedKeys(cellData)},
+			record.ID)
+	}
 	sess.records++
 	return record, nil
 }

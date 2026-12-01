@@ -11,7 +11,8 @@ import (
 // TestTableChangedSummaryReachesEverySubscriber pins the bulk-write summary
 // frame: the record slice publishes one records.TableChangedEvent after a
 // committed restore and every subscriber of the table receives it as one
-// table_changed frame, without touching the operation sequencer.
+// table_changed frame. The frame stands for the suppressed range, so it also
+// moves the delivery cursor to seq_to.
 func TestTableChangedSummaryReachesEverySubscriber(t *testing.T) {
 	svc := newTestService(t)
 	alice := newTestSession(svc, "s1", "t1", "u1", 0)
@@ -48,11 +49,24 @@ func TestTableChangedSummaryReachesEverySubscriber(t *testing.T) {
 			t.Fatalf("frame counts = %s", frame.data)
 		}
 	}
-	// The summary is not an operation: the sequencer keeps waiting for seq 1.
-	if err := svc.submit("t1", 1, []byte("op")); err != nil {
+	// The summary represents every suppressed operation in [41,50], so the next
+	// committed operation follows it immediately instead of being buffered as a
+	// gap. Without the cursor jump this frame would wait out the gap timer.
+	if err := svc.submit("t1", 51, []byte("op")); err != nil {
 		t.Fatalf("submit: %v", err)
 	}
 	if got := alice.out.len(); got != 1 {
-		t.Fatalf("summary advanced the sequencer: queued %d", got)
+		t.Fatalf("the operation after the summary was not delivered: queued %d", got)
+	}
+	if _, ok := alice.out.pop(); !ok {
+		t.Fatal("the delivered frame is missing")
+	}
+	// An operation below the range is already represented by the summary and is
+	// not delivered twice.
+	if err := svc.submit("t1", 7, []byte("old")); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if got := alice.out.len(); got != 0 {
+		t.Fatalf("an operation inside the suppressed range was delivered: queued %d", got)
 	}
 }
