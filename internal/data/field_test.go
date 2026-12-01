@@ -2,6 +2,7 @@ package data_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -119,6 +120,37 @@ func TestFieldPropertyValidation(t *testing.T) {
 	}
 }
 
+// A number field's decimal property values cross the wire as exact JSON
+// numbers: decoding them through float64 would round the value before the
+// field type can canonicalize it, so precision would silently change.
+func TestNumberFieldKeepsExactDecimalProperty(t *testing.T) {
+	h := newHarness(t)
+	tenantID := h.tenant("acme")
+	alice := h.user(tenantID, "alice")
+	_, tableID, _ := h.appTree(tenantID, alice, "Alpha")
+
+	res := h.createField(tableID, tenantID, alice, map[string]any{
+		"name": "金额", "type": "number",
+		"property": map[string]any{
+			"precision": 2,
+			"min":       json.Number("0.1"),
+			"max":       json.Number("0.1234567890123456789"),
+		},
+	})
+	if res.status != http.StatusCreated {
+		t.Fatalf("create number field: %d %s", res.status, res.raw)
+	}
+	property, _ := res.body["property"].(map[string]any)
+	if property["precision"] != float64(2) {
+		t.Fatalf("precision = %v", property["precision"])
+	}
+	if property["min"] != "0.1" {
+		t.Fatalf("min = %v, want 0.1", property["min"])
+	}
+	if property["max"] != "0.1234567890123456789" {
+		t.Fatalf("max = %v, want 0.1234567890123456789", property["max"])
+	}
+}
 func TestFieldFlagRules(t *testing.T) {
 	h := newHarness(t)
 	tenantID := h.tenant("acme")
