@@ -12,6 +12,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
@@ -28,7 +29,7 @@ import (
 // *data.Service implements it.
 type TableStore interface {
 	GetTable(ctx context.Context, tableID string) (data.Table, error)
-	FieldsForTable(ctx context.Context, q data.Querier, tableID string) ([]data.Field, error)
+	FieldsForTable(ctx context.Context, q db.Querier, tableID string) ([]data.Field, error)
 }
 
 // RecordService is the record write/read seam. ApplyCell is the only write

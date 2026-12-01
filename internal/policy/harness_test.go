@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
@@ -88,7 +89,7 @@ func (f *fakeFieldChecker) set(tableID string, ids ...string) {
 	f.fields[tableID] = ids
 }
 
-func (f *fakeFieldChecker) MissingFields(_ context.Context, _ policy.Querier, _, tableID string, ids []string) ([]string, error) {
+func (f *fakeFieldChecker) MissingFields(_ context.Context, _ db.Querier, _, tableID string, ids []string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	owned := map[string]bool{}
@@ -120,7 +121,7 @@ func (f *fakeResourceChecker) add(tenantID, appID, resourceType, resourceID stri
 	f.existing[strings.Join([]string{tenantID, appID, resourceType, resourceID}, "/")] = true
 }
 
-func (f *fakeResourceChecker) Exists(_ context.Context, _ policy.Querier, tenantID, appID, resourceType, resourceID string) (bool, error) {
+func (f *fakeResourceChecker) Exists(_ context.Context, _ db.Querier, tenantID, appID, resourceType, resourceID string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.existing[strings.Join([]string{tenantID, appID, resourceType, resourceID}, "/")], nil

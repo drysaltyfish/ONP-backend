@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -95,7 +96,7 @@ func (s *Service) checkAppCreatePolicy(ctx context.Context, sub policy.Subject) 
 	return nil
 }
 
-func (s *Service) checkAppQuota(ctx context.Context, q Querier, tenantID string) error {
+func (s *Service) checkAppQuota(ctx context.Context, q db.Querier, tenantID string) error {
 	if s.limits() == nil {
 		return nil
 	}

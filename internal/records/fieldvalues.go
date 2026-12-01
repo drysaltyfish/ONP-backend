@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 )
 
 // FieldValueValidator is the composition seam a field type uses when its value
@@ -29,7 +30,7 @@ type FieldValueCheck interface {
 	// Validate inspects the normalized values of one record write. Fields the
 	// write did not touch are absent; an explicit null is present with a nil
 	// value. It must not write.
-	Validate(ctx context.Context, q data.Querier, tenantID, tableID string, values map[string]any) error
+	Validate(ctx context.Context, q db.Querier, tenantID, tableID string, values map[string]any) error
 }
 
 // SetFieldValidator installs the late-bound field value validator after

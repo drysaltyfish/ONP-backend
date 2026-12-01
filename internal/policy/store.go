@@ -5,31 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-// Querier is satisfied by a connection pool and by an open transaction.
-type Querier interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
 
 // FieldChecker verifies that field IDs belong to a table. The data-model slice
 // (ticket 06) injects the production implementation; while it is nil,
 // table-scoped roles accept any field ID and the query layer stays responsible
 // for field existence.
 type FieldChecker interface {
-	MissingFields(ctx context.Context, q Querier, tenantID, tableID string, fieldIDs []string) ([]string, error)
+	MissingFields(ctx context.Context, q db.Querier, tenantID, tableID string, fieldIDs []string) ([]string, error)
 }
 
 // ResourceChecker verifies that a binding target exists inside a tenant and
 // app. Ticket 06 injects the implementation once apps and tables exist; nil
 // accepts any non-empty identifier because M1 has no apps or tables table yet.
 type ResourceChecker interface {
-	Exists(ctx context.Context, q Querier, tenantID, appID, resourceType, resourceID string) (bool, error)
+	Exists(ctx context.Context, q db.Querier, tenantID, appID, resourceType, resourceID string) (bool, error)
 }
 
 // Store owns every SQL statement of the authorization domain.
@@ -105,7 +99,7 @@ func fieldPermsArg(p FieldPerms) any {
 // --- roles ---
 
 // CreateRole inserts one role.
-func (s *Store) CreateRole(ctx context.Context, q Querier, r Role) error {
+func (s *Store) CreateRole(ctx context.Context, q db.Querier, r Role) error {
 	perms, err := json.Marshal(r.Permissions)
 	if err != nil {
 		return err
@@ -119,25 +113,25 @@ func (s *Store) CreateRole(ctx context.Context, q Querier, r Role) error {
 }
 
 // Role loads one role inside a tenant and app.
-func (s *Store) Role(ctx context.Context, q Querier, tenantID, appID, roleID string) (Role, error) {
+func (s *Store) Role(ctx context.Context, q db.Querier, tenantID, appID, roleID string) (Role, error) {
 	return scanRole(q.QueryRow(ctx, "SELECT "+roleColumns+
 		" FROM roles WHERE id=$1 AND tenant_id=$2 AND app_id=$3", roleID, tenantID, appID))
 }
 
 // RoleForUpdate locks one role row.
-func (s *Store) RoleForUpdate(ctx context.Context, q Querier, tenantID, appID, roleID string) (Role, error) {
+func (s *Store) RoleForUpdate(ctx context.Context, q db.Querier, tenantID, appID, roleID string) (Role, error) {
 	return scanRole(q.QueryRow(ctx, "SELECT "+roleColumns+
 		" FROM roles WHERE id=$1 AND tenant_id=$2 AND app_id=$3 FOR UPDATE", roleID, tenantID, appID))
 }
 
 // RoleByName loads a role by its display name (case-insensitive).
-func (s *Store) RoleByName(ctx context.Context, q Querier, tenantID, appID, name string) (Role, error) {
+func (s *Store) RoleByName(ctx context.Context, q db.Querier, tenantID, appID, name string) (Role, error) {
 	return scanRole(q.QueryRow(ctx, "SELECT "+roleColumns+
 		" FROM roles WHERE tenant_id=$1 AND app_id=$2 AND lower(name)=lower($3)", tenantID, appID, name))
 }
 
 // Roles lists every role of one app ordered by creation.
-func (s *Store) Roles(ctx context.Context, q Querier, tenantID, appID string) ([]Role, error) {
+func (s *Store) Roles(ctx context.Context, q db.Querier, tenantID, appID string) ([]Role, error) {
 	rows, err := q.Query(ctx, "SELECT "+roleColumns+
 		" FROM roles WHERE tenant_id=$1 AND app_id=$2 ORDER BY created_at, id", tenantID, appID)
 	if err != nil {
@@ -156,7 +150,7 @@ func (s *Store) Roles(ctx context.Context, q Querier, tenantID, appID string) ([
 }
 
 // UpdateRole writes the mutable role fields.
-func (s *Store) UpdateRole(ctx context.Context, q Querier, r Role) error {
+func (s *Store) UpdateRole(ctx context.Context, q db.Querier, r Role) error {
 	perms, err := json.Marshal(r.Permissions)
 	if err != nil {
 		return err
@@ -169,13 +163,13 @@ func (s *Store) UpdateRole(ctx context.Context, q Querier, r Role) error {
 }
 
 // DeleteRole removes one role and reports whether a row was deleted.
-func (s *Store) DeleteRole(ctx context.Context, q Querier, tenantID, appID, roleID string) (int64, error) {
+func (s *Store) DeleteRole(ctx context.Context, q db.Querier, tenantID, appID, roleID string) (int64, error) {
 	tag, err := q.Exec(ctx, "DELETE FROM roles WHERE id=$1 AND tenant_id=$2 AND app_id=$3", roleID, tenantID, appID)
 	return tag.RowsAffected(), err
 }
 
 // CountRoleBindings counts the bindings that still reference a role.
-func (s *Store) CountRoleBindings(ctx context.Context, q Querier, roleID string) (int, error) {
+func (s *Store) CountRoleBindings(ctx context.Context, q db.Querier, roleID string) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, "SELECT count(*) FROM role_bindings WHERE role_id=$1", roleID).Scan(&n)
 	return n, err
@@ -185,7 +179,7 @@ func (s *Store) CountRoleBindings(ctx context.Context, q Querier, roleID string)
 
 // InsertBinding inserts one binding and reports whether it was newly created.
 // The unique index makes repeated bindings idempotent.
-func (s *Store) InsertBinding(ctx context.Context, q Querier, b RoleBinding) (bool, error) {
+func (s *Store) InsertBinding(ctx context.Context, q db.Querier, b RoleBinding) (bool, error) {
 	tag, err := q.Exec(ctx, "INSERT INTO role_bindings "+
 		"("+bindingColumns+") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) "+
 		"ON CONFLICT (role_id, principal_type, principal_id, resource_type, resource_id) DO NOTHING",
@@ -197,13 +191,13 @@ func (s *Store) InsertBinding(ctx context.Context, q Querier, b RoleBinding) (bo
 }
 
 // Binding loads one binding inside a tenant and app.
-func (s *Store) Binding(ctx context.Context, q Querier, tenantID, appID, bindingID string) (RoleBinding, error) {
+func (s *Store) Binding(ctx context.Context, q db.Querier, tenantID, appID, bindingID string) (RoleBinding, error) {
 	return scanBinding(q.QueryRow(ctx, "SELECT "+bindingColumns+
 		" FROM role_bindings WHERE id=$1 AND tenant_id=$2 AND app_id=$3", bindingID, tenantID, appID))
 }
 
 // BindingByUnique loads a binding by its natural key.
-func (s *Store) BindingByUnique(ctx context.Context, q Querier, b RoleBinding) (RoleBinding, error) {
+func (s *Store) BindingByUnique(ctx context.Context, q db.Querier, b RoleBinding) (RoleBinding, error) {
 	return scanBinding(q.QueryRow(ctx, "SELECT "+bindingColumns+
 		" FROM role_bindings WHERE role_id=$1 AND principal_type=$2 AND principal_id=$3 "+
 		"AND resource_type=$4 AND resource_id=$5",
@@ -211,7 +205,7 @@ func (s *Store) BindingByUnique(ctx context.Context, q Querier, b RoleBinding) (
 }
 
 // Bindings lists the bindings of one app ordered by creation.
-func (s *Store) Bindings(ctx context.Context, q Querier, tenantID, appID string) ([]RoleBinding, error) {
+func (s *Store) Bindings(ctx context.Context, q db.Querier, tenantID, appID string) ([]RoleBinding, error) {
 	rows, err := q.Query(ctx, "SELECT "+bindingColumns+
 		" FROM role_bindings WHERE tenant_id=$1 AND app_id=$2 ORDER BY created_at, id", tenantID, appID)
 	if err != nil {
@@ -230,7 +224,7 @@ func (s *Store) Bindings(ctx context.Context, q Querier, tenantID, appID string)
 }
 
 // DeleteBinding removes one binding and reports whether a row was deleted.
-func (s *Store) DeleteBinding(ctx context.Context, q Querier, tenantID, appID, bindingID string) (int64, error) {
+func (s *Store) DeleteBinding(ctx context.Context, q db.Querier, tenantID, appID, bindingID string) (int64, error) {
 	tag, err := q.Exec(ctx, "DELETE FROM role_bindings WHERE id=$1 AND tenant_id=$2 AND app_id=$3",
 		bindingID, tenantID, appID)
 	return tag.RowsAffected(), err
@@ -238,7 +232,7 @@ func (s *Store) DeleteBinding(ctx context.Context, q Querier, tenantID, appID, b
 
 // CountPrincipalBindings counts every binding held by a user or group. The
 // identity slice uses it to refuse deleting a group that still grants access.
-func (s *Store) CountPrincipalBindings(ctx context.Context, q Querier, tenantID string, principalType PrincipalType, principalID string) (int, error) {
+func (s *Store) CountPrincipalBindings(ctx context.Context, q db.Querier, tenantID string, principalType PrincipalType, principalID string) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, "SELECT count(*) FROM role_bindings WHERE tenant_id=$1 AND principal_type=$2 AND principal_id=$3",
 		tenantID, principalType, principalID).Scan(&n)
@@ -248,21 +242,21 @@ func (s *Store) CountPrincipalBindings(ctx context.Context, q Querier, tenantID 
 // --- principals ---
 
 // UserExists reports whether a user belongs to the tenant.
-func (s *Store) UserExists(ctx context.Context, q Querier, tenantID, userID string) (bool, error) {
+func (s *Store) UserExists(ctx context.Context, q db.Querier, tenantID, userID string) (bool, error) {
 	var exists bool
 	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND tenant_id=$2)", userID, tenantID).Scan(&exists)
 	return exists, err
 }
 
 // GroupExists reports whether a group belongs to the tenant.
-func (s *Store) GroupExists(ctx context.Context, q Querier, tenantID, groupID string) (bool, error) {
+func (s *Store) GroupExists(ctx context.Context, q db.Querier, tenantID, groupID string) (bool, error) {
 	var exists bool
 	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM groups WHERE id=$1 AND tenant_id=$2)", groupID, tenantID).Scan(&exists)
 	return exists, err
 }
 
 // GroupIDs lists the groups a user belongs to inside a tenant.
-func (s *Store) GroupIDs(ctx context.Context, q Querier, tenantID, userID string) ([]string, error) {
+func (s *Store) GroupIDs(ctx context.Context, q db.Querier, tenantID, userID string) ([]string, error) {
 	rows, err := q.Query(ctx, "SELECT group_id FROM group_members WHERE tenant_id=$1 AND user_id=$2 ORDER BY group_id",
 		tenantID, userID)
 	if err != nil {
@@ -285,7 +279,7 @@ func (s *Store) GroupIDs(ctx context.Context, q Querier, tenantID, userID string
 // Grants loads every grant that can affect the given subject on one app and
 // (optionally) one table. A single round trip resolves the subject's groups,
 // the bindings and the roles.
-func (s *Store) Grants(ctx context.Context, q Querier, tenantID, appID, tableID, userID string, groupIDs []string) ([]Grant, error) {
+func (s *Store) Grants(ctx context.Context, q db.Querier, tenantID, appID, tableID, userID string, groupIDs []string) ([]Grant, error) {
 	if groupIDs == nil {
 		groupIDs = []string{}
 	}
@@ -331,7 +325,7 @@ func (s *Store) Grants(ctx context.Context, q Querier, tenantID, appID, tableID,
 }
 
 // AppIDs lists the apps in which the subject holds at least one binding.
-func (s *Store) AppIDs(ctx context.Context, q Querier, tenantID, userID string, groupIDs []string) ([]string, error) {
+func (s *Store) AppIDs(ctx context.Context, q db.Querier, tenantID, userID string, groupIDs []string) ([]string, error) {
 	if groupIDs == nil {
 		groupIDs = []string{}
 	}
