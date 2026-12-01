@@ -193,6 +193,16 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "job.fail", ResourceType: "job", AllowSystem: true, Fields: []string{"type", "status", "attempt", "error"}},
 		ActionSpec{Name: "job.cancel", ResourceType: "job", AllowSystem: true, Fields: []string{"type", "status", "attempt", "reason"}},
 		ActionSpec{Name: "artifact.expire", ResourceType: "artifact", AllowSystem: true, Fields: []string{"job_id", "byte_size"}},
+		// M2 ticket 14 appends the import actions here. A bulk write suppresses
+		// its per-record entries, so these four are the audit fact of an import:
+		// the input hash and row count on submit, the outcome on success, the
+		// API code on failure (never a message, which could quote a cell value)
+		// and the rollback on cancellation. They run inside the job worker,
+		// which has no request context, so they accept a tenantless event.
+		ActionSpec{Name: "import.submit", ResourceType: "import", AllowSystem: true, Fields: []string{"table_id", "format", "filename", "file_sha256", "file_bytes", "rows", "dry_run", "columns"}},
+		ActionSpec{Name: "import.succeed", ResourceType: "import", AllowSystem: true, Fields: []string{"table_id", "dry_run", "rows", "error_count", "artifact_id", "file_sha256"}},
+		ActionSpec{Name: "import.fail", ResourceType: "import", AllowSystem: true, Fields: []string{"table_id", "file_sha256", "error"}},
+		ActionSpec{Name: "import.cancel", ResourceType: "import", AllowSystem: true, Fields: []string{"table_id", "rows"}},
 		ActionSpec{Name: "audit.export", ResourceType: "audit", AllowSystem: true, Fields: []string{"filters", "rows", "bytes"}},
 		ActionSpec{Name: "audit.purge", ResourceType: "audit", AllowSystem: true, Fields: []string{"retention_days", "deleted", "batches"}},
 	)
