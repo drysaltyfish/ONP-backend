@@ -258,10 +258,13 @@ func TestBindingValidationErrors(t *testing.T) {
 		}
 	}
 
+	// A view binding only accepts a role that grants view actions; the reader
+	// role also carries table and record actions, so it is refused instead of
+	// turning a view grant into a record grant.
 	view := base()
 	view["resource_type"] = "view"
 	view["resource_id"] = "view-1"
-	if res := h.do("POST", path, view, tenant, owner, "member"); res.status != 422 || res.code() != "validation.unsupported_resource_type" {
+	if res := h.do("POST", path, view, tenant, owner, "member"); res.status != 422 || res.code() != "validation.permission_scope" {
 		t.Fatalf("view binding: status=%d code=%q", res.status, res.code())
 	}
 

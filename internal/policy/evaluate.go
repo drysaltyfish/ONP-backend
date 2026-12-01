@@ -77,6 +77,11 @@ func DescribeGrants(grants []Grant, sub Subject, res Resource, fields []string) 
 	var readers []Grant
 	for _, g := range applicable {
 		for rt, actions := range g.Permissions {
+			if g.BindingResource == BindView && rt != ResourceView {
+				// A view binding describes the view only; its role may not add
+				// actions of another family to the effective set.
+				continue
+			}
 			set, ok := sets[rt]
 			if !ok {
 				set = map[Action]struct{}{}
@@ -86,7 +91,7 @@ func DescribeGrants(grants []Grant, sub Subject, res Resource, fields []string) 
 				set[a] = struct{}{}
 			}
 		}
-		if fieldBaseGranted(g, FieldRead) {
+		if g.BindingResource != BindView && fieldBaseGranted(g, FieldRead) {
 			readers = append(readers, g)
 		}
 	}
@@ -175,6 +180,10 @@ func bindingCovers(g Grant, res Resource) bool {
 		return res.AppID != "" && g.BindingResourceID == res.AppID
 	case BindTable:
 		return res.TableID != "" && g.BindingResourceID == res.TableID
+	case BindView:
+		// A view binding covers exactly the view it names; it never applies to
+		// the table or to a sibling view.
+		return res.ViewID != "" && g.BindingResourceID == res.ViewID
 	default:
 		return false
 	}
@@ -185,6 +194,12 @@ func tenantMismatch(sub Subject, res Resource) bool {
 }
 
 func grantAllows(g Grant, perm Permission) bool {
+	if g.BindingResource == BindView && perm.Resource != ResourceView {
+		// The binding level is the ceiling: a stored view grant can never
+		// widen table, record or field permissions, whatever its role declares
+		// (D2.6/D8.3).
+		return false
+	}
 	actions, ok := g.Permissions[perm.Resource]
 	if !ok {
 		return false

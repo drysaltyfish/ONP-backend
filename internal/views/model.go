@@ -7,9 +7,10 @@
 // M2 widens the stored types to grid, kanban, calendar, gantt and form. A type
 // only selects the configuration rules and the client rendering: the record
 // read stays one endpoint, and a grouped view additionally returns the group
-// summary the aggregate compiler produces. The restricted visibility, the form
-// semantics, the sharing surface and the configuration collaboration channel
-// are later tickets; this slice only accepts the configuration they will use.
+// summary the aggregate compiler produces. Ticket 10 adds the restricted
+// visibility, the subject whitelist, the view-level binding and the share
+// tokens (see sharing.go); the form semantics and the configuration
+// collaboration channel belong to later tickets.
 //
 // See .scratch/m2-presentation/issues/06-view-types.md and spec.md §2.
 package views
@@ -42,16 +43,19 @@ var ViewTypes = []Type{TypeGrid, TypeKanban, TypeCalendar, TypeGantt, TypeForm}
 // as one aggregate request.
 const MaxGroupFields = 2
 
-// Visibility is who may see a view. M1 supports public and personal only.
+// Visibility is who may see a view. A view is created public or personal; the
+// restricted visibility is set through the sharing endpoint, which validates
+// the subject whitelist it requires (D2.5).
 type Visibility string
 
 const (
 	// VisibilityPublic is visible to every caller that may read the table.
 	VisibilityPublic Visibility = "public"
-	// VisibilityPersonal is visible to the creator only.
+	// VisibilityPersonal is visible to the creator only. A binding and a stored
+	// whitelist never change that.
 	VisibilityPersonal Visibility = "personal"
-	// VisibilityRestricted is M2 (view sharing, ticket 10) and always rejected
-	// by this slice.
+	// VisibilityRestricted is visible to the creator and to the users and groups
+	// of its subject whitelist.
 	VisibilityRestricted Visibility = "restricted"
 )
 
