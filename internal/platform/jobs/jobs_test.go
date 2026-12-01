@@ -245,7 +245,7 @@ func TestWorkerFailsAJobWithoutAHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(waitBudget(15 * time.Second))
 	var failed jobs.Job
 	for time.Now().Before(deadline) {
 		current, err := bare.Get(h.ctx(), job.ID)
@@ -297,7 +297,7 @@ func TestRunningJobIsCancelledCooperatively(t *testing.T) {
 	}
 	select {
 	case <-stopped:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitBudget(5 * time.Second)):
 		t.Fatal("the handler never observed the cancellation")
 	}
 	cancelled := h.waitStatus(job.ID, jobs.StatusCancelled)
