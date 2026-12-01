@@ -255,6 +255,19 @@ func (s *Store) GroupExists(ctx context.Context, q db.Querier, tenantID, groupID
 	return exists, err
 }
 
+// ViewExists reports whether a view belongs to the tenant and lives in the
+// given application. It is the binding-target check of the view level: a view
+// of another tenant or of another app is indistinguishable from a missing one.
+func (s *Store) ViewExists(ctx context.Context, q db.Querier, tenantID, appID, viewID string) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM views v "+
+		"JOIN tables t ON t.id = v.table_id AND t.tenant_id = v.tenant_id "+
+		"WHERE v.id=$1 AND v.tenant_id=$2 AND t.app_id=$3 "+
+		"AND v.deleted_at IS NULL AND t.deleted_at IS NULL)",
+		viewID, tenantID, appID).Scan(&exists)
+	return exists, err
+}
+
 // GroupIDs lists the groups a user belongs to inside a tenant.
 func (s *Store) GroupIDs(ctx context.Context, q db.Querier, tenantID, userID string) ([]string, error) {
 	rows, err := q.Query(ctx, "SELECT group_id FROM group_members WHERE tenant_id=$1 AND user_id=$2 ORDER BY group_id",
@@ -280,9 +293,10 @@ func (s *Store) GroupIDs(ctx context.Context, q db.Querier, tenantID, userID str
 // --- grants ---
 
 // Grants loads every grant that can affect the given subject on one app and
-// (optionally) one table. A single round trip resolves the subject's groups,
-// the bindings and the roles.
-func (s *Store) Grants(ctx context.Context, q db.Querier, tenantID, appID, tableID, userID string, groupIDs []string) ([]Grant, error) {
+// (optionally) one table and one view. A single round trip resolves the
+// subject's groups, the bindings and the roles. The view level is the narrowest
+// one: it only contributes the grants of that exact view.
+func (s *Store) Grants(ctx context.Context, q db.Querier, tenantID, appID, tableID, viewID, userID string, groupIDs []string) ([]Grant, error) {
 	if groupIDs == nil {
 		groupIDs = []string{}
 	}
@@ -290,11 +304,13 @@ func (s *Store) Grants(ctx context.Context, q db.Querier, tenantID, appID, table
 		"r.id, r.name, r.system, r.permissions::text, COALESCE(r.row_predicate::text,''), COALESCE(r.field_perms::text,'') "+
 		"FROM role_bindings b JOIN roles r ON r.id = b.role_id AND r.tenant_id = b.tenant_id "+
 		"WHERE b.tenant_id=$1 AND b.app_id=$2 AND r.app_id=$2 "+
-		"AND ((b.resource_type='app' AND b.resource_id=$2) OR (b.resource_type='table' AND $3 <> '' AND b.resource_id=$3)) "+
-		"AND ((b.principal_type='user' AND b.principal_id=$4) "+
-		"OR (b.principal_type='group' AND b.principal_id = ANY($5::text[]))) "+
+		"AND ((b.resource_type='app' AND b.resource_id=$2) "+
+		"OR (b.resource_type='table' AND $3 <> '' AND b.resource_id=$3) "+
+		"OR (b.resource_type='view' AND $4 <> '' AND b.resource_id=$4)) "+
+		"AND ((b.principal_type='user' AND b.principal_id=$5) "+
+		"OR (b.principal_type='group' AND b.principal_id = ANY($6::text[]))) "+
 		"ORDER BY b.id",
-		tenantID, appID, tableID, userID, groupIDs)
+		tenantID, appID, tableID, viewID, userID, groupIDs)
 	if err != nil {
 		return nil, err
 	}

@@ -176,8 +176,10 @@ func collectPredicateFields(node any, set map[string]struct{}) {
 }
 
 // ValidateBindingForRole checks everything that does not need the database:
-// principal shape, the M1 binding resource types and the scope restriction
-// that keeps row/field restrictions on tables.
+// principal shape, the binding resource types and the scope restriction that
+// keeps row/field restrictions on tables. A view binding is the narrowest
+// level: it may only carry view actions and never a row predicate or field
+// permissions (D2.6).
 func ValidateBindingForRole(role Role, b RoleBinding) error {
 	switch b.PrincipalType {
 	case PrincipalUser, PrincipalGroup:
@@ -188,15 +190,35 @@ func ValidateBindingForRole(role Role, b RoleBinding) error {
 		return fieldError("principal_id", "principal_id is required")
 	}
 	switch b.ResourceType {
-	case BindApp, BindTable:
+	case BindApp, BindTable, BindView:
 	default:
 		return errUnsupportedResourceType(string(b.ResourceType))
 	}
 	if strings.TrimSpace(b.ResourceID) == "" {
 		return fieldError("resource_id", "resource_id is required")
 	}
+	if b.ResourceType == BindView {
+		return validateViewBinding(role)
+	}
 	if b.ResourceType == BindApp && role.HasScopedPermissions() {
 		return errPermissionScope()
+	}
+	return nil
+}
+
+// validateViewBinding keeps a view binding inside its ceiling: only the view
+// family, and no row predicate or field override. A role that also declares
+// table or record actions would otherwise turn a view grant into a record
+// grant, which D2.6 and D8.3 forbid.
+func validateViewBinding(role Role) error {
+	if role.HasScopedPermissions() {
+		return errViewBindingScope()
+	}
+	for rt, actions := range role.Permissions {
+		if rt == ResourceView || len(actions) == 0 {
+			continue
+		}
+		return errViewBindingPermissions(string(rt))
 	}
 	return nil
 }
