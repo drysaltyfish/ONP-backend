@@ -74,7 +74,7 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Resu
 	if _, err := s.records.ReadScope(r.Context(), tableID); err != nil {
 		return httpx.Result{}, err
 	}
-	page, err := paginationOffset(r, s.limits)
+	page, err := pagination.Offset(r, s.limits, reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -307,9 +307,4 @@ func offsetPage(items []Export, total int) any {
 		items = []Export{}
 	}
 	return pagination.NewOffsetPage(items, total)
-}
-
-// paginationOffset resolves the offset page of the task list request.
-func paginationOffset(r *http.Request, limits pagination.LimitProvider) (pagination.OffsetRequest, error) {
-	return pagination.Offset(r, limits, reqctx.TenantID(r.Context()))
 }
