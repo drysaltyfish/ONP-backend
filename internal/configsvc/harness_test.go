@@ -5,52 +5,24 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
-	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/testutil"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-type auditRecorder struct {
-	mu     sync.Mutex
-	events []ports.AuditEvent
-}
-
-func (a *auditRecorder) Record(_ context.Context, _ pgx.Tx, ev ports.AuditEvent) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.events = append(a.events, ev)
-	return nil
-}
-
-func (a *auditRecorder) all() []ports.AuditEvent {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]ports.AuditEvent(nil), a.events...)
-}
-
-func (a *auditRecorder) count(action string) int {
-	n := 0
-	for _, ev := range a.all() {
-		if ev.Action == action {
-			n++
-		}
-	}
-	return n
-}
-
+// harness is a thin adapter over testutil.Stack: the Stack owns the database,
+// the assembled service graph and the server. Only the configuration fixtures
+// and assertions live here.
 type harness struct {
 	t      *testing.T
+	stack  *testutil.Stack
 	pool   *pgxpool.Pool
 	svc    *configsvc.Service
-	audit  *auditRecorder
 	tenant string
 }
 
@@ -58,24 +30,25 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 }
 
-// testDatabase creates a fresh migrated database for the test.
+// testDatabase creates a fresh migrated database for a test that builds a
+// second service instance; the main harness uses the Stack pool.
 func testDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return testutil.Pool(t)
 }
 
-func newService(pool *pgxpool.Pool, audit ports.AuditSink) *configsvc.Service {
-	return configsvc.New(configsvc.Deps{Pool: pool, Audit: audit, Log: testLogger()})
+// newConfig builds an additional configuration service over an existing pool.
+// It is used where a test needs a second instance or a construction-time seam
+// (publisher, usage provider) app.Build does not expose.
+func newConfig(pool *pgxpool.Pool) *configsvc.Service {
+	return configsvc.New(configsvc.Deps{Pool: pool, Log: testLogger()})
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	pool := testutil.Pool(t)
-	audit := &auditRecorder{}
-	svc := newService(pool, audit)
-	t.Cleanup(svc.Close)
-	h := &harness{t: t, pool: pool, svc: svc, audit: audit}
-	h.tenant = h.createTenant("acme")
+	stack := testutil.NewStack(t)
+	h := &harness{t: t, stack: stack, pool: stack.Pool, svc: stack.Runtime.Config}
+	h.tenant = stack.Seed().NewTenant().TenantID
 	return h
 }
 
@@ -172,6 +145,18 @@ func assertEntry(t *testing.T, entries map[string]configsvc.Entry, key string, w
 	if e.Source != wantSource {
 		t.Fatalf("%s source = %q, want %q", key, e.Source, wantSource)
 	}
+}
+
+// auditCount reports how many audit rows the real audit sink persisted for an
+// action, the same production write path the stack assembles.
+func (h *harness) auditCount(action string) int {
+	h.t.Helper()
+	var n int
+	if err := h.pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM audit_logs WHERE action=$1", action).Scan(&n); err != nil {
+		h.t.Fatalf("count audit rows: %v", err)
+	}
+	return n
 }
 
 func (h *harness) countVersions(scope, tenantID string) int {

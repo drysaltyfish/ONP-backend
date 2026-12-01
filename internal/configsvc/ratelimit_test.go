@@ -3,18 +3,15 @@ package configsvc_test
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
-	"github.com/go-chi/chi/v5"
 )
 
 func TestTokenBucketTenantAndUserLayers(t *testing.T) {
@@ -107,52 +104,44 @@ func TestRateLimitMiddleware(t *testing.T) {
 	}
 	now := time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)
 	limiter := configsvc.NewRateLimiter(h.svc.Limits(), func() time.Time { return now })
-	r := chi.NewRouter()
-	r.Use(fakeAuthMiddleware)
-	r.Use(limiter.Middleware())
-	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
-	r.Get("/v1/ping", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
-	ts := httptest.NewServer(r)
-	defer ts.Close()
+	mw := limiter.Middleware()
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	serve := func(path, tenantID, userID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		reqCtx := req.Context()
+		if tenantID != "" {
+			reqCtx = reqctx.WithTenantID(reqCtx, tenantID)
+		}
+		if userID != "" {
+			reqCtx = reqctx.WithUserID(reqCtx, userID)
+		}
+		rec := httptest.NewRecorder()
+		mw(ok).ServeHTTP(rec, req.WithContext(reqCtx))
+		return rec
+	}
 
 	for i := 0; i < 10; i++ {
-		res, err := http.Get(ts.URL + "/healthz")
-		if err != nil {
-			t.Fatalf("healthz: %v", err)
-		}
-		_ = res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			t.Fatalf("healthz status = %d", res.StatusCode)
+		res := serve("/healthz", "", "")
+		if res.Code != http.StatusOK {
+			t.Fatalf("healthz status = %d", res.Code)
 		}
 	}
 
-	call := func() *http.Response {
-		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/ping", nil)
-		req.Header.Set("X-Test-Tenant", h.tenant)
-		req.Header.Set("X-Test-User", "user-a")
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("ping: %v", err)
-		}
-		return res
-	}
+	call := func() *httptest.ResponseRecorder { return serve("/v1/ping", h.tenant, "user-a") }
 	for i := 0; i < 3; i++ {
 		res := call()
-		_, _ = io.Copy(io.Discard, res.Body)
-		_ = res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			t.Fatalf("request %d status = %d", i, res.StatusCode)
+		if res.Code != http.StatusOK {
+			t.Fatalf("request %d status = %d", i, res.Code)
 		}
 	}
 	res := call()
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want 429", res.StatusCode)
+	if res.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", res.Code)
 	}
-	if got := res.Header.Get("Retry-After"); got != "1" {
+	if got := res.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("Retry-After = %q, want 1", got)
 	}
-	body, _ := io.ReadAll(res.Body)
+	body := res.Body.Bytes()
 	var envelope struct {
 		Error struct {
 			Code    string         `json:"code"`
@@ -172,26 +161,7 @@ func TestRateLimitMiddleware(t *testing.T) {
 	// Refill restores the tenant bucket.
 	now = now.Add(time.Second)
 	res2 := call()
-	defer res2.Body.Close()
-	if res2.StatusCode != http.StatusOK {
-		t.Fatalf("after refill status = %d", res2.StatusCode)
+	if res2.Code != http.StatusOK {
+		t.Fatalf("after refill status = %d", res2.Code)
 	}
-}
-
-// fakeAuthMiddleware injects the identity that the real server middleware would
-// have established from the bearer token.
-func fakeAuthMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		if v := r.Header.Get("X-Test-Tenant"); v != "" {
-			ctx = reqctx.WithTenantID(ctx, v)
-		}
-		if v := r.Header.Get("X-Test-User"); v != "" {
-			ctx = reqctx.WithUserID(ctx, v)
-		}
-		if v := r.Header.Get("X-Test-Scopes"); v != "" {
-			ctx = reqctx.WithScopes(ctx, strings.Split(v, ","))
-		}
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
 }

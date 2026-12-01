@@ -68,7 +68,7 @@ func TestVersionHistoryAndRollback(t *testing.T) {
 	if got := h.countVersions(configsvc.ScopeGlobal, ""); got != 3 {
 		t.Fatalf("versions after rollback = %d, want 3", got)
 	}
-	if got := h.audit.count(configsvc.ActionConfigRollback); got != 1 {
+	if got := h.auditCount(configsvc.ActionConfigRollback); got != 1 {
 		t.Fatalf("rollback audits = %d, want 1", got)
 	}
 }
@@ -115,7 +115,7 @@ func TestRollbackRejectsUnknownOrForeignVersion(t *testing.T) {
 func TestConcurrentConfigWritesStayAtomic(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	second := newService(h.pool, h.audit)
+	second := newConfig(h.pool)
 
 	const writers = 8
 	const rounds = 3
