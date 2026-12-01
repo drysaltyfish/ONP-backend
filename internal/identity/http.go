@@ -8,7 +8,6 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
-	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/go-chi/chi/v5"
 )
@@ -150,13 +149,4 @@ func decodeOptional(r *http.Request, dst any) error {
 		return errs.Invalid("invalid JSON body")
 	}
 	return nil
-}
-
-func pageParams(r *http.Request) (pagination.Params, error) {
-	return pagination.Parse(r, nil, reqctx.TenantID(r.Context()))
-}
-
-type listResponse[T any] struct {
-	Items []T `json:"items"`
-	Total int `json:"total"`
 }
