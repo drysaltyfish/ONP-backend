@@ -92,8 +92,10 @@ func (h *harness) failAudit(fail bool) {
 	}
 }
 
-// setValidateField adds a field validator on top of the production hooks.
-func (h *harness) setValidateField(fn func(context.Context, pgx.Tx, data.Table, data.FieldInput) error) {
+// setValidateField adds a field validator on top of the production hooks. The
+// stored definition is passed through as current so a hook can tell an update
+// from a creation.
+func (h *harness) setValidateField(fn func(context.Context, pgx.Tx, data.Table, *data.Field, data.FieldInput) error) {
 	h.t.Helper()
 	hooks := h.hooks
 	hooks.ValidateField = fn

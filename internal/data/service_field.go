@@ -81,7 +81,7 @@ func (s *Service) CreateField(ctx context.Context, tableID string, in FieldInput
 				return err
 			}
 		}
-		if err := s.hooks.validateField(ctx, tx, locked, in); err != nil {
+		if err := s.hooks.validateField(ctx, tx, locked, nil, in); err != nil {
 			return err
 		}
 		position, positionErr := maxFieldPosition(ctx, tx, locked.ID)
@@ -180,7 +180,7 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 			// link target table here). Renaming or re-flagging an existing field is
 			// not a definition change: a field whose target table was deleted
 			// afterwards must stay editable so the operator can repair it.
-			if err := s.hooks.validateField(ctx, tx, locked, fieldInputOf(target)); err != nil {
+			if err := s.hooks.validateField(ctx, tx, locked, &current, fieldInputOf(target)); err != nil {
 				return err
 			}
 		}
