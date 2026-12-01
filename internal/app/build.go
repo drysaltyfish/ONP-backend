@@ -73,7 +73,10 @@ type Runtime struct {
 	Views   *views.Service
 	Collab  *collab.Service
 	// Identity issues and validates sessions; callers need it for Bootstrap.
-	Identity      *identity.Service
+	Identity *identity.Service
+	// Link is the relation repair task of ticket 02. The root composition runs it
+	// daily; tests drive it through this field.
+	Link          *link.Repairer
 	Bus           *events.Bus
 	Authenticator server.Authenticator
 	// Mount registers the route table on the versioned router. It is derived
@@ -165,6 +168,9 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	recordsSvc.SetRelationMaintainer(link.NewMaintainer(link.Deps{
 		Registry: fieldtype.Default(), IDs: idgen.Or(ids),
 	}))
+	// The repair task compares the derived relation snapshots with the edge table
+	// and repairs them; app.Run schedules it daily.
+	linkRepair := link.NewRepairer(link.RepairDeps{Pool: pool, Alert: auditSvc, Log: log})
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc, CursorSecret: d.CursorSecret,
 		// Link cells are returned as {id,label,dangling} on every read path.
@@ -238,6 +244,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Views:         viewsSvc,
 		Collab:        collabSvc,
 		Identity:      ident,
+		Link:          linkRepair,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
 	}

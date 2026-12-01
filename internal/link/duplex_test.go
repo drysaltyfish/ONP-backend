@@ -25,7 +25,13 @@ type duplexFixture struct {
 
 func newDuplexFixture(t *testing.T) (*harness, duplexFixture) {
 	t.Helper()
-	h := newHarness(t)
+	return newDuplexFixtureOn(t, newHarness(t))
+}
+
+// newDuplexFixtureOn builds the fixture on an existing harness, so a test can
+// choose the construction options of the stack.
+func newDuplexFixtureOn(t *testing.T, h *harness) (*harness, duplexFixture) {
+	t.Helper()
 	tnt := h.tenant()
 	tenant, admin := tnt.TenantID, tnt.UserID
 	appID, _ := h.newApp(tenant, admin, "duplex-app")

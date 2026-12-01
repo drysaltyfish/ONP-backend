@@ -96,7 +96,15 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	s := testutil.NewStack(t)
+	return newHarnessWith(t, testutil.StackOptions{})
+}
+
+// newHarnessWith builds the same harness with explicit construction options. A
+// test that asserts on persisted alerts passes KeepAuditIdle so it owns the
+// alert queue and FlushAlerts is deterministic.
+func newHarnessWith(t *testing.T, opts testutil.StackOptions) *harness {
+	t.Helper()
+	s := testutil.NewStackWith(t, opts)
 	counter := newCountingQuerier(s.Pool)
 	// The decorator seam is public: the same production decorator reads through
 	// the counted querier, so the statement-count assertions observe the real
