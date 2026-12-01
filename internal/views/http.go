@@ -3,7 +3,6 @@ package views
 import (
 	"net/http"
 
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -16,13 +15,13 @@ import (
 // The form and sharing endpoints of the OpenAPI document are deliberately not
 // mounted: M1 answers 404 for them.
 func (s *Service) Mount(r chi.Router) {
-	r.Get("/tables/{table_id}/views", s.handleList)
-	r.Post("/tables/{table_id}/views", s.handleCreate)
-	r.Get("/views/{view_id}", s.handleGet)
-	r.Patch("/views/{view_id}", s.handleUpdate)
-	r.Delete("/views/{view_id}", s.handleDelete)
-	r.Post("/views/{view_id}/duplicate", s.handleDuplicate)
-	r.Get("/views/{view_id}/records", s.handleRecords)
+	r.Get("/tables/{table_id}/views", httpx.Endpoint(s.handleList))
+	r.Post("/tables/{table_id}/views", httpx.Endpoint(s.handleCreate))
+	r.Get("/views/{view_id}", httpx.Endpoint(s.handleGet))
+	r.Patch("/views/{view_id}", httpx.Endpoint(s.handleUpdate))
+	r.Delete("/views/{view_id}", httpx.Endpoint(s.handleDelete))
+	r.Post("/views/{view_id}/duplicate", httpx.Endpoint(s.handleDuplicate))
+	r.Get("/views/{view_id}/records", httpx.Endpoint(s.handleRecords))
 }
 
 type viewListResponse struct {
@@ -39,92 +38,76 @@ type pageResponse struct {
 	Warnings   []Warning        `json:"warnings,omitempty"`
 }
 
-func (s *Service) fail(w http.ResponseWriter, r *http.Request, err error) {
-	errs.LogWrite(r.Context(), s.log, w, r, err)
-}
-
-func viewIDOf(r *http.Request) string { return chi.URLParam(r, "view_id") }
-
-func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
-	views, err := s.List(r.Context(), chi.URLParam(r, "table_id"))
+func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	views, err := s.List(r.Context(), httpx.PathParam(r, "table_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, viewListResponse{Items: views})
+	return httpx.Result{Status: http.StatusOK, Body: viewListResponse{Items: views}}, nil
 }
 
-func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in Input
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	view, err := s.Create(r.Context(), chi.URLParam(r, "table_id"), in)
+	view, err := s.Create(r.Context(), httpx.PathParam(r, "table_id"), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusCreated, view)
+	return httpx.Result{Status: http.StatusCreated, Body: view}, nil
 }
 
-func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) {
-	view, err := s.Get(r.Context(), viewIDOf(r))
+func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	view, err := s.Get(r.Context(), httpx.PathParam(r, "view_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, view)
+	return httpx.Result{Status: http.StatusOK, Body: view}, nil
 }
 
-func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var patch Patch
 	if err := httpx.Decode(w, r, &patch); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	view, err := s.Update(r.Context(), viewIDOf(r), patch)
+	view, err := s.Update(r.Context(), httpx.PathParam(r, "view_id"), patch)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, view)
+	return httpx.Result{Status: http.StatusOK, Body: view}, nil
 }
 
-func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) {
-	if err := s.Delete(r.Context(), viewIDOf(r)); err != nil {
-		s.fail(w, r, err)
-		return
+func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	if err := s.Delete(r.Context(), httpx.PathParam(r, "view_id")); err != nil {
+		return httpx.Result{}, err
 	}
-	httpx.NoContent(w)
+	return httpx.Result{Status: http.StatusNoContent}, nil
 }
 
-func (s *Service) handleDuplicate(w http.ResponseWriter, r *http.Request) {
-	view, err := s.Duplicate(r.Context(), viewIDOf(r))
+func (s *Service) handleDuplicate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	view, err := s.Duplicate(r.Context(), httpx.PathParam(r, "view_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusCreated, view)
+	return httpx.Result{Status: http.StatusCreated, Body: view}, nil
 }
 
-func (s *Service) handleRecords(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleRecords(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	tenantID := reqctx.TenantID(r.Context())
 	params, err := pagination.Parse(r, s.limitProvider(), tenantID)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	page, err := s.Records(r.Context(), viewIDOf(r), PageParams{
+	page, err := s.Records(r.Context(), httpx.PathParam(r, "view_id"), PageParams{
 		Limit: params.Limit, Offset: params.Offset, Cursor: params.Cursor,
 	})
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, pageResponse{
+	return httpx.Result{Status: http.StatusOK, Body: pageResponse{
 		Items: page.Items, Total: page.Total, NextCursor: page.NextCursor, Warnings: page.Warnings,
-	})
+	}}, nil
 }
 
 // limitProvider adapts the configured page cap to the pagination parser.
