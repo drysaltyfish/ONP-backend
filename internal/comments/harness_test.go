@@ -235,3 +235,16 @@ func (h *harness) patchComment(tenantID, userID, commentID string, body map[stri
 func (h *harness) deleteComment(tenantID, userID, commentID string) apiResponse {
 	return h.do(http.MethodDelete, "/v1/comments/"+commentID, tenantID, userID, nil)
 }
+
+// anotherRecord creates a second record of the fixture table through the record
+// write API, so a test can build a cross-record reply target.
+func (h *harness) anotherRecord(f fixture) string {
+	h.t.Helper()
+	res := h.do(http.MethodPost, "/v1/tables/"+f.TableID+"/records", f.TenantID, f.OwnerID,
+		map[string]any{"data": map[string]any{h.primaryFieldID(f): "记录二"}})
+	if res.status != http.StatusCreated {
+		h.t.Fatalf("create second record = %d %s", res.status, res.raw)
+	}
+	id, _ := res.body["id"].(string)
+	return id
+}
