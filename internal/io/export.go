@@ -13,7 +13,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
-	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/views"
@@ -73,9 +72,28 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) (httpx.Resul
 		return httpx.Result{}, err
 	}
 	if job.Type != jobs.KindExport {
-		return httpx.Result{}, errs.NotFound("export")
+		return httpx.Result{}, errExportNotFound()
+	}
+	tableID := taskTableID(job)
+	if tableID == "" {
+		return httpx.Result{}, errExportNotFound()
+	}
+	// The same re-check as /v1/imports/{import_id}: the task of a table the
+	// caller may no longer read is a 404, not a 403, so the detail cannot
+	// confirm that the task exists (docs/imports-exports.md §14).
+	if err := s.requireTableReadable(r.Context(), tableID); err != nil {
+		return httpx.Result{}, errExportNotFound()
 	}
 	return httpx.Result{Status: http.StatusOK, Body: exportOf(job)}, nil
+}
+
+// errExportNotFound is the canonical 404 of the export detail endpoint: an
+// unknown job, a job of another kind and a job whose table the caller may no
+// longer read are indistinguishable from outside, exactly like the import
+// detail (docs/imports-exports.md §14; the OpenAPI table documents
+// job.not_found for both).
+func errExportNotFound() *errs.Error {
+	return errs.New("job.not_found", http.StatusNotFound, "export not found")
 }
 
 // handleList pages the export tasks of one table, newest first.
@@ -124,7 +142,7 @@ func (s *Service) resolve(ctx context.Context, plan exportPlan) (resolved, error
 			return resolved{}, err
 		}
 		if view.TableID != plan.TableID {
-			return resolved{}, errs.NotFound("view")
+			return resolved{}, errNotFound("view")
 		}
 		// The columns of a view export are the visible field set of the view
 		// read: the export projection takes its mask from views.EffectiveRead
@@ -255,7 +273,7 @@ func selectColumns(scope records.ReadScope, mask map[string]struct{}, selection 
 		}
 		if len(forbidden) > 0 {
 			sort.Strings(forbidden)
-			return nil, policy.FieldForbidden(forbidden)
+			return nil, errFieldForbidden(forbidden)
 		}
 	}
 	columns := make([]data.Field, 0, len(scope.Fields))
