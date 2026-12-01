@@ -32,7 +32,7 @@ func TestForeignCancelLeavesTheRowUntouched(t *testing.T) {
 
 	// A second process on the same database: it shares the pool and the clock
 	// but owns no attempt, exactly like a worker of another instance.
-	other := jobs.New(jobs.Deps{Pool: h.stack.Pool, Clock: h.clk, Audit: h.stack.Runtime.Audit, Dir: h.dir})
+	other := h.bareService()
 	_, err = other.Cancel(h.ctx(), job.ID)
 	apiErr, ok := errs.As(err)
 	if !ok || apiErr.Code != "job.not_cancellable" || apiErr.Status != http.StatusConflict {
