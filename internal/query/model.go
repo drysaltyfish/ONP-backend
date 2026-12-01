@@ -46,7 +46,9 @@ type Deps struct {
 	Records ReadSeam
 	// Config supplies limit.page_size. A nil service keeps the protocol cap.
 	Config *configsvc.Service
-	// Registry is the field type registry; it defaults to fieldtype.Default.
+	// Registry is the field type registry. It is required: the filter compiler
+	// and the row predicate read the same declarations the write path
+	// normalizes with (ticket 06).
 	Registry *fieldtype.Registry
 	// CursorSecret signs the opaque cursors. Startup fails without it.
 	CursorSecret []byte
@@ -84,14 +86,14 @@ func New(d Deps) (*Service, error) {
 	if d.Pool == nil {
 		return nil, errors.New("query: a database pool is required")
 	}
+	if d.Registry == nil {
+		return nil, errors.New("query: a field type registry is required")
+	}
 	log := d.Log
 	if log == nil {
 		log = slog.Default()
 	}
 	registry := d.Registry
-	if registry == nil {
-		registry = fieldtype.Default()
-	}
 	return &Service{
 		pool: d.Pool, log: log, records: d.Records, config: d.Config,
 		registry: registry, secret: d.CursorSecret, decorator: d.Decorator,
@@ -175,8 +177,7 @@ func (s *Service) Page(ctx context.Context, tableID string, req Request) (Page, 
 // catalog builds the field catalogue of one read scope and narrows it to the
 // fields the caller may read.
 func (s *Service) catalog(scope records.ReadScope) *catalog {
-	cat := newCatalog(scope.Fields)
-	cat.registry = s.registry
+	cat := newCatalog(scope.Fields, s.registry)
 	cat.restrict(scope.Desc.ReadableFields)
 	cat.tableID = scope.Table.ID
 	cat.tenantID = scope.Table.TenantID

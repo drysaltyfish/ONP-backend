@@ -62,6 +62,14 @@ type AlertSink interface {
 	Emit(ctx context.Context, ev AlertEvent)
 }
 
+// AlertOr returns sink, or a LogAlert writing through log when sink is nil.
+func AlertOr(sink AlertSink, log *slog.Logger) AlertSink {
+	if sink == nil {
+		return LogAlert{Log: log}
+	}
+	return sink
+}
+
 type LogAudit struct{ Log *slog.Logger }
 
 func (l LogAudit) Record(ctx context.Context, _ pgx.Tx, ev AuditEvent) error {

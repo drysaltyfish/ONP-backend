@@ -298,8 +298,10 @@ func (s *Service) ListAlerts(ctx context.Context, f AlertFilter, p PageParams) (
 		return page, nil
 	}
 
+	// Same classification entry as the audit list: one row, db.One.
 	var total int
-	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM alerts "+where, args...).Scan(&total); err != nil {
+	rowErr := s.pool.QueryRow(ctx, "SELECT count(*) FROM alerts "+where, args...).Scan(&total)
+	if _, err := db.One("alert", total, rowErr); err != nil {
 		return AlertPage{}, err
 	}
 	offset := 0
@@ -359,19 +361,25 @@ func queryAlerts(ctx context.Context, pool *pgxpool.Pool, where string, args []a
 		return nil, err
 	}
 	defer rows.Close()
-	items := []AlertEntry{}
-	for rows.Next() {
+	items, err := db.Collect(rows, func(row pgx.Rows) (AlertEntry, error) {
 		var item AlertEntry
-		if err := rows.Scan(&item.ID, &item.TenantID, &item.Level, &item.Source,
+		if err := row.Scan(&item.ID, &item.TenantID, &item.Level, &item.Source,
 			&item.Summary, &item.Context, &item.Count, &item.FirstSeenAt,
 			&item.LastSeenAt, &item.AcknowledgedAt, &item.AcknowledgedBy); err != nil {
-			return nil, err
+			return AlertEntry{}, err
 		}
 		item.CreatedAt = item.FirstSeenAt
 		item.Acknowledged = item.AcknowledgedAt != nil
-		items = append(items, item)
+		return item, nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return items, rows.Err()
+	if items == nil {
+		// An empty page stays an empty JSON array, not null.
+		items = []AlertEntry{}
+	}
+	return items, nil
 }
 
 // AckAlert acknowledges one alert. Repeated acknowledgements are idempotent

@@ -104,6 +104,14 @@ func (s *session) sendSnapshot(since, oldest int64) {
 		s.sendOpError("", err)
 		return
 	}
+	// The read scope is resolved once, before the snapshot transaction opens: it
+	// reads the table, its fields and the caller's grants, and doing that inside
+	// the transaction would take a second pool connection per page.
+	scope, err := s.svc.query.PrepareSnapshot(s.ctx, table)
+	if err != nil {
+		s.sendOpError("", err)
+		return
+	}
 	txErr := db.InTx(s.ctx, s.svc.pool, pgx.TxOptions{
 		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
 	}, func(tx pgx.Tx) error {
@@ -116,7 +124,7 @@ func (s *session) sendSnapshot(since, oldest int64) {
 		index := 0
 		for {
 			req := query.Request{Limit: chunk, Offset: &offset}
-			page, err := s.svc.query.SnapshotPage(s.ctx, tx, table, req)
+			page, err := s.svc.query.SnapshotPage(s.ctx, tx, scope, req)
 			if err != nil {
 				s.svc.log.ErrorContext(s.ctx, "collab snapshot page failed",
 					"table_id", s.tableID, "offset", offset, "error", err)

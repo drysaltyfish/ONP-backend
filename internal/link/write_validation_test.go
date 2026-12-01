@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/fieldtype"
-	"github.com/bitnp/onp-backend/internal/link"
 )
 
 // titleRecord creates one record of tableID with the given primary value and
@@ -258,7 +257,7 @@ func TestDryRunReportsAnInvalidLink(t *testing.T) {
 }
 
 func TestLinkFieldDeclaresTheDocumentedOperators(t *testing.T) {
-	registry := fieldtype.Default()
+	registry := stackRegistry(t)
 	for _, op := range []string{"eq", "neq", "is_empty", "is_not_empty"} {
 		if !registry.SupportsOperator(fieldtype.Link, op) {
 			t.Fatalf("link must support %s", op)
@@ -271,8 +270,8 @@ func TestLinkFieldDeclaresTheDocumentedOperators(t *testing.T) {
 		t.Fatal("link must not be comparable")
 	}
 	label := registry.Label(fieldtype.Link)
-	if label != link.TypeLabel {
-		t.Fatalf("label = %q, want %q", label, link.TypeLabel)
+	if label != "关联" {
+		t.Fatalf("label = %q, want the documented 关联", label)
 	}
 	_ = fmt.Sprint(label)
 }
