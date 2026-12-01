@@ -137,7 +137,7 @@ func (s *Service) grantsFor(ctx context.Context, sub Subject, res Resource) ([]G
 	if sub.UserID == "" {
 		return nil, errs.Unauthorized("auth.token_missing", "missing bearer token")
 	}
-	if grants, ok := s.cache.get(sub.TenantID, sub.UserID, res.Type, res.ID); ok {
+	if grants, ok := s.cache.get(sub.TenantID, sub.UserID, res); ok {
 		return grants, nil
 	}
 	epoch := s.cache.epoch(sub.TenantID)
@@ -146,7 +146,7 @@ func (s *Service) grantsFor(ctx context.Context, sub Subject, res Resource) ([]G
 	if err != nil {
 		return nil, err
 	}
-	s.cache.put(sub.TenantID, sub.UserID, res.Type, res.ID, epoch, grants)
+	s.cache.put(sub.TenantID, sub.UserID, res, epoch, grants)
 	return grants, nil
 }
 
