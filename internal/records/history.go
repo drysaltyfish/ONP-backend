@@ -26,9 +26,9 @@ type HistoryEntry struct {
 	At        time.Time `json:"at"`
 }
 
-// HistoryQuery filters one history read. A zero From means "inside the retention
-// window", which the store applies as the lower bound; To, ActorID and RecordID
-// are optional narrowings.
+// HistoryQuery filters one history read. A zero From means no client narrowing:
+// the retention cutoff is always applied as the lower bound by the service. To,
+// ActorID and RecordID are optional narrowings.
 type HistoryQuery struct {
 	From     time.Time
 	To       *time.Time

@@ -73,6 +73,9 @@ func readHistory(ctx context.Context, q db.Querier, filter historyFilter, limit,
 	if _, err := db.One("operation", entries, err); err != nil {
 		return nil, 0, err
 	}
+	// Close the cursor before the count: when q is the caller's transaction, a
+	// second statement on the same connection while the rows are open fails
+	// with "conn busy". The deferred close stays for the error paths.
 	rows.Close()
 	var total int
 	countErr := q.QueryRow(ctx, "SELECT count(*) FROM operations WHERE "+where, args...).Scan(&total)
