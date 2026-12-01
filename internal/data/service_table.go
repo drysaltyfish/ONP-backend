@@ -5,6 +5,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -387,7 +388,7 @@ func (s *Service) tableForManage(ctx context.Context, tableID string) (policy.Su
 
 // activeTable loads a table that is not deleted and whose application is not
 // deleted: a table of a deleted app is inaccessible.
-func (s *Service) activeTable(ctx context.Context, q Querier, tenantID, tableID string) (Table, error) {
+func (s *Service) activeTable(ctx context.Context, q db.Querier, tenantID, tableID string) (Table, error) {
 	table, err := tableByID(ctx, q, tenantID, tableID, false)
 	if err != nil {
 		if isNoRows(err) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/jackc/pgx/v5"
@@ -36,7 +37,7 @@ type Summary struct {
 type Decorator struct {
 	registry *fieldtype.Registry
 	targets  TargetResolver
-	q        data.Querier
+	q        db.Querier
 }
 
 // NewDecorator builds the read summary decorator.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/jackc/pgx/v5"
@@ -100,7 +101,7 @@ type targetGroup struct {
 // Validate checks every submitted link value of one record write. The source
 // tenant and table are already captured by Prepare: a link value only depends on
 // its target table.
-func (c *valueCheck) Validate(ctx context.Context, q data.Querier, _, _ string, values map[string]any) error {
+func (c *valueCheck) Validate(ctx context.Context, q db.Querier, _, _ string, values map[string]any) error {
 	if len(c.links) == 0 || len(values) == 0 {
 		return nil
 	}
@@ -146,7 +147,7 @@ func (c *valueCheck) Validate(ctx context.Context, q data.Querier, _, _ string, 
 // checkTarget verifies one target table: the table must be alive in this
 // tenant and application, the caller must be able to read it, and every id must
 // name a live record inside the caller's row scope.
-func (c *valueCheck) checkTarget(ctx context.Context, q data.Querier, target string, group *targetGroup) error {
+func (c *valueCheck) checkTarget(ctx context.Context, q db.Querier, target string, group *targetGroup) error {
 	if len(group.ids) == 0 {
 		return nil
 	}
@@ -180,7 +181,7 @@ func (c *valueCheck) checkTarget(ctx context.Context, q data.Querier, target str
 
 // alive reports whether the target table and its application are both active in
 // the source tenant and application. The answer is cached per transaction.
-func (c *valueCheck) alive(ctx context.Context, q data.Querier, target string) (bool, error) {
+func (c *valueCheck) alive(ctx context.Context, q db.Querier, target string) (bool, error) {
 	if value, ok := c.active[target]; ok {
 		return value, nil
 	}
@@ -204,7 +205,7 @@ func (c *valueCheck) alive(ctx context.Context, q data.Querier, target string) (
 // targetRows loads the live target records of one table in one query for the
 // whole write. Rows are scoped by tenant, so a cross-tenant id never reaches
 // another tenant's data.
-func (c *valueCheck) targetRows(ctx context.Context, q data.Querier, target string, ids []string) (map[string]map[string]any, error) {
+func (c *valueCheck) targetRows(ctx context.Context, q db.Querier, target string, ids []string) (map[string]map[string]any, error) {
 	rows, err := q.Query(ctx,
 		"SELECT id, data FROM records WHERE table_id=$1 AND tenant_id=$2 AND deleted_at IS NULL AND id = ANY($3)",
 		target, c.tenantID, ids)

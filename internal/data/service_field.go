@@ -9,6 +9,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -26,7 +27,7 @@ func (s *Service) ListFields(ctx context.Context, tableID string) ([]Field, erro
 
 // FieldsForTable loads the active fields of a table. Ticket 07 uses it on the
 // write path to validate and normalize submitted values.
-func (s *Service) FieldsForTable(ctx context.Context, q Querier, tableID string) ([]Field, error) {
+func (s *Service) FieldsForTable(ctx context.Context, q db.Querier, tableID string) ([]Field, error) {
 	fields, err := fieldsByTable(ctx, q, tableID)
 	if err != nil {
 		return nil, errs.Internal(err)
@@ -38,7 +39,7 @@ func (s *Service) FieldsForTable(ctx context.Context, q Querier, tableID string)
 }
 
 // Field loads one active field of a table.
-func (s *Service) Field(ctx context.Context, q Querier, tenantID, tableID, fieldID string) (Field, error) {
+func (s *Service) Field(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) (Field, error) {
 	field, err := fieldByID(ctx, q, tenantID, tableID, fieldID)
 	if err != nil {
 		if isNoRows(err) {
@@ -51,7 +52,7 @@ func (s *Service) Field(ctx context.Context, q Querier, tenantID, tableID, field
 
 // LockTable locks a table row and validates that the table and its application
 // are active. It is the first step of every schema or record mutation.
-func (s *Service) LockTable(ctx context.Context, q Querier, tenantID, tableID string) (Table, error) {
+func (s *Service) LockTable(ctx context.Context, q db.Querier, tenantID, tableID string) (Table, error) {
 	table, err := tableForUpdate(ctx, q, tenantID, tableID, false)
 	if err != nil {
 		if isNoRows(err) {
