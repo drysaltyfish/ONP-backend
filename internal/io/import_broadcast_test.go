@@ -87,8 +87,8 @@ func (h *harness) dialCollab(tableID, token string) *websocket.Conn {
 // readFrame reads one JSON frame.
 func readFrame(t *testing.T, conn *websocket.Conn) map[string]any {
 	t.Helper()
-	if err := conn.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
-		t.Fatalf("set read deadline: %v", err)
+	if err := conn.SetReadDeadline(time.Now().Add(waitBudget(10 * time.Second))); err != nil {
+		t.Fatalf("arm read deadline: %v", err)
 	}
 	_, payload, err := conn.ReadMessage()
 	if err != nil {
