@@ -9,10 +9,6 @@ import (
 // Typed errors of the record write path. Codes are fixed by the specification
 // and by ticket 07; handlers only render them.
 
-func errNotFound(resource string) *errs.Error {
-	return errs.New("resource.not_found", http.StatusNotFound, resource+" not found")
-}
-
 // errValidation builds one 422 with per-field diagnostics.
 func errValidation(message string, fields []map[string]any) *errs.Error {
 	return errs.Fields(message, fields)
@@ -29,18 +25,6 @@ func errReadOnlyField(fields []string) *errs.Error {
 	e := errs.New("field.readonly", http.StatusUnprocessableEntity, "server-assigned fields are read-only")
 	e.Details = map[string]any{"fields": fields}
 	return e
-}
-
-// errFieldForbidden rejects a write to a field the caller may not write.
-func errFieldForbidden(fields []string) *errs.Error {
-	e := errs.Forbidden("field.forbidden", "the caller may not write these fields")
-	e.Details = map[string]any{"fields": fields}
-	return e
-}
-
-// errRowForbidden rejects a write that lands outside the writable row scope.
-func errRowForbidden() *errs.Error {
-	return errs.Forbidden("perm.row_forbidden", "the record is outside the writable row scope")
 }
 
 // errVersionConflict reports an optimistic-lock mismatch together with the
