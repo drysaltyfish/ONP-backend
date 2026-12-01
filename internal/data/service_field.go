@@ -240,7 +240,7 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 	}
 	target.UpdatedAt = s.now()
 	if err := updateFieldRow(ctx, tx, target); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "fields_table_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "fields_table_name_key" {
 			return Field{}, errFieldNameConflict()
 		}
 		return Field{}, errs.Internal(err)
@@ -368,7 +368,7 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 	archived.Position = position + 1
 	archived.UpdatedAt = s.now()
 	if err := insertField(ctx, tx, archived); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "fields_table_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "fields_table_name_key" {
 			return Field{}, errFieldNameConflict()
 		}
 		return Field{}, errs.Internal(err)

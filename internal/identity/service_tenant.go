@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/jackc/pgx/v5"
@@ -51,13 +52,13 @@ func (s *Service) CreateTenant(ctx context.Context, actor Actor, req CreateTenan
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := s.store.CreateTenant(ctx, tx, tenant); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "tenants_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tenants_name_key" {
 			return Tenant{}, errs.Conflict("tenant.name_conflict", "tenant name already exists")
 		}
 		return Tenant{}, errs.Internal(err)
 	}
 	if err := s.store.CreateUser(ctx, tx, admin); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok {
+		if constraint, ok := db.UniqueViolation(err); ok {
 			switch constraint {
 			case "users_username_key":
 				return Tenant{}, errs.Conflict("user.username_conflict", "username already exists")
@@ -165,7 +166,7 @@ func (s *Service) UpdateTenant(ctx context.Context, actor Actor, tenantID string
 	}
 	tenant.UpdatedAt = s.clock.Now()
 	if err := s.store.UpdateTenant(ctx, tx, tenant); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "tenants_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tenants_name_key" {
 			return Tenant{}, errs.Conflict("tenant.name_conflict", "tenant name already exists")
 		}
 		return Tenant{}, errs.Internal(err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 )
@@ -24,7 +25,7 @@ func (s *Service) CreateGroup(ctx context.Context, actor Actor, name string) (Gr
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := s.store.CreateGroup(ctx, tx, group); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "groups_tenant_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "groups_tenant_name_key" {
 			return Group{}, errs.Conflict("group.name_conflict", "group name already exists")
 		}
 		return Group{}, errs.Internal(err)
@@ -98,7 +99,7 @@ func (s *Service) RenameGroup(ctx context.Context, actor Actor, groupID, name st
 	before := map[string]any{"name": group.Name}
 	group.Name = strings.TrimSpace(name)
 	if err := s.store.RenameGroup(ctx, tx, group.ID, group.Name); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "groups_tenant_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "groups_tenant_name_key" {
 			return Group{}, errs.Conflict("group.name_conflict", "group name already exists")
 		}
 		return Group{}, errs.Internal(err)
