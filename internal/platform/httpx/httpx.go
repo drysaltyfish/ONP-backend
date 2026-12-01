@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -131,55 +131,131 @@ func Timeout(d time.Duration) func(http.Handler) http.Handler {
 	}
 }
 
-// bodyDefaults is the composition-wide request-body cap that routes without
-// their own MaxBody inherit. Like the logger and the alert callback it is set
-// once at composition time (server.New) and only read while serving.
-var bodyDefaults struct {
-	mu  sync.RWMutex
-	max int64
+// BodyPolicy is the request-body framing of one route: which kind of body it
+// carries and, for a route that reads one, the effective cap in bytes. Mount
+// publishes each route's policy and PolicyFor reads it back, so a middleware
+// that runs before the route chain asks what the route allows instead of
+// guessing a composition default.
+type BodyPolicy struct {
+	// Kind is the framing the route declared.
+	Kind BodyKind
+	// MaxBody is the effective cap in bytes; 0 means the route reads no body.
+	MaxBody int64
 }
 
-// DefaultBodyLimit returns the cap a route without an explicit MaxBody
-// inherits. An unset default is 1 MiB, the same value the server used before
-// the cap became a per-route property.
-func DefaultBodyLimit() int64 {
-	bodyDefaults.mu.RLock()
-	defer bodyDefaults.mu.RUnlock()
-	if bodyDefaults.max <= 0 {
-		return defaultMaxBodyBytes
-	}
-	return bodyDefaults.max
-}
+// Bufferable reports whether a middleware outside the route chain may read this
+// body into memory under the cap. Only a JSON route may be buffered: an upload
+// stays streaming and a stream route reads no body at all.
+func (p BodyPolicy) Bufferable() bool { return p.Kind == BodyJSON }
 
-// SetDefaultBodyLimit sets the composition-wide request-body cap. It is safe to
-// call concurrently with request handling.
-func SetDefaultBodyLimit(n int64) {
-	bodyDefaults.mu.Lock()
-	defer bodyDefaults.mu.Unlock()
-	bodyDefaults.max = n
-}
-
-// defaultMaxBodyBytes is the fallback cap when nothing set one; it is the
-// historical 1 MiB of the /v1 router.
+// defaultMaxBodyBytes is the cap a route without MaxBody inherits when the
+// composition root published none; it is the historical 1 MiB of the /v1
+// router.
 const defaultMaxBodyBytes = 1 << 20
 
-// BodyLimit caps request bodies. A declared Content-Length over the cap is
-// answered with the canonical 413 before the handler reads anything, so an
-// oversized upload fails deterministically instead of at the first read; a
-// chunked body is still bounded by MaxBytesReader while it is read.
-func BodyLimit(n int64) func(http.Handler) http.Handler {
+// bodyDefaultKey carries the composition-wide body cap on the request context.
+type bodyDefaultKey struct{}
+
+// BodyDefault publishes the composition-wide request-body cap on the request.
+// It replaces the process-wide setter the body policy used to read: the value
+// belongs to the composed middleware chain (server.New installs it on /v1), it
+// is published per request, and a route that declares MaxBody ignores it. It
+// must sit before any middleware that reads a body.
+func BodyDefault(maxBody int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if n > 0 && r.ContentLength > n {
-				errs.Write(w, r, errs.New("request.too_large", http.StatusRequestEntityTooLarge, "request body too large"))
-				return
-			}
-			if r.Body != nil && n > 0 {
-				r.Body = http.MaxBytesReader(w, r.Body, n)
-			}
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), bodyDefaultKey{}, maxBody)))
 		})
 	}
+}
+
+// compositionBodyLimit returns the cap a route without MaxBody inherits from
+// this request: the value or BodyDefault published, else the historical
+// default.
+func compositionBodyLimit(r *http.Request) int64 {
+	if r != nil {
+		if n, ok := r.Context().Value(bodyDefaultKey{}).(int64); ok && n > 0 {
+			return n
+		}
+	}
+	return defaultMaxBodyBytes
+}
+
+// PolicyFor returns the body policy of the route this request is matched to.
+// The registry is filled by Mount. A request that matches no mounted route (an
+// unknown path, or a unit test driving one middleware directly) gets the JSON
+// kind with the composition default, so a body read outside a route chain is
+// still bounded.
+func PolicyFor(r *http.Request) BodyPolicy {
+	policy, ok := lookupPolicy(r.Method, r.URL.Path)
+	if !ok {
+		policy = BodyPolicy{Kind: BodyJSON}
+	}
+	if policy.Kind != BodyStream && policy.MaxBody <= 0 {
+		policy.MaxBody = compositionBodyLimit(r)
+	}
+	return policy
+}
+
+// LimitedBody returns the request body capped at the route's policy. It is how
+// a middleware outside the route chain reads a body: the cap the route declared
+// applies before the bytes reach memory, and an overrun surfaces as the same
+// *http.MaxBytesError the route's own gate produces. A route that reads no body
+// is returned unchanged.
+func LimitedBody(r *http.Request) io.ReadCloser {
+	if r.Body == nil {
+		return http.NoBody
+	}
+	policy := PolicyFor(r)
+	if policy.MaxBody <= 0 {
+		return r.Body
+	}
+	return http.MaxBytesReader(nil, r.Body, policy.MaxBody)
+}
+
+// ReadBody reads the whole request body under the route's policy and returns
+// it, leaving r.Body for the caller to restore (io.NopCloser over the returned
+// bytes) when the handler still has to read it. A declared Content-Length over
+// the cap is refused before any read and an overrun while reading is the
+// canonical 413, so every layer that reads a body answers the same way.
+func ReadBody(r *http.Request) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+	policy := PolicyFor(r)
+	if policy.MaxBody > 0 && r.ContentLength > policy.MaxBody {
+		return nil, tooLarge()
+	}
+	body, err := io.ReadAll(LimitedBody(r))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return nil, tooLarge()
+		}
+		return nil, errs.Invalid("unable to read request body")
+	}
+	return body, nil
+}
+
+// tooLarge is the single 413 construction of the body policy: the route gate,
+// the decoder and every middleware read render the same error.
+func tooLarge() error {
+	return errs.New("request.too_large", http.StatusRequestEntityTooLarge, "request body too large")
+}
+
+// limitBody is the one body gate. A declared Content-Length over the cap is
+// answered with the canonical 413 before anything is read, so an oversized body
+// fails deterministically instead of at the first read; a chunked body is still
+// bounded by MaxBytesReader while it is read.
+func limitBody(w http.ResponseWriter, r *http.Request, n int64, next http.Handler) {
+	if n > 0 && r.ContentLength > n {
+		errs.Write(w, r, tooLarge())
+		return
+	}
+	if r.Body != nil && n > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, n)
+	}
+	next.ServeHTTP(w, r)
 }
 
 // RequireJSON rejects non-JSON bodies on write methods.
@@ -226,16 +302,38 @@ func DecodeOptional(w http.ResponseWriter, r *http.Request, dst any) error {
 	return decodeFailure(err)
 }
 
+// DecodeFrame decodes one JSON text message with the same number semantics as
+// Decode: UseNumber and exactly one value. A collaboration frame is not a
+// request body, so the body cap and its 413 do not apply here; the frame's size
+// is bounded by the channel's message limit instead.
+func DecodeFrame(data []byte, dst any) error {
+	dec := newJSONDecoder(bytes.NewReader(data))
+	if err := dec.Decode(dst); err != nil {
+		return errs.Invalid("frame must be a single JSON object")
+	}
+	if dec.Decode(&struct{}{}) != io.EOF {
+		return errs.Invalid("frame must contain a single JSON value")
+	}
+	return nil
+}
+
+// newJSONDecoder is the one decoder configuration of the package: every JSON
+// entry point (body or frame) decodes numbers as json.Number.
+func newJSONDecoder(reader io.Reader) *json.Decoder {
+	dec := json.NewDecoder(reader)
+	dec.UseNumber()
+	return dec
+}
+
 // decodeSingleJSON is the shared decoder behind Decode and DecodeOptional. It
 // returns io.EOF when the body is empty; the callers decide whether that is a
 // failure. A trailing second value is already a typed client error here.
 func decodeSingleJSON(body io.Reader, dst any) error {
-	dec := json.NewDecoder(body)
-	dec.UseNumber()
+	dec := newJSONDecoder(body)
 	if err := dec.Decode(dst); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			return errs.New("request.too_large", http.StatusRequestEntityTooLarge, "request body too large")
+			return tooLarge()
 		}
 		return err
 	}

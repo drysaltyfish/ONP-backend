@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -116,7 +117,13 @@ func (r Route) RequestPath() string { return APIPrefix + r.Path }
 // Mount registers every route on r, which must already be the versioned
 // router. It is the single place the table becomes chi registrations: one
 // r.Method call per entry, so a table is all a slice needs to expose.
+//
+// Mount is also where the table publishes what it declared: every entry's body
+// policy goes into the registry PolicyFor reads, so a middleware that runs
+// before the route chain (the idempotency layer on /v1) can ask the route what
+// its body allows instead of copying the table's rules.
 func Mount(r chi.Router, routes []Route) {
+	registerPolicies(routes)
 	for _, route := range routes {
 		r.Method(route.Method, route.Path, route.mounted())
 	}
@@ -130,24 +137,137 @@ func (r Route) mounted() http.Handler {
 	case BodyStream:
 		return r.Handler
 	case BodyMultipart:
-		return BodyLimit(r.bodyCap())(r.Handler)
+		return r.limited(r.Handler)
 	default:
 		// The JSON gate is inner: an oversized body still ends as a 413 from
-		// LimitBody when the media type is wrong, and as a 415 otherwise.
-		return BodyLimit(r.bodyCap())(RequireJSON(r.Handler))
+		// the body gate when the media type is wrong, and as a 415 otherwise.
+		return r.limited(RequireJSON(r.Handler))
 	}
 }
 
-// bodyCap is the effective request-body cap of the route.
-func (r Route) bodyCap() int64 {
+// limited installs the route's body gate around h. The cap is resolved per
+// request, because a route without MaxBody inherits the composition default the
+// composition root publishes on the request rather than a process-wide value.
+func (r Route) limited(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		limitBody(w, req, r.bodyCap(req), h)
+	})
+}
+
+// bodyCap is the effective request-body cap of the route for this request.
+func (r Route) bodyCap(req *http.Request) int64 {
 	if r.MaxBody > 0 {
 		return r.MaxBody
 	}
-	return DefaultBodyLimit()
+	return compositionBodyLimit(req)
 }
 
 // Mount registers the table on r.
 func (rs Routes) Mount(r chi.Router) { Mount(r, rs) }
+
+// policyEntry is one compiled route pattern and the body policy it declared.
+type policyEntry struct {
+	segments []string
+	policy   BodyPolicy
+	// parameterised marks a pattern with a router parameter, so a literal
+	// pattern of the same method wins the match, as it does in the router.
+	parameterised bool
+}
+
+// policyRegistry is the published body policy of every mounted route. It is a
+// process-wide snapshot written once per Mount and only read while serving; a
+// pattern that is already registered keeps its first policy, so a later table
+// cannot silently redefine a route another one already published.
+var policyRegistry struct {
+	mu       sync.RWMutex
+	byMethod map[string][]policyEntry
+	seen     map[string]struct{}
+}
+
+// registerPolicies publishes the declared policy of every entry. The declared
+// MaxBody is kept as declared (0 included): the composition default is a
+// per-request value, so it is resolved in PolicyFor, not here.
+func registerPolicies(routes []Route) {
+	policyRegistry.mu.Lock()
+	defer policyRegistry.mu.Unlock()
+	if policyRegistry.byMethod == nil {
+		policyRegistry.byMethod = make(map[string][]policyEntry, len(routes))
+		policyRegistry.seen = make(map[string]struct{}, len(routes))
+	}
+	for _, route := range routes {
+		key := route.Method + " " + route.RequestPath()
+		if _, ok := policyRegistry.seen[key]; ok {
+			continue
+		}
+		policyRegistry.seen[key] = struct{}{}
+		segments, parameterised := compilePattern(route.RequestPath())
+		policyRegistry.byMethod[route.Method] = append(policyRegistry.byMethod[route.Method], policyEntry{
+			segments:      segments,
+			policy:        BodyPolicy{Kind: route.Body, MaxBody: route.MaxBody},
+			parameterised: parameterised,
+		})
+	}
+}
+
+// lookupPolicy matches one request against the patterns published for its
+// method. A literal pattern is tried first, then a parameterised one, which is
+// the precedence the router itself applies.
+func lookupPolicy(method, path string) (BodyPolicy, bool) {
+	policyRegistry.mu.RLock()
+	defer policyRegistry.mu.RUnlock()
+	entries := policyRegistry.byMethod[method]
+	segments := splitPath(path)
+	for _, literalOnly := range []bool{true, false} {
+		for _, entry := range entries {
+			if entry.parameterised == literalOnly && segmentsMatch(entry.segments, segments) {
+				return entry.policy, true
+			}
+		}
+	}
+	return BodyPolicy{}, false
+}
+
+// compilePattern turns a request path into the segments the matcher compares,
+// reporting whether any segment is a router parameter.
+func compilePattern(path string) ([]string, bool) {
+	segments := splitPath(path)
+	parameterised := false
+	for _, segment := range segments {
+		if isParameter(segment) {
+			parameterised = true
+			break
+		}
+	}
+	return segments, parameterised
+}
+
+func splitPath(path string) []string {
+	return strings.Split(strings.TrimPrefix(path, "/"), "/")
+}
+
+func isParameter(segment string) bool {
+	return strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}")
+}
+
+// segmentsMatch compares one compiled pattern with one request path: a
+// parameter segment matches any non-empty path segment.
+func segmentsMatch(pattern, path []string) bool {
+	if len(pattern) != len(path) {
+		return false
+	}
+	for i, want := range pattern {
+		if isParameter(want) {
+			if path[i] == "" {
+				return false
+			}
+			continue
+		}
+		if want != path[i] {
+			return false
+		}
+	}
+	return true
+}
 
 // PublicPaths reports the requests that skip bearer authentication: exactly
 // the AuthNone entries of the table, matched by method and full path.

@@ -94,9 +94,12 @@ func New(d Deps) *http.Server {
 	// The request-body policy is a property of each route (httpx.Route.Body and
 	// MaxBody) and Mount installs it, so a multipart upload or a streaming
 	// download is not forced through the JSON gate. The server only publishes
-	// the composition default the JSON routes inherit.
-	httpx.SetDefaultBodyLimit(d.Config.MaxBodyBytes)
+	// the composition default the JSON routes inherit, and it publishes it on
+	// the request (not as process-wide state) so a middleware outside the route
+	// chain — the idempotency layer — reads the same value through
+	// httpx.PolicyFor before it touches a body.
 	r.Route("/v1", func(v1 chi.Router) {
+		v1.Use(httpx.BodyDefault(d.Config.MaxBodyBytes))
 		if d.Authenticator != nil {
 			v1.Use(authMiddleware(d.Authenticator, d.PublicPaths))
 		}
