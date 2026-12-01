@@ -18,6 +18,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -497,9 +499,6 @@ func (c *m2Client) textPeerWith(tableID string, doc *crdt.Doc, sv []byte) *m2Tex
 		c.t.Fatalf("dial the collaboration channel: %v", err)
 	}
 	c.t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
-		c.t.Fatalf("set the read deadline: %v", err)
-	}
 	peer := &m2TextPeer{t: c.t, conn: conn, doc: doc, sv: sv}
 	peer.next("hello")
 	return peer
@@ -515,6 +514,9 @@ func (p *m2TextPeer) next(types ...string) map[string]any {
 		want[typ] = struct{}{}
 	}
 	for {
+		if err := p.conn.SetReadDeadline(time.Now().Add(m2FrameBudget(5 * time.Second))); err != nil {
+			p.t.Fatalf("arm the read deadline: %v", err)
+		}
 		_, data, err := p.conn.ReadMessage()
 		if err != nil {
 			p.t.Fatalf("read the collaboration channel (want %v): %v", types, err)
@@ -528,6 +530,27 @@ func (p *m2TextPeer) next(types ...string) map[string]any {
 			return frame
 		}
 	}
+}
+
+// m2FrameBudget is the read budget of one collaboration frame, and it repeats
+// internal/collab's rule on purpose: same number, same explanation.
+//
+// `go test ./...` runs with the default -p = GOMAXPROCS, so up to GOMAXPROCS
+// test binaries run at once and each of them starts its own PostgreSQL server.
+// A frame's arrival time is set by that load, not by the protocol, so a flat
+// deadline turns a busy machine into a red gate. This test used to arm the
+// socket once at dial with 60s and never refresh it: the whole connection — the
+// hello, three operations, the REST reads between them and the reconnect — had
+// to finish inside one 60s window, and at b521874 `go test ./...` caught it at
+// 65.4s. Arming per read makes the budget mean what the assertion means (one
+// frame), and scaling it by GOMAXPROCS makes it track the gate's own load.
+//
+// ONP_COLLAB_WAIT_TIMEOUT overrides it for a slower machine or a hand-picked -p.
+func m2FrameBudget(base time.Duration) time.Duration {
+	if raw, err := time.ParseDuration(os.Getenv("ONP_COLLAB_WAIT_TIMEOUT")); err == nil && raw > 0 {
+		return raw
+	}
+	return base * time.Duration(max(1, runtime.GOMAXPROCS(0)))
 }
 
 // absorb integrates the text delta of an op broadcast into the local document.
