@@ -141,7 +141,7 @@ func (s *Service) grantsFor(ctx context.Context, sub Subject, res Resource) ([]G
 		return grants, nil
 	}
 	epoch := s.cache.epoch(sub.TenantID)
-	listed, listErr := s.store.Grants(ctx, s.pool, sub.TenantID, res.AppID, res.TableID, sub.UserID, sub.GroupIDs)
+	listed, listErr := s.store.Grants(ctx, s.pool, sub.TenantID, res.AppID, res.TableID, res.ViewID, sub.UserID, sub.GroupIDs)
 	grants, err := db.One("grant", listed, listErr)
 	if err != nil {
 		return nil, err
@@ -591,10 +591,21 @@ func (s *Service) DeleteBinding(ctx context.Context, appID, bindingID string) er
 	return nil
 }
 
-// checkBindingFields validates a table binding: the table must exist (once the
-// data-model slice provides the checker) and every field referenced by the
-// role must belong to that table.
+// checkBindingFields validates the target of a table or view binding: the
+// table must exist (once the data-model slice provides the checker) and every
+// field referenced by the role must belong to that table; a view binding only
+// checks that the view belongs to the tenant and the application.
 func (s *Service) checkBindingFields(ctx context.Context, q db.Querier, tenantID, appID string, role Role, req RoleBinding) error {
+	if req.ResourceType == BindView {
+		exists, err := s.store.ViewExists(ctx, q, tenantID, appID, req.ResourceID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return errNotFound("view")
+		}
+		return nil
+	}
 	if req.ResourceType != BindTable {
 		return nil
 	}

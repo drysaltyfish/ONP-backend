@@ -83,9 +83,11 @@ func TestDefaultViewIsCreatedWithEveryTable(t *testing.T) {
 }
 
 // TestUnsupportedViewShapesAreRejected pins the 422 semantics that remain after
-// M2 widened the type whitelist: a type outside it and the restricted
+// M2 widened the type whitelist: a type outside it and a create-time restricted
 // visibility are refused, an unknown configuration section is refused instead
-// of being stored silently, and the form and sharing endpoints stay unmounted.
+// of being stored silently, and the form endpoint of ticket 11 stays unmounted.
+// The restricted visibility itself is set through the sharing endpoint, which
+// ticket 10 mounts.
 func TestUnsupportedViewShapesAreRejected(t *testing.T) {
 	h := newHarness(t)
 	tnt := h.tenant()
@@ -111,15 +113,16 @@ func TestUnsupportedViewShapesAreRejected(t *testing.T) {
 		t.Fatalf("a rejected view must not be stored: %d views", len(items))
 	}
 
-	// The form and sharing endpoints are not mounted in M1.
+	// The form endpoint of ticket 11 is not mounted; the sharing endpoint of
+	// ticket 10 is, so a public visibility update succeeds.
 	viewID := h.listViews(tableID, tenant, owner).item(0)["id"].(string)
 	if res := h.get("/v1/views/"+viewID+"/form", tenant, owner); res.status != http.StatusNotFound {
 		t.Fatalf("GET form = %d, want 404", res.status)
 	}
 	res := h.do(request{method: http.MethodPatch, path: "/v1/views/" + viewID + "/sharing",
 		body: map[string]any{"visibility": "public"}, tenant: tenant, user: owner})
-	if res.status != http.StatusNotFound {
-		t.Fatalf("PATCH sharing = %d, want 404", res.status)
+	if res.status != http.StatusOK {
+		t.Fatalf("PATCH sharing = %d, want 200", res.status)
 	}
 }
 
