@@ -494,24 +494,30 @@ func TestOptionsValidation(t *testing.T) {
 }
 
 func TestRegistryExtensionPoint(t *testing.T) {
-	reg := fieldtype.NewRegistry()
-	if len(reg.Types()) != 0 {
+	empty, err := fieldtype.New()
+	if err != nil {
+		t.Fatalf("build empty registry: %v", err)
+	}
+	if len(empty.Types()) != 0 {
 		t.Fatal("a fresh registry is empty")
 	}
 	custom := fieldtype.Registration{
 		Type:              fieldtype.Type("link"),
 		Label:             "单向关联",
 		Kind:              fieldtype.KindText,
-		Index:             fieldtype.IndexNone,
+		Index:             fieldtype.IndexSpec{},
 		Operators:         []string{fieldtype.OpEq, fieldtype.OpNeq, fieldtype.OpIsEmpty, fieldtype.OpIsNotEmpty},
 		Default:           map[string]any{},
 		NormalizeProperty: func(input map[string]any) (map[string]any, error) { return map[string]any{}, nil },
 		NormalizeValue:    func(raw any, _ fieldtype.ValueContext) (any, error) { return raw, nil },
 	}
-	if err := reg.Register(custom); err != nil {
+	reg, err := fieldtype.New(custom)
+	if err != nil {
 		t.Fatalf("register link: %v", err)
 	}
-	if err := reg.Register(custom); err == nil {
+	// A declaration is fixed at construction: a duplicate fails there, not on
+	// a later Register call.
+	if _, err := fieldtype.New(custom, custom); err == nil {
 		t.Fatal("duplicate registration must fail")
 	}
 	if !reg.Exists(fieldtype.Type("link")) {

@@ -91,7 +91,7 @@ func TestSortRejectsUnsupportedTypesAndBadShapes(t *testing.T) {
 // TestSortRejectsUnreadableField keeps a sort reference to a field the caller
 // cannot read at 403, exactly like a filter reference.
 func TestSortRejectsUnreadableField(t *testing.T) {
-	cat := newCatalog(testFields())
+	cat := newTestCatalog(testFields())
 	cat.restrict([]string{fid(2)})
 	_, err := cat.compileSort([]SortKey{{Field: fid(1), Direction: "asc"}})
 	assertAPIError(t, err, 403, "field.forbidden")
