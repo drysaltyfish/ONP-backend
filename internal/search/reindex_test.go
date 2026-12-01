@@ -10,7 +10,6 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/records"
-	"github.com/bitnp/onp-backend/internal/search"
 )
 
 // setModel writes the stored search model of the fixture tenant, which is how an
@@ -377,8 +376,8 @@ func TestARebuildKeepsTheModelPendingWhenTheIndexIsIncomplete(t *testing.T) {
 	if _, err := h.stack.Runtime.Search.Reindex(h.ctx(h.admin), h.tenant, h.admin, "test", progress); err == nil {
 		t.Fatalf("the rebuild reported success although a record lost its index rows")
 	}
-	if got := h.storedModel(); got != search.RebuildMarker {
-		t.Fatalf("stored model = %q, want the rebuild marker %q", got, search.RebuildMarker)
+	if got := h.storedModel(); got != "pending" {
+		t.Fatalf("stored model = %q, want the documented rebuild marker \"pending\"", got)
 	}
 	if res := h.search("报销", h.admin); res.status != http.StatusConflict || res.code() != "search.reindex_required" {
 		t.Fatalf("search of an incomplete rebuild = %d %s, want 409 search.reindex_required", res.status, res.raw)
