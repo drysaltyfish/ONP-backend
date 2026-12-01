@@ -13,10 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// IndexedType reports whether a field type is part of the search index. The
+// indexedType reports whether a field type is part of the search index. The
 // text-like types carry free text a user would search for; a select, a date or
 // a relation value is filtered, not searched (spec D7.2).
-func IndexedType(t fieldtype.Type) bool {
+func indexedType(t fieldtype.Type) bool {
 	switch t {
 	case fieldtype.Text, fieldtype.Phone, fieldtype.URL:
 		return true
@@ -54,7 +54,7 @@ func (i *Index) IndexRecord(ctx context.Context, q db.Querier, tableID, recordID
 		at = i.clock.Now().UTC()
 	}
 	for _, field := range fields {
-		if !IndexedType(field.Type) {
+		if !indexedType(field.Type) {
 			continue
 		}
 		text, _ := cellData[field.ID].(string)
@@ -114,7 +114,7 @@ const indexFieldBatch = 500
 // before the next one is read: a table of any size costs one batch of memory,
 // not the whole column.
 func (i *Index) IndexField(ctx context.Context, q db.Querier, tableID string, field data.Field, at time.Time) error {
-	if i == nil || !IndexedType(field.Type) {
+	if i == nil || !indexedType(field.Type) {
 		return nil
 	}
 	if at.IsZero() {
