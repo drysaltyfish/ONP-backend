@@ -221,6 +221,10 @@ func TestSnapshotPageReadsOneConsistentSnapshot(t *testing.T) {
 	seqBefore := h.tableSeq(f.table)
 
 	ctx := h.ctx(f.tenant, f.owner)
+	scope, err := h.query.PrepareSnapshot(ctx, data.Table{ID: f.table, TenantID: f.tenant})
+	if err != nil {
+		t.Fatalf("prepare snapshot scope: %v", err)
+	}
 	tx, err := h.pool.BeginTx(context.Background(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin snapshot: %v", err)
@@ -237,7 +241,7 @@ func TestSnapshotPageReadsOneConsistentSnapshot(t *testing.T) {
 	h.mustCreate(f.table, f.tenant, f.owner, map[string]any{f.primary: "after"})
 	seqAfter := h.tableSeq(f.table)
 
-	snap, err := h.query.SnapshotPage(ctx, tx, data.Table{ID: f.table, TenantID: f.tenant}, query.Request{Limit: 100})
+	snap, err := h.query.SnapshotPage(ctx, tx, scope, query.Request{Limit: 100})
 	if err != nil {
 		t.Fatalf("snapshot page: %v", err)
 	}
@@ -253,7 +257,7 @@ func TestSnapshotPageReadsOneConsistentSnapshot(t *testing.T) {
 
 	// The snapshot neither advances the sequence nor appends operations.
 	operations := h.operationCount(f.table)
-	if _, err := h.query.SnapshotPage(ctx, tx, data.Table{ID: f.table, TenantID: f.tenant}, query.Request{Limit: 2, Offset: intPtr(1)}); err != nil {
+	if _, err := h.query.SnapshotPage(ctx, tx, scope, query.Request{Limit: 2, Offset: intPtr(1)}); err != nil {
 		t.Fatalf("second snapshot page: %v", err)
 	}
 	if got := h.tableSeq(f.table); got != seqAfter {
@@ -270,13 +274,8 @@ func TestSnapshotPageStaysInsideTheTenant(t *testing.T) {
 	f := newFixture(t, h)
 	seedRecords(t, h, f, 1)
 	ctx := h.ctx(f.tenant, f.owner)
-	tx, err := h.pool.BeginTx(context.Background(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	otherTenant := h.tenant("other-" + testIDs.New())
-	_, err = h.query.SnapshotPage(ctx, tx, data.Table{ID: f.table, TenantID: otherTenant}, query.Request{Limit: 10})
+	_, err := h.query.PrepareSnapshot(ctx, data.Table{ID: f.table, TenantID: otherTenant})
 	if err == nil {
 		t.Fatalf("a table of another tenant must not be readable")
 	}
