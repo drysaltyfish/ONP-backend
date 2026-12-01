@@ -199,6 +199,52 @@ type FieldValueCheck interface {
 - `collab.retention_hours` 不再参与补齐判定（键保留，供旧部署读取，语义已废弃）。
 - 「断线 1 万条 ≤1s」基准不回归：`BenchmarkResume10k` 仍是 20 个 500 条的块。
 
+### 恢复（M2-08）
+
+| 方法 | 路径 | 权限 | 响应 | 说明 |
+|---|---|---|---|---|
+| POST | `/v1/records/{rid}/history:restore` | `record:update` | `200` Record + `warnings` | 同步，单事务 |
+| POST | `/v1/tables/{id}/history:restore` | `table:manage` | `202` Job（`type=table_restore`） | 异步，单事务 |
+
+请求 `{to_seq? | to_time?, record_ids?}`：`to_seq` 与 `to_time` **二选一**（都给或都不给 → 422
+`validation.invalid`），`record_ids` 只对表级恢复生效，用于收窄受影响记录。
+
+**回放规则**（`rules` 与历史读取共用同一份 `operations`）：
+
+1. 对每个字段取**目标点之前（含）最后一条 `cell_write` 的 `after`**：`to_seq` 用 `seq <= n`，
+   `to_time` 用 `created_at <= t`。没有对应写入的字段，目标值为空——所以「恢复到记录创建前」=
+   该记录所有单元格回到空。
+2. 回放集合是「当前有值的字段」∪「回放有目标值的字段」：当前有值但目标为空也要清零，
+   这正是「恢复到创建前」能成立的原因。
+3. 只有与当前值不同的字段生成新 `cell_write`：`before`=当前值、`after`=目标值；
+   `records.version` **继续递增一次**（一次恢复一个版本），历史里因此出现一条新的恢复写入。
+4. 写入与普通写入同一条路径：字段可写性、行谓词、字段值校验、唯一值、关系派生、搜索索引全部复用；
+   行谓词不匹配 → 403 `perm.row_forbidden`。
+5. 不可恢复的字段**跳过并进 `warnings`**（`{code, record_id?, field_id, message}`）：
+   `field.deleted`（字段已删除）、`field.readonly`（服务端维护字段）、`field.forbidden`（调用者不可写）、
+   `field.required`（目标为空但字段必填）、`field.invalid`（历史值对当前字段定义不合法，例如改过类型或收紧上限）。
+
+**保留窗口**：目标早于 `history.retention_days` 或早于最早保留的 `seq` → 422
+`validation.history_unavailable`，`details` 复用 04 的 `earliest_restorable_at`/`earliest_restorable_seq`/
+`retention_days`。`to_seq` 超过表当前 `seq` → 422 `validation.invalid`。
+
+**表级上限**：恢复会改动超过 10,000 条记录 → 422 `limit.restore_records_exceeded`
+（`details.current`/`details.limit`）。计数在排队之前同步完成，被拒绝的请求不产生 Job。
+
+**任务与广播**：表级恢复排队 `table_restore`，worker 在**单事务**内重放全部记录，进度按已重放记录数推进
+（`progress` + `phase=restoring`）；取消 → 事务整体回滚，Job 终态 `cancelled`，库里看不到任何写入。
+记录级与表级恢复的 `operations` 都以 `broadcast_status=suppressed` 落库，提交后广播一条
+`table_changed{reason:"restore", records_changed, seq_from, seq_to, actor_id, at}` 摘要帧（客户端据此刷新，
+不逐条重放）；广播失败只记日志与告警，不回滚已提交的恢复。
+
+**审计**：`history.restore` 与业务同事务写入；`resource_type=table`、`resource_id=<table_id>`，
+`details` 里 `scope=record|table`、`record_id`（记录级）、`target_seq`/`target_time`、
+`records_changed`/`fields_changed`（表级）、`fields`/`version`（记录级）。
+
+**已知取舍**：受影响记录在排队时算一次、执行时再算一次（期间写入会让两次结果不同，执行侧以自己那次为准）；
+`limit.restore_records` 目前是常量 10,000（规格固定值），尚未注册成租户可覆盖的配置键；
+软删记录不参与表级恢复（删除是记录级事件，不是单元格历史）。
+
 ### 迁移与广播状态
 
 - 迁移 `0013_history_retention.sql`：`operations` 增加 `(table_id, created_at DESC)`、
