@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -78,6 +79,46 @@ func TestOneMapsOtherErrorsToInternal(t *testing.T) {
 	}
 	if apiErr.Code != "internal.error" || apiErr.Status != 500 {
 		t.Fatalf("code/status = %q/%d, want internal.error/500", apiErr.Code, apiErr.Status)
+	}
+}
+
+// A value-free read has no single row to fold, so it must never borrow the
+// 404 of a single-row read: the classifier answers "what is this error" and
+// the caller keeps its own value.
+func TestClassifyAnswersWithoutAValue(t *testing.T) {
+	cases := []struct {
+		name       string
+		in         error
+		wantCode   string
+		wantStatus int
+	}{
+		{"generic failure", errors.New("connection reset"), "internal.error", http.StatusInternalServerError},
+		{"no rows on a set read", pgx.ErrNoRows, "internal.error", http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			apiErr, ok := errs.As(db.Classify(tc.in))
+			if !ok {
+				t.Fatalf("Classify(%v) = %v, want *errs.Error", tc.in, db.Classify(tc.in))
+			}
+			if apiErr.Code != tc.wantCode || apiErr.Status != tc.wantStatus {
+				t.Fatalf("code/status = %q/%d, want %q/%d", apiErr.Code, apiErr.Status, tc.wantCode, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestClassifyIsNoOpForNil(t *testing.T) {
+	if err := db.Classify(nil); err != nil {
+		t.Fatalf("Classify(nil) = %v, want nil", err)
+	}
+}
+
+func TestClassifyPassesTypedErrorThrough(t *testing.T) {
+	conflict := errs.Conflict("role.name_taken", "name taken")
+	got := db.Classify(fmt.Errorf("create role: %w", conflict))
+	if got != conflict {
+		t.Fatalf("Classify = %v, want the typed error unchanged", got)
 	}
 }
 

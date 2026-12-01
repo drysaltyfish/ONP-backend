@@ -60,14 +60,22 @@ func TestDefaultPublisherIsNoop(t *testing.T) {
 	user := h.user(tenant, "alice")
 	_, tableID := h.newApp(tenant, user, "app")
 	title := h.fieldByName(tenant, user, tableID, "标题")
-	// A service without a publisher discards the events but still marks the
-	// operations broadcast, so the pending backlog stays meaningful.
+	// A service with an explicit no-op publisher discards the events but still
+	// marks the operations broadcast, so the pending backlog stays meaningful.
 	// seam: records 变体实例：Nop publisher 验证事件丢弃但操作仍标记广播
-	nop := records.New(records.Deps{
+	nop, err := newRecordsService(records.Deps{
 		Pool: h.pool, Audit: h.audit, Alert: h.audit,
 		Policy: h.policy, Config: h.config, Tables: h.data,
-		Registry: h.data.Registry(),
+		Registry:  h.data.Registry(),
+		Relations: wiringRelations{}, Jobs: wiringJobs{}, Search: wiringSearch{},
 	})
+	if err != nil {
+		t.Fatalf("records.New: %v", err)
+	}
+	// The two cycle-bound seams are installed explicitly: a service that never
+	// binds them fails the start-up gate instead of degrading a write.
+	nop.BindPublisher(records.NopPublisher{})
+	nop.BindFieldValidator(wiringValidator{})
 	if _, err := nop.CreateRecord(h.ctx(tenant, user), tableID, records.RecordWrite{
 		Data: map[string]any{title.ID: "a"},
 	}); err != nil {

@@ -144,7 +144,7 @@ func loadStoredDefinition(ctx context.Context, tx pgx.Tx, tenantID, fieldID stri
 	property := map[string]any{}
 	if len(rawProperty) > 0 {
 		if err := json.Unmarshal(rawProperty, &property); err != nil {
-			return storedDefinition{}, false, errs.Internal(err)
+			return storedDefinition{}, false, errs.Codec(err)
 		}
 	}
 	return storedDefinition{tableID: tableID, typ: fieldtype.Type(rawType), property: property}, true, nil

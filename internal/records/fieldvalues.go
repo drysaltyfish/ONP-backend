@@ -33,16 +33,11 @@ type FieldValueCheck interface {
 	Validate(ctx context.Context, q db.Querier, tenantID, tableID string, values map[string]any) error
 }
 
-// SetFieldValidator installs the late-bound field value validator after
-// composition. The zero value skips the check.
-func (s *Service) SetFieldValidator(v FieldValueValidator) { s.fieldValues = v }
-
 // prepareFieldValues prepares the value check of one write transaction. It runs
-// before the transaction opens so the validator may use the pool.
+// before the transaction opens so the validator may use the pool. The validator
+// is cycle-bound (link imports this package) and Ready refuses a graph that
+// serves without it, so there is no unconfigured state to skip here.
 func (s *Service) prepareFieldValues(ctx context.Context, table data.Table, fields []data.Field) (FieldValueCheck, error) {
-	if s.fieldValues == nil {
-		return nil, nil
-	}
 	return s.fieldValues.Prepare(ctx, table, fields)
 }
 

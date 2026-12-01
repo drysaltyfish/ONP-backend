@@ -106,7 +106,7 @@ func (s *Service) ListTenants(ctx context.Context, actor Actor, limit, offset in
 // GetTenant authorizes and loads one tenant.
 func (s *Service) GetTenant(ctx context.Context, actor Actor, tenantID string) (Tenant, error) {
 	if !s.canReadTenant(actor, tenantID) {
-		return Tenant{}, errNotFound("tenant")
+		return Tenant{}, errs.NotFound("tenant")
 	}
 	loaded, loadErr := s.store.Tenant(ctx, s.pool, tenantID)
 	tenant, err := db.One("tenant", loaded, loadErr)
@@ -119,7 +119,7 @@ func (s *Service) GetTenant(ctx context.Context, actor Actor, tenantID string) (
 // UpdateTenant changes name, status or (not yet) limit overrides.
 func (s *Service) UpdateTenant(ctx context.Context, actor Actor, tenantID string, req PatchTenantRequest) (Tenant, error) {
 	if !s.canReadTenant(actor, tenantID) {
-		return Tenant{}, errNotFound("tenant")
+		return Tenant{}, errs.NotFound("tenant")
 	}
 	if !actor.IsPlatformAdmin() && !(actor.TenantID == tenantID && actor.IsTenantAdmin()) {
 		return Tenant{}, errScopeInsufficient()

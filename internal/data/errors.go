@@ -9,10 +9,6 @@ import (
 // Typed errors of the data-model surface. Codes are fixed by the
 // specification and by the ticket; handlers only render them.
 
-func errNotFound(resource string) *errs.Error {
-	return errs.New("resource.not_found", http.StatusNotFound, resource+" not found")
-}
-
 func errNameConflict(code, message string) *errs.Error {
 	return errs.Conflict(code, message)
 }

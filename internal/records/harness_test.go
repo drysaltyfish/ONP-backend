@@ -32,7 +32,7 @@ func TestMain(m *testing.M) { testutil.Main(m) }
 var testIDs = idgen.Or(nil)
 
 // recordingPublisher captures the broadcast payloads and can be made to fail.
-// It replaces the collaboration fan-out through the published SetPublisher
+// It replaces the collaboration fan-out through the published BindPublisher
 // seam so a test can observe and break the publish step without a socket.
 type recordingPublisher struct {
 	mu     sync.Mutex
@@ -93,6 +93,13 @@ func (p *recordingPublisher) reset() {
 	p.calls = 0
 }
 
+// newRecordsService is the one construction call of the records package tests.
+// testutil.Stack builds the complete graph, so the cases that need a partial or
+// broken composition (the bare Nop publisher variant, a Deps missing one seam)
+// go through this helper instead of adding a second assembly site.
+// seam: 构造契约与 Nop publisher 用例要显式给出（或缺一个）接缝，完整 Stack 表达不了
+func newRecordsService(d records.Deps) (*records.Service, error) { return records.New(d) }
+
 // harness is a thin adapter over testutil.Stack: the Stack owns the database,
 // the assembled service graph and the server. Only the records fixtures and
 // assertions live here.
@@ -122,8 +129,8 @@ func newHarness(t testing.TB) *harness {
 		publisher: &recordingPublisher{}, ts: stack.Server,
 	}
 	// Observe the broadcast step: the production fan-out is replaced by a
-	// recorder through the published seam.
-	stack.Runtime.Records.SetPublisher(h.publisher)
+	// recorder through the cycle-bound binding.
+	stack.Runtime.Records.BindPublisher(h.publisher)
 	return h
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/oklog/ulid/v2"
 )
@@ -226,7 +227,7 @@ func (cp *compiler) leaf(node map[string]any) (string, error) {
 	if !known || (cp.opts.enforceReadable && !cp.cat.isReadable(rawField)) {
 		// An absent field and an unreadable field answer identically so the
 		// error cannot be used to probe which fields exist.
-		return "", errFieldForbidden([]string{rawField})
+		return "", policy.FieldForbidden([]string{rawField})
 	}
 	op, _ := node["op"].(string)
 	if op == "" {
@@ -339,11 +340,5 @@ func errFilterValue(fieldID, reason string) *errs.Error {
 func errOperatorNotSupported(fieldID, op string) *errs.Error {
 	e := errs.New("validation.operator_not_supported", 422, "the operator is not supported by this field type")
 	e.Details = map[string]any{"field": fieldID, "op": op}
-	return e
-}
-
-func errFieldForbidden(fields []string) *errs.Error {
-	e := errs.Forbidden("field.forbidden", "the caller may not read these fields")
-	e.Details = map[string]any{"fields": fields}
 	return e
 }
