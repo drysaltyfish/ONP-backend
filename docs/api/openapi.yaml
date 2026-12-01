@@ -1449,35 +1449,154 @@ paths:
   /views/{view_id}/sharing:
     parameters:
       - $ref: '#/components/parameters/ViewId'
+    get:
+      tags: [views]
+      summary: 视图共享状态
+      x-milestone: true
+      x-pagination: none
+      responses:
+        '200':
+          description: 可见性与主体白名单
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ViewSharing' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      description: >-
+        visibility 为 public/personal/restricted；subjects 是 restricted 的主体白名单
+        （user/group）。个人视图的可见性规则不因白名单或任何绑定改变；非白名单调用者
+        读取 restricted 视图返回 403 view.forbidden。
     patch:
       tags: [views]
-      summary: 设置视图可见性
-      x-milestone: false
-      x-reason: M2 · F-VEW-006
+      summary: 设置视图可见性与主体白名单
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [visibility]
-              properties:
-                visibility: { type: string, enum: [public, personal, restricted] }
-                subjects:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      type: { type: string, enum: [user, group] }
-                      id: { type: string }
+            schema: { $ref: '#/components/schemas/ViewSharing' }
       responses:
         '200':
-          description: 更新后视图
+          description: 更新后共享状态
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/View' }
+              schema: { $ref: '#/components/schemas/ViewSharing' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        restricted 必须至少一个主体，主体必须属于本租户（跨租户与不存在同为 422，
+        不泄露存在性）；public/personal 清空白名单。变更写审计 view.share.update 并广播
+        authz.changed，使授权缓存立即失效。视图判定资源 ID 为 view_id（D2.6）。
+  /views/{view_id}/sharing/tokens:
+    parameters:
+      - $ref: '#/components/parameters/ViewId'
+    post:
+      tags: [views]
+      summary: 创建共享令牌
+      x-milestone: true
+      x-pagination: none
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expires_at: { type: string, format: date-time, description: '缺省 30 天；必须晚于当前时间' }
+      responses:
+        '201':
+          description: 令牌明文只在此响应出现一次
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  token: { type: string, description: '明文只返回一次；服务端只存 SHA-256 哈希' }
+                  expires_at: { type: string, format: date-time, nullable: true }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        令牌只解锁该视图的可见性与配置，不放宽记录/字段权限（D8.3）；撤销与过期在下一个
+        请求即时生效。创建写审计 view.share.token.create，明文不落库也不进审计。
+  /views/{view_id}/sharing/tokens/{token_id}:
+    parameters:
+      - $ref: '#/components/parameters/ViewId'
+      - name: token_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [views]
+      summary: 撤销共享令牌
+      x-milestone: true
+      x-pagination: none
+      responses:
+        '204': { description: 已撤销 }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      description: >-
+        撤销即时生效：下一个请求返回 403 view.share_token_invalid；重复撤销幂等。
+        写审计 view.share.token.revoke 并广播 authz.changed。
+  /shared/views/{token}/records:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [views]
+      summary: 用共享令牌按视图取数
+      x-milestone: true
+      x-pagination: both
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 记录列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Record' }
+                  total: { type: integer }
+                  next_cursor: { type: string }
+                  groups:
+                    type: array
+                    description: '分组视图的分组摘要；非分组视图不返回'
+                    items:
+                      type: object
+                      properties:
+                        field_id: { type: string }
+                        value: { nullable: true }
+                        key: { type: object, additionalProperties: true }
+                        count: { type: integer }
+                  groups_truncated: { type: boolean }
+                  warnings:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        field: { type: string }
+                        code: { type: string, example: view.field_deleted }
+                        message: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        需登录（无匿名读）：匿名请求 401。令牌不存在/撤销/过期或跨租户 → 403
+        view.share_token_invalid；无表读权限 → 403 perm.denied。令牌只解锁视图的可见性与
+        配置，记录与字段权限仍按调用者身份判定：行谓词、字段裁剪、分组摘要与
+        /v1/views/{id}/records 完全一致（D2.7/D8.3）。
   /apps/{app_id}/roles:
     parameters:
       - $ref: '#/components/parameters/AppId'
@@ -3901,6 +4020,19 @@ components:
         version: { type: integer, description: '乐观锁版本；PATCH 携带不匹配的版本返回 409 view.version_conflict' }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    ViewSharing:
+      type: object
+      properties:
+        view_id: { type: string }
+        visibility: { type: string, enum: [public, personal, restricted] }
+        subjects:
+          type: array
+          description: 'restricted 的主体白名单；public/personal 为空'
+          items:
+            type: object
+            properties:
+              type: { type: string, enum: [user, group] }
+              id: { type: string }
     FormConfig:
       type: object
       properties:
