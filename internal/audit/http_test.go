@@ -16,33 +16,22 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
-	"github.com/bitnp/onp-backend/internal/platform/config"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
-	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
-	"github.com/bitnp/onp-backend/internal/platform/server"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/testutil"
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type fakeAuthenticator struct{}
-
-func (fakeAuthenticator) Authenticate(_ context.Context, token string) (server.Principal, error) {
-	switch token {
-	case "platform":
-		return server.Principal{UserID: "admin-platform", Scopes: []string{"platform_admin"}}, nil
-	case "tenant-a":
-		return server.Principal{UserID: "admin-a", TenantID: "tenant-a", Scopes: []string{"tenant_admin"}}, nil
-	case "tenant-b":
-		return server.Principal{UserID: "admin-b", TenantID: "tenant-b", Scopes: []string{"tenant_admin"}}, nil
-	case "member":
-		return server.Principal{UserID: "member-1", TenantID: "tenant-a", Scopes: []string{"member"}}, nil
-	}
-	return server.Principal{}, errUnauthorized()
-}
-
-func errUnauthorized() error {
-	return errs.Unauthorized("auth.token_invalid", "invalid token")
+// apiPrincipals maps the token label a test passes to do into the testing
+// credential the stack bridge turns into a principal. The platform caller
+// carries a tenant id only because the bridge requires one to authenticate;
+// the audit handlers authorize the platform scope and ignore its tenant.
+var apiPrincipals = map[string]struct{ tenant, user, scopes string }{
+	"platform": {tenant: "tenant-a", user: "admin-platform", scopes: "platform_admin"},
+	"tenant-a": {tenant: "tenant-a", user: "admin-a", scopes: "tenant_admin"},
+	"tenant-b": {tenant: "tenant-b", user: "admin-b", scopes: "tenant_admin"},
+	"member":   {tenant: "tenant-a", user: "member-1", scopes: "member"},
 }
 
 type apiHarness struct {
@@ -73,28 +62,50 @@ func (b *safeBuffer) String() string {
 
 func newAPIHarness(t *testing.T, options ...func(*audit.Deps)) *apiHarness {
 	t.Helper()
-	pool := testutil.Pool(t)
 	clk := &clock.Fixed{T: time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)}
 	logs := &safeBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	deps := audit.Deps{Pool: pool, Clock: clk, Log: log}
+	stack := testutil.NewStackWith(t, testutil.StackOptions{Clock: clk, Log: log, KeepAuditIdle: true})
+	h := &apiHarness{t: t, pool: stack.Pool, svc: stack.Runtime.Audit, clock: clk, ts: stack.Server, logs: logs}
+	if len(options) > 0 {
+		h.useServiceVariant(options...)
+	}
+	return h
+}
+
+// useServiceVariant serves an audit service built with non-default Deps over
+// the same database: the export caps are construction-time options that
+// app.Build does not expose.
+func (h *apiHarness) useServiceVariant(options ...func(*audit.Deps)) {
+	h.t.Helper()
+	deps := audit.Deps{Pool: h.pool, Clock: h.clock,
+		Log: slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	for _, option := range options {
 		option(&deps)
 	}
 	svc := audit.New(deps)
-	t.Cleanup(svc.Close)
-	srv := server.New(server.Deps{
-		Config:        config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20},
-		Log:           log,
-		Pool:          pool,
-		Authenticator: fakeAuthenticator{},
-		Audit:         svc,
-		Alert:         svc,
-		Mount:         httpx.Routes(svc.Routes()).Mount,
+	h.t.Cleanup(svc.Close)
+	r := chi.NewRouter()
+	r.Route("/v1", func(v1 chi.Router) {
+		v1.Use(fixedCaller("tenant-a", "admin-a", "tenant_admin"))
+		svc.Mount(v1)
 	})
-	ts := httptest.NewServer(srv.Handler)
-	t.Cleanup(ts.Close)
-	return &apiHarness{t: t, pool: pool, svc: svc, clock: clk, ts: ts, logs: logs}
+	ts := httptest.NewServer(r)
+	h.t.Cleanup(ts.Close)
+	h.svc, h.ts = svc, ts
+}
+
+// fixedCaller injects the caller of a variant server; the assembled stack
+// authenticates from the X-Test-* headers through the production middleware.
+func fixedCaller(tenantID, userID string, scopes ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := reqctx.WithTenantID(r.Context(), tenantID)
+			ctx = reqctx.WithUserID(ctx, userID)
+			ctx = reqctx.WithScopes(ctx, scopes)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }
 
 type apiResult struct {
@@ -109,8 +120,10 @@ func (h *apiHarness) do(method, path, token string) apiResult {
 	if err != nil {
 		h.t.Fatalf("new request: %v", err)
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if principal, ok := apiPrincipals[token]; ok {
+		req.Header.Set(testutil.HeaderTenant, principal.tenant)
+		req.Header.Set(testutil.HeaderUser, principal.user)
+		req.Header.Set(testutil.HeaderScopes, principal.scopes)
 	}
 	resp, err := h.ts.Client().Do(req)
 	if err != nil {

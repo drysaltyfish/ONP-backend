@@ -5,21 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/bitnp/onp-backend/internal/audit"
-	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
-	"github.com/bitnp/onp-backend/internal/platform/config"
-	"github.com/bitnp/onp-backend/internal/platform/httpx"
-	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/testutil"
-	"github.com/go-chi/chi/v5"
 )
 
 type stackResponse struct {
@@ -65,41 +57,17 @@ func stackRequest(t *testing.T, ts *httptest.Server, method, path, token string,
 // TestIdentityWritesLandInAudit proves the 02 call points reach the database
 // implementation unchanged: the same ports.AuditSink call now persists a row
 // with before/after summaries, actor and request_id inside the business tx.
+// The Stack supplies the production identity + audit graph and the server, so
+// the test exercises the real composition rather than a private copy.
 func TestIdentityWritesLandInAudit(t *testing.T) {
-	pool := testutil.Pool(t)
-	ctx := context.Background()
 	clk := &clock.Fixed{T: time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)}
-	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	auditSvc := audit.New(audit.Deps{Pool: pool, Clock: clk, Log: log})
-	t.Cleanup(auditSvc.Close)
-	signer, err := identity.NewSigner([]byte(strings.Repeat("k", 40)))
-	if err != nil {
-		t.Fatalf("signer: %v", err)
-	}
-	ident := identity.New(identity.Deps{
-		Pool: pool, Clock: clk, Signer: signer, Hasher: identity.FastPasswordHasher(),
-		Audit: auditSvc, Log: log,
-	})
-	if _, err := ident.Bootstrap(ctx, "root-admin", "root@example.test", "root-secret-123"); err != nil {
+	stack := testutil.NewStackWith(t, testutil.StackOptions{Clock: clk})
+	ctx := context.Background()
+	if _, err := stack.Runtime.Identity.Bootstrap(ctx, "root-admin", "root@example.test", "root-secret-123"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	srv := server.New(server.Deps{
-		Config:        config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20},
-		Log:           log,
-		Pool:          pool,
-		Authenticator: ident.Authenticator(),
-		Audit:         auditSvc,
-		Alert:         auditSvc,
-		PublicPaths:   httpx.Routes(ident.Routes()).PublicPaths(),
-		Mount: func(v1 chi.Router) {
-			httpx.Mount(v1, ident.Routes())
-			httpx.Mount(v1, auditSvc.Routes())
-		},
-	})
-	ts := httptest.NewServer(srv.Handler)
-	t.Cleanup(ts.Close)
 
-	login := stackRequest(t, ts, http.MethodPost, "/v1/auth/login", "",
+	login := stackRequest(t, stack.Server, http.MethodPost, "/v1/auth/login", "",
 		map[string]any{"username": "root-admin", "password": "root-secret-123"}, nil)
 	if login.status != http.StatusOK {
 		t.Fatalf("login status = %d body=%s", login.status, login.raw)
@@ -110,7 +78,7 @@ func TestIdentityWritesLandInAudit(t *testing.T) {
 	if err := json.Unmarshal(login.raw, &pair); err != nil || pair.AccessToken == "" {
 		t.Fatalf("login body = %s", login.raw)
 	}
-	me := stackRequest(t, ts, http.MethodGet, "/v1/auth/me", pair.AccessToken, nil, nil)
+	me := stackRequest(t, stack.Server, http.MethodGet, "/v1/auth/me", pair.AccessToken, nil, nil)
 	var profile struct {
 		User struct {
 			ID string `json:"id"`
@@ -120,7 +88,7 @@ func TestIdentityWritesLandInAudit(t *testing.T) {
 		t.Fatalf("me body = %s", me.raw)
 	}
 
-	created := stackRequest(t, ts, http.MethodPost, "/v1/tenants", pair.AccessToken,
+	created := stackRequest(t, stack.Server, http.MethodPost, "/v1/tenants", pair.AccessToken,
 		map[string]any{
 			"name": "Acme", "admin_username": "acme-admin",
 			"admin_email": "acme@example.test", "admin_password": "acme-secret-123",
@@ -136,7 +104,7 @@ func TestIdentityWritesLandInAudit(t *testing.T) {
 		t.Fatalf("tenant body = %s", created.raw)
 	}
 
-	res := stackRequest(t, ts, http.MethodGet, "/v1/admin/audit?action=tenant.create&offset=0", pair.AccessToken, nil, nil)
+	res := stackRequest(t, stack.Server, http.MethodGet, "/v1/admin/audit?action=tenant.create&offset=0", pair.AccessToken, nil, nil)
 	if res.status != http.StatusOK {
 		t.Fatalf("audit status = %d body=%s", res.status, res.raw)
 	}
@@ -174,7 +142,7 @@ func TestIdentityWritesLandInAudit(t *testing.T) {
 		t.Fatalf("at = %v, want %v", entry.At, clk.Now())
 	}
 
-	res = stackRequest(t, ts, http.MethodGet, "/v1/admin/audit?action=user.create&offset=0", pair.AccessToken, nil, nil)
+	res = stackRequest(t, stack.Server, http.MethodGet, "/v1/admin/audit?action=user.create&offset=0", pair.AccessToken, nil, nil)
 	if res.status != http.StatusOK {
 		t.Fatalf("audit status = %d body=%s", res.status, res.raw)
 	}

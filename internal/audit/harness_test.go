@@ -3,8 +3,6 @@ package audit_test
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"testing"
 	"time"
 
@@ -17,6 +15,9 @@ import (
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
+// harness is a thin adapter over testutil.Stack: the Stack owns the database,
+// the assembled service graph and its lifecycle. Only the audit fixtures and
+// assertions live here.
 type harness struct {
 	t     *testing.T
 	pool  *pgxpool.Pool
@@ -26,12 +27,9 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	pool := testutil.Pool(t)
 	clk := &clock.Fixed{T: time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)}
-	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	svc := audit.New(audit.Deps{Pool: pool, Clock: clk, Log: log})
-	t.Cleanup(svc.Close)
-	return &harness{t: t, pool: pool, svc: svc, clock: clk}
+	stack := testutil.NewStackWith(t, testutil.StackOptions{Clock: clk, KeepAuditIdle: true})
+	return &harness{t: t, pool: stack.Pool, svc: stack.Runtime.Audit, clock: clk}
 }
 
 func (h *harness) count(query string, args ...any) int {
