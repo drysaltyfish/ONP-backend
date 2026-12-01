@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -130,6 +131,21 @@ func CompleteInTx(ctx context.Context, tx pgx.Tx, status int, body []byte) error
 		st.Completed = true
 	}
 	return err
+}
+
+// CompleteJSONInTx stores the JSON snapshot of a creation response in the
+// caller's transaction. It is the single implementation behind the services'
+// idempotent creates: without idempotency state it is a no-op, and a payload
+// that cannot be encoded is an internal error rather than a client mistake.
+func CompleteJSONInTx(ctx context.Context, tx pgx.Tx, status int, payload any) error {
+	if reqctx.Idem(ctx) == nil {
+		return nil
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return errs.Internal(err)
+	}
+	return CompleteInTx(ctx, tx, status, body)
 }
 
 // Complete writes the completed state outside a handler transaction.
