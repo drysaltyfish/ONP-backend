@@ -201,7 +201,7 @@ func (s *Service) AddGroupMembers(ctx context.Context, actor Actor, groupID stri
 		}
 		users, err := s.store.UsersByIDs(ctx, tx, actor.TenantID, ids)
 		if err != nil {
-			users, err = db.One("user", users, err)
+			_, err = db.One("user", users, err)
 			return err
 		}
 		known := make(map[string]struct{}, len(users))
