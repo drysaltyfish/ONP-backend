@@ -17,7 +17,9 @@ func (s *Service) handleListTables(w http.ResponseWriter, r *http.Request) (http
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: pagination.NewItemsPage(pageOf(tables, p))}, nil
+	// The list is declared as an offset collection, so the page carries the
+	// total: a truncated page without it would hide the remaining tables.
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(pageOf(tables, p), len(tables))}, nil
 }
 
 func (s *Service) handleCreateTable(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {

@@ -36,9 +36,9 @@ func TestOffsetListsRejectCursor(t *testing.T) {
 	}
 }
 
-// TestTablesAndFieldsPageByOffset pins that the two items-only lists honour
-// the offset request they accept: their envelope has no total, so the page
-// window is the only pagination signal a client gets.
+// TestTablesAndFieldsPageByOffset pins that the two lists honour the offset
+// request and report the total. Without the total a truncated page would hide
+// the remaining tables/fields with no signal to the client.
 func TestTablesAndFieldsPageByOffset(t *testing.T) {
 	h := newHarness(t)
 	tenantID := h.tenant("acme")
@@ -54,6 +54,9 @@ func TestTablesAndFieldsPageByOffset(t *testing.T) {
 	}
 	if got := first.items(); len(got) != 2 || got[0]["id"] != fields[0]["id"] {
 		t.Fatalf("fields first page = %v", got)
+	}
+	if got := first.body["total"]; got != float64(5) {
+		t.Fatalf("fields total = %v, want 5 (%s)", got, first.raw)
 	}
 	second := h.get("/v1/tables/"+tableID+"/fields?limit=2&offset=2", tenantID, userID)
 	if second.status != http.StatusOK {
@@ -75,8 +78,8 @@ func TestTablesAndFieldsPageByOffset(t *testing.T) {
 	if len(all) != 2 {
 		t.Fatalf("tables = %d, want 2", len(all))
 	}
-	if _, ok := tables.body["total"]; ok {
-		t.Fatalf("tables must not grow a total: %s", tables.raw)
+	if got := tables.body["total"]; got != float64(2) {
+		t.Fatalf("tables total = %v, want 2 (%s)", got, tables.raw)
 	}
 	last := h.get("/v1/apps/"+appID+"/tables?offset=1&limit=10", tenantID, userID)
 	if last.status != http.StatusOK {
