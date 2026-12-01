@@ -170,7 +170,7 @@ func TestRewriteFieldOrderKeepsDisplaySettings(t *testing.T) {
 // warning and a filter over a deleted field is dropped as a whole.
 func TestEffectiveReadBuildsTheMaskAndWarnings(t *testing.T) {
 	fields := []data.Field{field("a", 0), field("b", 1)}
-	plan := effectiveRead(fields, TypeGrid, Config{
+	plan := EffectiveRead(fields, TypeGrid, Config{
 		Filter:    map[string]any{"field": "gone", "op": "is_not_empty"},
 		Sort:      []query.SortKey{{Field: "gone", Direction: "asc"}, {Field: "b", Direction: "desc"}},
 		Fields:    []FieldSetting{{Field: "a", Hidden: true}, {Field: "gone"}},
@@ -193,14 +193,14 @@ func TestEffectiveReadBuildsTheMaskAndWarnings(t *testing.T) {
 	}
 
 	// An unlisted field stays visible; no warning without a deletion.
-	plan = effectiveRead(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a"}}})
+	plan = EffectiveRead(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a"}}})
 	if len(plan.Mask) != 2 || len(plan.Warnings) != 0 {
 		t.Fatalf("mask = %v, warnings = %v", plan.Mask, plan.Warnings)
 	}
 
 	// An empty field list means every field is visible (non-nil empty slice
 	// when the table has no field at all).
-	empty := effectiveRead(nil, TypeGrid, Config{})
+	empty := EffectiveRead(nil, TypeGrid, Config{})
 	if empty.Mask == nil || len(empty.Mask) != 0 {
 		t.Fatalf("empty project = %v", empty.Mask)
 	}

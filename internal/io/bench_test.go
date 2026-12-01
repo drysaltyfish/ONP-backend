@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/testutil"
@@ -71,4 +72,29 @@ func BenchmarkExport100k(b *testing.B) {
 		}
 	}
 	b.StopTimer()
+}
+
+// BenchmarkImport50k is the import volume target of spec 7.3: fifty thousand
+// rows land in one transaction inside the 120 s budget, and the job reports the
+// committed outcome. Each iteration imports into a table of its own so a
+// repeated run measures the import and not the constraints left by the
+// previous one.
+func BenchmarkImport50k(b *testing.B) {
+	b.Setenv("ARTIFACT_DIR", b.TempDir())
+	h := newHarness(b)
+	file := csvOf("名称,数量", numberedRows(50_000, "1")...)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		table := h.tenant.App().NewTable()
+		table.Field(testutil.FieldSpec{Name: "名称", Type: fieldtype.Text, Required: true})
+		table.Field(testutil.FieldSpec{Name: "数量", Type: fieldtype.Number})
+		tableID := table.TableID()
+		b.StartTimer()
+		job := jobOf(b, h.post(tableID, h.tenant.UserID, uploadRequest{file: file}))
+		done := h.waitStatus(job.ID, h.tenant.UserID, jobs.StatusSucceeded)
+		if done.Result["created"] != float64(50_000) {
+			b.Fatalf("created = %v, want 50000", done.Result["created"])
+		}
+	}
 }
