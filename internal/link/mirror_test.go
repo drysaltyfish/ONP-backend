@@ -42,10 +42,10 @@ func TestDuplexFieldCreatesTheMirrorField(t *testing.T) {
 	if got := mirror.Property[link.PropertyTargetTableID]; got != f.sourceTable {
 		t.Fatalf("mirror target_table_id = %v, want %q", got, f.sourceTable)
 	}
-	if got := mirror.Property[link.PropertySymmetryOf]; got != forward.ID {
+	if got := mirror.Property["symmetry_of"]; got != forward.ID {
 		t.Fatalf("mirror symmetry_of = %v, want %q", got, forward.ID)
 	}
-	if got := forward.Property[link.PropertySymmetryOf]; got != mirror.ID {
+	if got := forward.Property["symmetry_of"]; got != mirror.ID {
 		t.Fatalf("forward symmetry_of = %v, want %q", got, mirror.ID)
 	}
 	if mirror.IsPrimary || mirror.Unique || mirror.System {
@@ -132,7 +132,7 @@ func TestRenamingADuplexFieldLeavesTheMirrorAlone(t *testing.T) {
 	if mirror.Description != nil {
 		t.Fatalf("the mirror description was mirrored: %v", *mirror.Description)
 	}
-	if got := mirror.Property[link.PropertySymmetryOf]; got != forward.ID {
+	if got := mirror.Property["symmetry_of"]; got != forward.ID {
 		t.Fatalf("mirror symmetry_of = %v, want %q", got, forward.ID)
 	}
 }
