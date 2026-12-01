@@ -2,6 +2,7 @@ package audit_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -201,7 +202,8 @@ func TestRecordFailureEmitsAlertAndRollsBackBusinessWrite(t *testing.T) {
 	if recordErr == nil {
 		t.Fatal("record must fail when the audit table is missing")
 	}
-	if _, ok := recordErr.(interface{ Error() string }); !ok {
+	var recordErrAs interface{ Error() string }
+	if !errors.As(recordErr, &recordErrAs) {
 		t.Fatalf("record error should be an error, got %T", recordErr)
 	}
 	if err := tx.Rollback(ctx); err != nil {
