@@ -44,9 +44,11 @@ type RecordService interface {
 }
 
 // SnapshotReader is the read-only snapshot entry of the query slice.
-// *query.Service implements it.
+// *query.Service implements it. PrepareSnapshot resolves the read scope outside
+// the caller's transaction; the page read inside it takes no pool connection.
 type SnapshotReader interface {
-	SnapshotPage(ctx context.Context, tx pgx.Tx, table data.Table, req query.Request) (query.Snapshot, error)
+	PrepareSnapshot(ctx context.Context, table data.Table) (records.ReadScope, error)
+	SnapshotPage(ctx context.Context, tx pgx.Tx, scope records.ReadScope, req query.Request) (query.Snapshot, error)
 }
 
 // Deps is the composition input of the collaboration channel.
