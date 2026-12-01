@@ -2,12 +2,14 @@ package records
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sort"
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/jackc/pgx/v5"
 )
 
 // createOne validates one record, assigns its server values, checks the unique
@@ -96,7 +98,7 @@ func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes
 	}
 	record, err := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Record{}, errNotFound("record")
 		}
 		return Record{}, errs.Internal(err)
@@ -186,7 +188,7 @@ func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes
 func (sess *writeSession) deleteOne(ctx context.Context, recordID string, expected *int64) (Record, bool, error) {
 	record, err := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, true)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Record{}, false, errNotFound("record")
 		}
 		return Record{}, false, errs.Internal(err)
@@ -229,7 +231,7 @@ func (sess *writeSession) deleteOne(ctx context.Context, recordID string, expect
 func (sess *writeSession) restoreOne(ctx context.Context, recordID string) (Record, bool, error) {
 	record, err := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, true)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Record{}, false, errNotFound("record")
 		}
 		return Record{}, false, errs.Internal(err)

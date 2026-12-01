@@ -2,10 +2,12 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/jackc/pgx/v5"
 )
 
 // Login verifies credentials and issues an access/refresh pair. Every attempt
@@ -55,7 +57,7 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Log
 	}
 	if user.TenantID != nil {
 		tenant, err := s.store.Tenant(ctx, s.pool, *user.TenantID)
-		if err != nil && !isNoRows(err) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return TokenPair{}, errs.Internal(err)
 		}
 		if err == nil && tenant.Status == TenantSuspended {
@@ -104,7 +106,7 @@ func (s *Service) Refresh(ctx context.Context, raw string) (TokenPair, error) {
 
 	token, err := s.store.RefreshTokenByHash(ctx, tx, HashRefresh(raw), true)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return TokenPair{}, errTokenInvalid()
 		}
 		return TokenPair{}, errs.Internal(err)
@@ -134,7 +136,7 @@ func (s *Service) Refresh(ctx context.Context, raw string) (TokenPair, error) {
 	}
 	user, err := s.store.User(ctx, tx, token.UserID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return TokenPair{}, errTokenInvalid()
 		}
 		return TokenPair{}, errs.Internal(err)
@@ -144,7 +146,7 @@ func (s *Service) Refresh(ctx context.Context, raw string) (TokenPair, error) {
 	}
 	if user.TenantID != nil {
 		tenant, err := s.store.Tenant(ctx, tx, *user.TenantID)
-		if err != nil && !isNoRows(err) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return TokenPair{}, errs.Internal(err)
 		}
 		if err == nil && tenant.Status == TenantSuspended {
@@ -193,7 +195,7 @@ func (s *Service) Logout(ctx context.Context, userID, raw string) error {
 			if err != nil {
 				return errs.Internal(err)
 			}
-		case err != nil && !isNoRows(err):
+		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			return errs.Internal(err)
 		default:
 			revoked, err = s.store.RevokeUserTokens(ctx, tx, userID, now)
@@ -224,7 +226,7 @@ func (s *Service) Logout(ctx context.Context, userID, raw string) error {
 func (s *Service) Me(ctx context.Context, userID string) (Me, error) {
 	user, err := s.store.User(ctx, s.pool, userID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Me{}, errTokenInvalid()
 		}
 		return Me{}, errs.Internal(err)

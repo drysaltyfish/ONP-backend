@@ -2,11 +2,13 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/jackc/pgx/v5"
 )
 
 // CreateGroup creates a tenant group.
@@ -62,7 +64,7 @@ func (s *Service) GetGroup(ctx context.Context, actor Actor, groupID string) (Gr
 	}
 	group, err := s.store.Group(ctx, s.pool, groupID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Group{}, errNotFound("group")
 		}
 		return Group{}, errs.Internal(err)
@@ -88,7 +90,7 @@ func (s *Service) RenameGroup(ctx context.Context, actor Actor, groupID, name st
 	defer func() { _ = tx.Rollback(ctx) }()
 	group, err := s.store.GroupForUpdate(ctx, tx, groupID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Group{}, errNotFound("group")
 		}
 		return Group{}, errs.Internal(err)
@@ -133,7 +135,7 @@ func (s *Service) DeleteGroup(ctx context.Context, actor Actor, groupID string) 
 	defer func() { _ = tx.Rollback(ctx) }()
 	group, err := s.store.GroupForUpdate(ctx, tx, groupID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("group")
 		}
 		return errs.Internal(err)
@@ -197,7 +199,7 @@ func (s *Service) AddGroupMembers(ctx context.Context, actor Actor, groupID stri
 	defer func() { _ = tx.Rollback(ctx) }()
 	group, err := s.store.GroupForUpdate(ctx, tx, groupID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return BatchWriteResult{}, errNotFound("group")
 		}
 		return BatchWriteResult{}, errs.Internal(err)
@@ -263,7 +265,7 @@ func (s *Service) RemoveGroupMembers(ctx context.Context, actor Actor, groupID s
 	defer func() { _ = tx.Rollback(ctx) }()
 	group, err := s.store.GroupForUpdate(ctx, tx, groupID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("group")
 		}
 		return errs.Internal(err)

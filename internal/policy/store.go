@@ -3,10 +3,8 @@ package policy
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -350,5 +348,3 @@ func (s *Store) AppIDs(ctx context.Context, q db.Querier, tenantID, userID strin
 }
 
 // --- helpers ---
-
-func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }

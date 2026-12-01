@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"errors"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -180,7 +181,7 @@ func (s *Service) GetApp(ctx context.Context, appID string) (App, error) {
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -203,7 +204,7 @@ func (s *Service) UpdateApp(ctx context.Context, appID string, patch AppPatch) (
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -218,7 +219,7 @@ func (s *Service) UpdateApp(ctx context.Context, appID string, patch AppPatch) (
 	defer func() { _ = tx.Rollback(ctx) }()
 	locked, err := appForUpdate(ctx, tx, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -266,7 +267,7 @@ func (s *Service) DeleteApp(ctx context.Context, appID string) error {
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("app")
 		}
 		return errs.Internal(err)
@@ -304,7 +305,7 @@ func (s *Service) RestoreApp(ctx context.Context, appID string) (App, error) {
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, true)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -324,7 +325,7 @@ func (s *Service) RestoreApp(ctx context.Context, appID string) (App, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := appForUpdate(ctx, tx, sub.TenantID, appID, true); err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -358,7 +359,7 @@ func (s *Service) appForRead(ctx context.Context, appID string) (policy.Subject,
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return policy.Subject{}, App{}, errNotFound("app")
 		}
 		return policy.Subject{}, App{}, errs.Internal(err)

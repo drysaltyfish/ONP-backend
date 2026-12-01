@@ -2,7 +2,6 @@ package identity
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -548,5 +547,3 @@ func derefString(v *string) string {
 	}
 	return *v
 }
-
-func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }

@@ -2,11 +2,13 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/jackc/pgx/v5"
 )
 
 // CreateUser creates a tenant member with an initial password.
@@ -89,7 +91,7 @@ func (s *Service) GetUser(ctx context.Context, actor Actor, userID string) (User
 	}
 	user, err := s.store.User(ctx, s.pool, userID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return User{}, errNotFound("user")
 		}
 		return User{}, errs.Internal(err)
@@ -134,7 +136,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor Actor, userID string, re
 	defer func() { _ = tx.Rollback(ctx) }()
 	user, err := s.store.UserForUpdate(ctx, tx, userID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return User{}, errNotFound("user")
 		}
 		return User{}, errs.Internal(err)
@@ -213,7 +215,7 @@ func (s *Service) ResetPassword(ctx context.Context, actor Actor, userID, newPas
 	defer func() { _ = tx.Rollback(ctx) }()
 	user, err := s.store.UserForUpdate(ctx, tx, userID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("user")
 		}
 		return errs.Internal(err)
