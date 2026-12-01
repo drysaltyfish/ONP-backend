@@ -31,16 +31,6 @@ type KeysetRequest struct {
 	Cursor string
 }
 
-// Params is the legacy three-field form. It lets a caller take Limit and
-// Offset and drop Cursor without the compiler objecting, which is why new
-// handlers use Offset or Keyset instead. It stays until the remaining call
-// sites have migrated.
-type Params struct {
-	Limit  int
-	Offset *int
-	Cursor string
-}
-
 // Offset resolves the page size and offset of an offset-paged list request.
 // A cursor is rejected rather than ignored: a resource that pages by offset
 // cannot honour it, and silently serving the first page would look to the
@@ -82,30 +72,8 @@ func CursorUnsupported(param string) *errs.Error {
 	return errs.New("pagination.cursor_unsupported", http.StatusUnprocessableEntity, param+" pagination is not supported by this resource")
 }
 
-// Parse is the legacy entry point; see Params.
-func Parse(r *http.Request, provider LimitProvider, tenantID string) (Params, error) {
-	q := r.URL.Query()
-	if q.Has("offset") && q.Has("cursor") {
-		return Params{}, errs.Invalid("offset and cursor are mutually exclusive")
-	}
-	limit, err := resolveLimit(q, provider, tenantID)
-	if err != nil {
-		return Params{}, err
-	}
-	offset, err := resolveOffset(q)
-	if err != nil {
-		return Params{}, err
-	}
-	p := Params{Limit: limit, Cursor: q.Get("cursor")}
-	if q.Get("offset") != "" {
-		p.Offset = &offset
-	}
-	return p, nil
-}
-
-// resolveLimit is the single page-size resolver behind Parse, Offset and
-// Keyset: protocol cap, default size, tenant override that may only lower
-// the cap.
+// resolveLimit is the single page-size resolver behind Offset and Keyset:
+// protocol cap, default size, tenant override that may only lower the cap.
 func resolveLimit(q url.Values, provider LimitProvider, tenantID string) (int, error) {
 	effective := ProtocolMax
 	if provider != nil {
