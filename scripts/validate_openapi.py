@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Validate docs/api/openapi.yaml: YAML syntax, $ref integrity, operation completeness."""
+import re
 import sys
 from pathlib import Path
 
@@ -10,6 +11,13 @@ except ModuleNotFoundError:
 
 SPEC = Path(__file__).resolve().parents[1] / 'docs' / 'api' / 'openapi.yaml'
 HTTP_METHODS = {'get', 'post', 'put', 'patch', 'delete'}
+
+# x-milestone=false marks an operation that the API contract describes but the
+# code does not mount yet; x-reason names the milestone and feature point that
+# will deliver it (see .scratch/refactor-04-route-table/spec.md, D3/D4).
+# Feature ids in FEATURES.md are two to three letters (F-ID-008), so the prefix
+# is [A-Z]{2,3} rather than the three letters sketched in the spec.
+MILESTONE_REASON = re.compile(r'^M[2-9] · F-[A-Z]{2,3}-[0-9]{3}$')
 
 
 def walk(node, refs):
@@ -33,6 +41,32 @@ def resolve(spec, ref):
             return None
         node = node[part]
     return node
+
+
+def check_milestones(spec, errors):
+    """Gate the x-milestone / x-reason annotations on every operation.
+
+    Three rules:
+      1. every operation declares a boolean x-milestone;
+      2. x-milestone=false carries x-reason in the form "M<n> · F-XXX-nnn";
+      3. x-milestone=true carries no x-reason.
+    """
+    for path, item in spec.get('paths', {}).items():
+        for method, op in item.items():
+            if method not in HTTP_METHODS or not isinstance(op, dict):
+                continue
+            where = method.upper() + ' ' + path
+            milestone = op.get('x-milestone')
+            reason = op.get('x-reason')
+            if not isinstance(milestone, bool):
+                errors.append(where + ': x-milestone must be a boolean')
+            elif milestone:
+                if reason is not None:
+                    errors.append(where + ': x-milestone=true must not carry x-reason')
+            elif reason is None:
+                errors.append(where + ': x-milestone=false requires x-reason')
+            elif not isinstance(reason, str) or not MILESTONE_REASON.match(reason):
+                errors.append(where + ': x-reason must match ^M[2-9] · F-[A-Z]{2,3}-[0-9]{3}$')
 
 
 def main():
@@ -65,6 +99,7 @@ def main():
             for tag in op.get('tags', []):
                 if tag not in tag_names:
                     errors.append(where + ': unknown tag ' + tag)
+    check_milestones(spec, errors)
 
     print('paths=%d operations=%d schemas=%d refs=%d' % (
         len(spec.get('paths', {})), ops,
