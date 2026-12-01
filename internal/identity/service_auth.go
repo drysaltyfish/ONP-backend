@@ -301,8 +301,7 @@ func (s *Service) Me(ctx context.Context, userID string) (Me, error) {
 func (s *Service) lockState(ctx context.Context, userID string, now time.Time) (bool, int, error) {
 	count, last, err := s.store.FailureWindow(ctx, s.pool, userID, now.Add(-LockWindow))
 	if err != nil {
-		_, classified := db.One("login attempt", 0, err)
-		return false, 0, classified
+		return false, 0, db.Classify(err)
 	}
 	if count < MaxFailures || last.IsZero() {
 		return false, 0, nil

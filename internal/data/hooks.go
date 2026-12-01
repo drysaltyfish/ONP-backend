@@ -7,6 +7,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -137,8 +138,7 @@ func (s *Service) attachPeerField(ctx context.Context, tx pgx.Tx, tenantID strin
 			// the cycle is reported raw so the caller can retry the transaction.
 			return Field{}, err
 		}
-		_, err = db.One("table", Table{}, err)
-		return Field{}, err
+		return Field{}, db.Classify(err)
 	}
 	if s.limits() != nil {
 		if err := s.limits().CheckAdd(tenantID, configsvc.KindFields, int64(target.FieldCount), 1); err != nil {
@@ -219,11 +219,16 @@ func updateFieldProperty(ctx context.Context, q db.Querier, fieldID string, prop
 func (s *Service) lockPeerTable(ctx context.Context, tx pgx.Tx, tenantID, tableID string) (Table, error) {
 	row, rowErr := tableForUpdate(ctx, tx, tenantID, tableID, false)
 	if rowErr != nil {
+		if errors.Is(rowErr, pgx.ErrNoRows) {
+			return Table{}, errs.NotFound("table")
+		}
 		return Table{}, rowErr
 	}
-	appRow, appErr := appByID(ctx, tx, tenantID, row.AppID, false)
-	if _, err := db.One("table", appRow, appErr); err != nil {
-		return Table{}, err
+	if _, appErr := appByID(ctx, tx, tenantID, row.AppID, false); appErr != nil {
+		if errors.Is(appErr, pgx.ErrNoRows) {
+			return Table{}, errs.NotFound("table")
+		}
+		return Table{}, appErr
 	}
 	return row, nil
 }
