@@ -211,6 +211,17 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "import.succeed", ResourceType: "import", AllowSystem: true, Fields: []string{"table_id", "dry_run", "rows", "error_count", "artifact_id", "file_sha256"}},
 		ActionSpec{Name: "import.fail", ResourceType: "import", AllowSystem: true, Fields: []string{"table_id", "file_sha256", "error"}},
 		ActionSpec{Name: "import.cancel", ResourceType: "import", AllowSystem: true, Fields: []string{"table_id", "rows"}},
+		// M2 ticket 15 appends the export actions here (the M2-19 review closed the
+		// gap the first pass left: the export path was audited only through its
+		// job events). The four events are the audit fact of one export: what was
+		// asked (the table, the format and the projection), the produced artifact,
+		// the API code of a failure (never a message, which could quote a cell
+		// value) and the retention sweep that closed the download window. The
+		// worker has no request context, so they accept a tenantless event.
+		ActionSpec{Name: "export.submit", ResourceType: "export", AllowSystem: true, Fields: []string{"table_id", "format", "view_id", "fields", "filter"}},
+		ActionSpec{Name: "export.succeed", ResourceType: "export", AllowSystem: true, Fields: []string{"table_id", "format", "rows", "artifact_id", "byte_size"}},
+		ActionSpec{Name: "export.fail", ResourceType: "export", AllowSystem: true, Fields: []string{"table_id", "format", "error"}},
+		ActionSpec{Name: "export.expire", ResourceType: "export", AllowSystem: true, Fields: []string{"job_id", "artifact_id", "byte_size"}},
 		ActionSpec{Name: "audit.export", ResourceType: "audit", AllowSystem: true, Fields: []string{"filters", "rows", "bytes"}},
 		ActionSpec{Name: "audit.purge", ResourceType: "audit", AllowSystem: true, Fields: []string{"retention_days", "deleted", "batches"}},
 		// M2 ticket 10 appends the view sharing actions here. The summary keeps

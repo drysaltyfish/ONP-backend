@@ -31,9 +31,9 @@ type harness struct {
 	seed *testutil.Seed
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t testing.TB) *harness {
 	t.Helper()
-	s := testutil.NewStack(t)
+	s := testutil.NewStackWith(t, testutil.StackOptions{})
 	return &harness{t: t, Stack: s, seed: s.Seed()}
 }
 
