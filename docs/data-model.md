@@ -141,7 +141,9 @@ dataSvc := data.New(data.Deps{
   读取路径维持既有隔离口径（详情 404、列表空列表），因为它们的查询本来就带 `tenant_id`。
 - 历史上的孤儿行（`app_id` 在本租户没有对应应用）由 `0019_app_scope_cleanup.sql` 清理：迁移先计数再删行，
   把数量累加进 `app_scope_cleanups`（`version`、`roles_removed`、`bindings_removed`、`cleaned_at`）并发
-  `NOTICE`，可重复执行。外键与「启动期拒绝脏数据」留到下一轮（spec 决策 D11）。
+  `NOTICE`，可重复执行。`bindings_removed` 只含显式删除的绑定；`role_bindings.role_id` 上的
+  `ON DELETE CASCADE` 随之删掉的绑定不计入（例如绑定的 `app_id` 仍有效、但 `role` 的 `app_id`
+  已不存在的那类绑定）。外键与「启动期拒绝脏数据」留到下一轮（spec 决策 D11）。
 
 ## 基准与资源上限
 
