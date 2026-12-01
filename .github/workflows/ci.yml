@@ -37,6 +37,9 @@ jobs:
       - name: Test harness ratchet
         if: steps.probe.outputs.skip == 'false'
         run: go run ./scripts/harnessmetrics
+      - name: Convention gate
+        if: steps.probe.outputs.skip == 'false'
+        run: python scripts/check_conventions.py
       - name: Vet
         if: steps.probe.outputs.skip == 'false'
         run: go vet ./...
