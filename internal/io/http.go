@@ -66,6 +66,22 @@ func (s *Service) ListImports(ctx context.Context, r *http.Request) (pagination.
 	return pagination.NewOffsetPage(items, total), nil
 }
 
+// taskTableID is the table one task's parameters name. A task without one
+// cannot be addressed through a table-scoped detail endpoint.
+func taskTableID(job jobs.Job) string {
+	return strings.TrimSpace(stringParam(job.Params, paramTableID))
+}
+
+// requireTableReadable re-checks the read scope of the table a task belongs to.
+// Authorization was decided when the task was submitted; a detail read happens
+// later, so the grant may be gone by then. Both detail endpoints call this, so
+// their authorization models cannot drift apart again (ticket 20,
+// docs/imports-exports.md §14).
+func (s *Service) requireTableReadable(ctx context.Context, tableID string) error {
+	_, err := s.records.ReadScope(ctx, tableID)
+	return err
+}
+
 // GetImport returns one import job of the caller. A job of another type and a
 // job whose table the caller may no longer read are both a 404: the detail
 // endpoint must not reveal more than the list.
@@ -77,11 +93,11 @@ func (s *Service) GetImport(ctx context.Context, id string) (jobs.Job, error) {
 	if job.Type != jobs.KindImport {
 		return jobs.Job{}, errImportNotFound()
 	}
-	tableID := strings.TrimSpace(stringParam(job.Params, paramTableID))
+	tableID := taskTableID(job)
 	if tableID == "" {
 		return jobs.Job{}, errImportNotFound()
 	}
-	if _, err := s.records.ReadScope(ctx, tableID); err != nil {
+	if err := s.requireTableReadable(ctx, tableID); err != nil {
 		return jobs.Job{}, errImportNotFound()
 	}
 	return job, nil

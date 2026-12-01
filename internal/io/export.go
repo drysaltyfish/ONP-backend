@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
@@ -71,9 +72,28 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) (httpx.Resul
 		return httpx.Result{}, err
 	}
 	if job.Type != jobs.KindExport {
-		return httpx.Result{}, errNotFound("export")
+		return httpx.Result{}, errExportNotFound()
+	}
+	tableID := taskTableID(job)
+	if tableID == "" {
+		return httpx.Result{}, errExportNotFound()
+	}
+	// The same re-check as /v1/imports/{import_id}: the task of a table the
+	// caller may no longer read is a 404, not a 403, so the detail cannot
+	// confirm that the task exists (docs/imports-exports.md §14).
+	if err := s.requireTableReadable(r.Context(), tableID); err != nil {
+		return httpx.Result{}, errExportNotFound()
 	}
 	return httpx.Result{Status: http.StatusOK, Body: exportOf(job)}, nil
+}
+
+// errExportNotFound is the canonical 404 of the export detail endpoint: an
+// unknown job, a job of another kind and a job whose table the caller may no
+// longer read are indistinguishable from outside, exactly like the import
+// detail (docs/imports-exports.md §14; the OpenAPI table documents
+// job.not_found for both).
+func errExportNotFound() *errs.Error {
+	return errs.New("job.not_found", http.StatusNotFound, "export not found")
 }
 
 // handleList pages the export tasks of one table, newest first.
