@@ -417,13 +417,12 @@ func TestFieldRestoreWindowAndNameConflict(t *testing.T) {
 }
 
 func TestFieldCreateRollsBackWithAuditAndCounter(t *testing.T) {
-	h := newHarness(t, func(options *harnessOptions) {
-		options.hooks.ValidateField = func(_ context.Context, _ pgx.Tx, _ data.Table, input data.FieldInput) error {
-			if input.Name == "boom" {
-				return errors.New("hook rejected the field")
-			}
-			return nil
+	h := newHarness(t)
+	h.setValidateField(func(_ context.Context, _ pgx.Tx, _ data.Table, input data.FieldInput) error {
+		if input.Name == "boom" {
+			return errors.New("hook rejected the field")
 		}
+		return nil
 	})
 	tenantID := h.tenant("acme")
 	alice := h.user(tenantID, "alice")

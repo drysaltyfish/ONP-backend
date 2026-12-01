@@ -33,8 +33,8 @@ func TestHotUpdatePropagatesToSecondInstance(t *testing.T) {
 	t.Cleanup(poolB.Close)
 
 	log := testLogger()
-	svcA := configsvc.New(configsvc.Deps{Pool: poolA, Audit: &auditRecorder{}, Log: log})
-	svcB := configsvc.New(configsvc.Deps{Pool: poolB, Audit: &auditRecorder{}, Log: log})
+	svcA := configsvc.New(configsvc.Deps{Pool: poolA, Log: log})
+	svcB := configsvc.New(configsvc.Deps{Pool: poolB, Log: log})
 	t.Cleanup(svcA.Close)
 	t.Cleanup(svcB.Close)
 	busA := events.NewBus(poolA, log)
@@ -89,8 +89,8 @@ func TestReconcileRepairsLostNotification(t *testing.T) {
 	t.Cleanup(cancel)
 	pool := testDatabase(t)
 	log := testLogger()
-	writer := configsvc.New(configsvc.Deps{Pool: pool, Audit: &auditRecorder{}, Log: log})
-	reader := configsvc.New(configsvc.Deps{Pool: pool, Audit: &auditRecorder{}, Log: log})
+	writer := configsvc.New(configsvc.Deps{Pool: pool, Log: log})
+	reader := configsvc.New(configsvc.Deps{Pool: pool, Log: log})
 	reader.Start(ctx)
 	t.Cleanup(reader.Close)
 
@@ -133,7 +133,7 @@ func (c *capturePublisher) all() []ports.Event {
 func TestNotificationsCarryScope(t *testing.T) {
 	h := newHarness(t)
 	pub := &capturePublisher{}
-	svc := configsvc.New(configsvc.Deps{Pool: h.pool, Audit: h.audit, Log: testLogger(), Publisher: pub})
+	svc := configsvc.New(configsvc.Deps{Pool: h.pool, Log: testLogger(), Publisher: pub})
 	if _, err := svc.SetTenant(context.Background(), platformActor(), h.tenant, items(t, map[string]any{configsvc.KeyAppCount: 5})); err != nil {
 		t.Fatalf("tenant write: %v", err)
 	}
