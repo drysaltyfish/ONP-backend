@@ -24,14 +24,28 @@ type reportEntry struct {
 	Reason string
 }
 
-// report collects the rejected rows of one dry run.
+// warningCodePrefix marks a report line that explains a decision instead of
+// rejecting a row. A warning does not count as an error: the file imports.
+const warningCodePrefix = "warning."
+
+// report collects the rejected rows and the warnings of one dry run.
 type report struct {
-	entries []reportEntry
+	entries  []reportEntry
+	warnings []reportEntry
 }
 
 // add appends one rejected cell or row.
 func (r *report) add(row int, column, code, reason string) {
 	r.entries = append(r.entries, reportEntry{Row: row, Column: column, Code: code, Reason: reason})
+}
+
+// warn appends one decision the dry run took about the file as a whole. The
+// warning code carries the warning. prefix, so a client can tell the two kinds
+// of line apart without a second column.
+func (r *report) warn(row int, column, code, reason string) {
+	r.warnings = append(r.warnings, reportEntry{
+		Row: row, Column: column, Code: warningCodePrefix + code, Reason: reason,
+	})
 }
 
 // reader renders the report as CSV. The header is fixed so a client can parse
@@ -41,7 +55,7 @@ func (r *report) reader() stdio.Reader {
 	var buffer bytes.Buffer
 	writer := csv.NewWriter(&buffer)
 	_ = writer.Write([]string{"row", "column", "code", "reason"})
-	for _, entry := range r.entries {
+	for _, entry := range append(append([]reportEntry(nil), r.warnings...), r.entries...) {
 		_ = writer.Write([]string{
 			strconv.Itoa(entry.Row), entry.Column, entry.Code, entry.Reason,
 		})
