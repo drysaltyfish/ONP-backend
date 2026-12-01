@@ -97,3 +97,71 @@ func TestListRecordComments(t *testing.T) {
 		t.Fatalf("cursor page = %d %s, want 422 pagination.cursor_unsupported", cursor.status, cursor.raw)
 	}
 }
+
+// A reply carries the comment it answered and the thread root. A reply to a
+// reply stays in the same thread instead of opening a second level, and a
+// parent from another record is refused: a thread never spans records.
+func TestReplyThread(t *testing.T) {
+	h := newHarness(t)
+	f := h.fixture()
+
+	root := h.postComment(f, f.OwnerID, map[string]any{"body": "根评论"})
+	if root.status != http.StatusCreated {
+		t.Fatalf("create root = %d %s", root.status, root.raw)
+	}
+	rootID, _ := root.body["id"].(string)
+
+	reply := h.postComment(f, f.OwnerID, map[string]any{"body": "回复", "parent_id": rootID})
+	if reply.status != http.StatusCreated {
+		t.Fatalf("create reply = %d %s", reply.status, reply.raw)
+	}
+	if got, _ := reply.body["parent_id"].(string); got != rootID {
+		t.Fatalf("reply parent_id = %q, want %q", got, rootID)
+	}
+	if got, _ := reply.body["root_id"].(string); got != rootID {
+		t.Fatalf("reply root_id = %q, want %q", got, rootID)
+	}
+	replyID, _ := reply.body["id"].(string)
+
+	nested := h.postComment(f, f.OwnerID, map[string]any{"body": "回复的回复", "parent_id": replyID})
+	if nested.status != http.StatusCreated {
+		t.Fatalf("create nested reply = %d %s", nested.status, nested.raw)
+	}
+	if got, _ := nested.body["root_id"].(string); got != rootID {
+		t.Fatalf("nested reply root_id = %q, want the thread root %q", got, rootID)
+	}
+	if got, _ := nested.body["parent_id"].(string); got != replyID {
+		t.Fatalf("nested reply parent_id = %q, want the reply it answered %q", got, replyID)
+	}
+
+	// The whole thread stays in one list, in creation order.
+	list := h.listComments(f, f.OwnerID, "")
+	if len(list.items()) != 3 {
+		t.Fatalf("thread items = %d, want 3: %s", len(list.items()), list.raw)
+	}
+	if list.item(2)["id"] != nested.body["id"] {
+		t.Fatalf("thread order = %s, want the nested reply last", list.raw)
+	}
+
+	// A parent of another record is a 422 on parent_id, not a silent thread.
+	otherRecord := h.anotherRecord(f)
+	foreign := h.postComment(fixture{TenantID: f.TenantID, OwnerID: f.OwnerID,
+		AppID: f.AppID, TableID: f.TableID, RecordID: otherRecord}, f.OwnerID,
+		map[string]any{"body": "别的记录的评论"})
+	if foreign.status != http.StatusCreated {
+		t.Fatalf("create foreign comment = %d %s", foreign.status, foreign.raw)
+	}
+	crossed := h.postComment(f, f.OwnerID, map[string]any{
+		"body": "跨记录回复", "parent_id": foreign.body["id"],
+	})
+	if crossed.status != http.StatusUnprocessableEntity {
+		t.Fatalf("cross-record reply = %d %s, want 422", crossed.status, crossed.raw)
+	}
+	fields, _ := crossed.details()["fields"].([]any)
+	if len(fields) != 1 {
+		t.Fatalf("cross-record reply details = %v, want one field error", crossed.details())
+	}
+	if member, _ := fields[0].(map[string]any)["field"].(string); member != "parent_id" {
+		t.Fatalf("cross-record reply member = %q, want parent_id", member)
+	}
+}
