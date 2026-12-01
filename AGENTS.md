@@ -14,6 +14,18 @@ issues/tickets 以本地 Markdown 存放在 `.scratch/<feature>/`，只留本地
 
 single-context：根目录 `GLOSSARY.md` + `docs/adr/`。详见 `docs/agents/domain.md`。
 
+### HTTP edge
+
+JSON 端点必须走 `httpx.Endpoint`，路径参数、解码、分页、错误响应各有唯一入口。详见 `docs/agents/http-layer.md`。
+
+### Persistence
+
+事务、错误映射与审计写入只有一处落点：`db.InTx` / `db.One` / `db.Collect` 与 `ports.Auditor`。详见 `docs/agents/persistence.md`。
+
+### Test harness
+
+服务装配只有 `app.Build` 一个来源，测试统一用 `testutil.NewStack`。详见 `docs/agents/test-harness.md`。
+
 ### Test database
 
 测试（单元、集成、契约）统一使用 **embedded-postgres** 启动临时 PostgreSQL，不依赖外部数据库或共享实例；生产与部署仍通过 `DATABASE_URL` 使用外部 PostgreSQL。详见 `docs/testing.md`。
