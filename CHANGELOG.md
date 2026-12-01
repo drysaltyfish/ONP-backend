@@ -33,6 +33,10 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 - harness ratchet 在 M2 收尾按实测重新冻结：support 153,600 B（实测 153,015 B）、construction seams 32（实测 32）。
 - 规格裁决：F-COL-002 原先「`base_version` 落后 → 返回 `conflict` 并附当前值、不覆盖」的验收被 F-COL-006 取代（最后写入者胜），`conflict` 帧只保留 `record_deleted` 与 `base_version_ahead`；客户端改用 `op_applied.previous_value` 与审计前值提示覆盖（见 FEATURES §11 F-COL-002 的裁决句）。
 
+### Removed
+
+- 删除 `configsvc.RequireFeature` 中间件（零生产调用方，D15）：F-PLT-003 的「关闭时相关端点 501」语义改为随 M3+ 首个需要门控的端点一起交付；开关的读写、生效值与变更审计全部保留（见 FEATURES §20 F-PLT-003）。
+
 ### Fixed
 
 - 视图分组配置引用已删字段/主体时按降级 + warning 处理，不再让整张视图不可读。
