@@ -288,7 +288,7 @@ func (d *Decorator) rows(ctx context.Context, tenantID, target string, ids []str
 	for _, cell := range cells {
 		var cellData map[string]any
 		if err := json.Unmarshal(cell.raw, &cellData); err != nil {
-			return nil, errs.Internal(err)
+			return nil, errs.Codec(err)
 		}
 		out[cell.id] = cellData
 	}

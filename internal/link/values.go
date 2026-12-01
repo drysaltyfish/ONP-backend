@@ -236,7 +236,7 @@ func (c *valueCheck) targetRows(ctx context.Context, q db.Querier, target string
 	for _, cell := range cells {
 		var cellData map[string]any
 		if err := json.Unmarshal(cell.raw, &cellData); err != nil {
-			return nil, errs.Internal(err)
+			return nil, errs.Codec(err)
 		}
 		out[cell.id] = cellData
 	}
