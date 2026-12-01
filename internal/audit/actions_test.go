@@ -36,6 +36,21 @@ func TestRegistryCoversIdentityActions(t *testing.T) {
 	}
 }
 
+// Platform-scope configuration writes carry no tenant; the registry must admit
+// them or the audit entry rolls the business transaction back.
+func TestConfigActionsAllowPlatformScope(t *testing.T) {
+	reg := audit.DefaultRegistry()
+	for _, name := range []string{"config.write", "config.update", "config.rollback"} {
+		spec, ok := reg.Lookup(name)
+		if !ok {
+			t.Fatalf("action %q is not registered", name)
+		}
+		if !spec.AllowSystem {
+			t.Fatalf("action %q must allow a tenantless (platform) event", name)
+		}
+	}
+}
+
 func TestRegistryRejectsUnknownAction(t *testing.T) {
 	reg := audit.DefaultRegistry()
 	if _, ok := reg.Lookup("nope.unknown"); ok {
