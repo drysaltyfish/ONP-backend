@@ -49,6 +49,16 @@ type writeSession struct {
 	autoPool []int64
 
 	writable map[string]struct{}
+	// bulk marks a bulk write (import, table-level restore): its operations are
+	// inserted as suppressed and it writes no per-record audit entry, because a
+	// subscriber reloads the table from one summary frame instead of replaying
+	// every cell.
+	bulk bool
+	// seqFrom and seqTo are the first and last sequence the transaction
+	// allocated; the caller of a bulk write broadcasts them as the range the
+	// summary frame stands for.
+	seqFrom int64
+	seqTo   int64
 	// fieldCheck is the prepared database-backed value validation of this
 	// transaction (ticket 11 link targets); nil when no field type needs one.
 	fieldCheck FieldValueCheck
@@ -169,6 +179,9 @@ func (sess *writeSession) addOp(op Operation) {
 	op.ActorID = sess.sub.UserID
 	op.RequestID = sess.requestID
 	op.Broadcast = BroadcastPending
+	if sess.bulk {
+		op.Broadcast = BroadcastSuppressed
+	}
 	op.At = sess.now
 	sess.ops = append(sess.ops, op)
 }
@@ -210,6 +223,8 @@ func (sess *writeSession) commit(ctx context.Context) error {
 			for i := range sess.ops {
 				sess.ops[i].Seq = start + int64(i)
 			}
+			sess.seqFrom = start
+			sess.seqTo = seq
 		}
 	}
 	if err := insertOperations(ctx, sess.tx, sess.ops); err != nil {
