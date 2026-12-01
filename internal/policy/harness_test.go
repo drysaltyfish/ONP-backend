@@ -272,19 +272,15 @@ func (h *harness) leave(groupID, userID string) {
 func (h *harness) app(tenantID, creatorID string) string {
 	h.t.Helper()
 	appID := testIDs.New()
-	tx, err := h.pool.Begin(context.Background())
+	err := db.InTx(context.Background(), h.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if _, err := h.svc.SeedSystemRoles(context.Background(), tx, tenantID, appID); err != nil {
+			return err
+		}
+		_, err := h.svc.EnsureOwnerBinding(context.Background(), tx, tenantID, appID, creatorID)
+		return err
+	})
 	if err != nil {
-		h.t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := h.svc.SeedSystemRoles(context.Background(), tx, tenantID, appID); err != nil {
-		h.t.Fatalf("seed roles: %v", err)
-	}
-	if _, err := h.svc.EnsureOwnerBinding(context.Background(), tx, tenantID, appID, creatorID); err != nil {
-		h.t.Fatalf("bind owner: %v", err)
-	}
-	if err := tx.Commit(context.Background()); err != nil {
-		h.t.Fatalf("commit app fixture: %v", err)
+		h.t.Fatalf("app fixture: %v", err)
 	}
 	return appID
 }
