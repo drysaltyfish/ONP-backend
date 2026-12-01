@@ -18,6 +18,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/config"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/testutil"
@@ -89,7 +90,7 @@ func newAPIHarness(t *testing.T, options ...func(*audit.Deps)) *apiHarness {
 		Authenticator: fakeAuthenticator{},
 		Audit:         svc,
 		Alert:         svc,
-		Mount:         svc.Mount,
+		Mount:         httpx.Routes(svc.Routes()).Mount,
 	})
 	ts := httptest.NewServer(srv.Handler)
 	t.Cleanup(ts.Close)

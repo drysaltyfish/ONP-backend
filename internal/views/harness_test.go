@@ -15,6 +15,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -103,10 +104,10 @@ func (h *harness) newServer() *httptest.Server {
 		})
 	})
 	r.Route("/v1", func(v1 chi.Router) {
-		h.data.Mount(v1)
-		h.records.Mount(v1)
-		h.query.Mount(v1)
-		h.views.Mount(v1)
+		httpx.Mount(v1, h.data.Routes())
+		httpx.Mount(v1, h.records.Routes())
+		httpx.Mount(v1, h.query.Routes())
+		httpx.Mount(v1, h.views.Routes())
 	})
 	return httptest.NewServer(r)
 }

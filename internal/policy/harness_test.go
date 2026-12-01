@@ -197,7 +197,7 @@ func (h *harness) newServer(svc *policy.Service) *httptest.Server {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	})
-	r.Route("/v1", func(v1 chi.Router) { svc.Mount(v1) })
+	r.Route("/v1", func(v1 chi.Router) { httpx.Mount(v1, svc.Routes()) })
 	return httptest.NewServer(r)
 }
 
