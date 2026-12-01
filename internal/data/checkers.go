@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -69,17 +70,25 @@ func (c *Checkers) Exists(ctx context.Context, q db.Querier, tenantID, appID, re
 			"AND tenant_id=$3 AND deleted_at IS NULL)", resourceID, appID, tenantID).Scan(&exists)
 		return exists, err
 	default:
-		return false, errs.Internal(errUnknownResourceType(resourceType))
+		// resource_type is caller input, so an unknown one is a client error:
+		// a 500 would blame the server for a request it can name, and the next
+		// binding level added to policy would turn into an outage instead of a
+		// rejected request.
+		return false, unsupportedResourceType(resourceType)
 	}
 }
 
-type unknownResourceTypeError string
-
-func (e unknownResourceTypeError) Error() string {
-	return "unsupported binding resource type: " + string(e)
+// unsupportedResourceType is the client error of a binding target this checker
+// cannot resolve, shaped like the policy slice's answer (validation.invalid
+// with details.fields, D12).
+func unsupportedResourceType(resourceType string) error {
+	e := errs.New("validation.unsupported_resource_type", http.StatusUnprocessableEntity,
+		"bindings only support app and table resources")
+	e.Details = map[string]any{"fields": []map[string]any{
+		errs.FieldError("resource_type", "unsupported resource type: "+resourceType),
+	}}
+	return e
 }
-
-func errUnknownResourceType(resourceType string) error { return unknownResourceTypeError(resourceType) }
 
 // AppLister is the seam /auth/me consumes: the accessible applications of a
 // user. It matches identity.AppLister, which returns the app payloads as-is.
