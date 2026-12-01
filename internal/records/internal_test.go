@@ -79,7 +79,7 @@ func TestMatchesPredicate(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := matchesPredicate(fieldtype.Default(), fields, cellData, tc.predicate); got != tc.want {
+			if got := matchesPredicate(fieldtype.M1(), fields, cellData, tc.predicate); got != tc.want {
 				t.Fatalf("matchesPredicate = %v, want %v", got, tc.want)
 			}
 		})
@@ -114,7 +114,7 @@ func TestCheckRequired(t *testing.T) {
 }
 
 func TestValuesEqualNormalizesShapes(t *testing.T) {
-	registry := fieldtype.Default()
+	registry := fieldtype.M1()
 	multi := data.Field{ID: "multi", Type: fieldtype.MultiSelect,
 		Options: []fieldtype.Option{{ID: "a", Name: "A"}, {ID: "b", Name: "B"}}}
 	if !valuesEqual(registry, multi, []any{"a", "b"}, []string{"a", "b"}) {

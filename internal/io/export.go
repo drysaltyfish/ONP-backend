@@ -115,7 +115,7 @@ func (s *Service) resolve(ctx context.Context, plan exportPlan) (resolved, error
 		// The columns of a view export are the visible field set of the view
 		// read: the export projection takes its mask from views.EffectiveRead
 		// instead of re-deriving it (spec D8.1, one field-trimming exit).
-		readPlan := views.EffectiveRead(scope.Fields, view.Type, view.Config)
+		readPlan := views.EffectiveRead(scope.Fields, view.Type, view.Config, s.registry)
 		mask = make(map[string]struct{}, len(readPlan.Mask))
 		for _, fieldID := range readPlan.Mask {
 			mask[fieldID] = struct{}{}

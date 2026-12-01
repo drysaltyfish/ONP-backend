@@ -258,7 +258,7 @@ func TestDryRunReportsAnInvalidLink(t *testing.T) {
 }
 
 func TestLinkFieldDeclaresTheDocumentedOperators(t *testing.T) {
-	registry := fieldtype.Default()
+	registry := stackRegistry(t)
 	for _, op := range []string{"eq", "neq", "is_empty", "is_not_empty"} {
 		if !registry.SupportsOperator(fieldtype.Link, op) {
 			t.Fatalf("link must support %s", op)

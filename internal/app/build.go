@@ -168,25 +168,31 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, CacheTTL: 5 * time.Second,
 		Fields: checkers, Resources: checkers,
 	})
-	// The link field type is registered through the public field type seam
-	// before the services that default to the process registry are built, so
-	// property validation, value normalization and the index strategy all see it.
-	if err := link.Install(); err != nil {
+	// The field type registry is the one declaration set of this build: the
+	// fourteen M1 types plus the relation types the link slice declares. Every
+	// service below receives it, so a definition validated by one slice is
+	// normalized and indexed by the same declarations (ticket 06).
+	registry, err := fieldtype.New(append(fieldtype.M1Registrations(), link.Registrations()...)...)
+	if err != nil {
 		return nil, err
 	}
+	// Transitional: the io encoder files of ticket 05 still read the process
+	// registry until their rewrite lands (ticket 06 phase 2 migrates them and
+	// deletes SetDefault/Default).
+	fieldtype.SetDefault(registry)
 	dataSvc = data.New(data.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
-		Policy: policySvc, Config: cfgSvc,
+		Policy: policySvc, Config: cfgSvc, Registry: registry,
 	})
 	recordsSvc := records.New(records.Deps{
 		Pool: pool, Audit: auditSvc, Alert: auditSvc, Log: log, Clock: clk, IDs: ids,
-		Policy: policySvc, Config: cfgSvc, Tables: dataSvc,
+		Policy: policySvc, Config: cfgSvc, Tables: dataSvc, Registry: registry,
 	})
 	// Link targets are validated against the database inside the write
 	// transaction (existence, deletion, tenant/application and row scope).
 	linkValidator := link.NewFieldValidator()
 	recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
-		Registry: fieldtype.Default(), Targets: recordsSvc,
+		Registry: registry, Targets: recordsSvc,
 	}))
 	// The notification inbox is written by the comment slice and read by the
 	// recipient; it owns the rows and the read flag, not the mention decision.
@@ -196,7 +202,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	// Relation values are derived from the edge table, so every write path goes
 	// through the maintenance instead of storing the submitted set directly.
 	recordsSvc.SetRelationMaintainer(link.NewMaintainer(link.Deps{
-		Registry: fieldtype.Default(), IDs: idgen.Or(ids),
+		Registry: registry, IDs: idgen.Or(ids),
 	}))
 	// The repair task compares the derived relation snapshots with the edge table
 	// and repairs them; app.Run schedules it daily.
@@ -211,9 +217,10 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	})
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfgSvc, Records: recordsSvc, CursorSecret: d.CursorSecret,
+		Registry: registry,
 		// Link cells are returned as {id,label,dangling} on every read path.
 		Decorator: link.NewDecorator(link.Deps{
-			Registry: fieldtype.Default(), Targets: recordsSvc, Querier: pool,
+			Registry: registry, Targets: recordsSvc, Querier: pool,
 		}),
 	})
 	if err != nil {
@@ -221,7 +228,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	}
 	viewsSvc := views.New(views.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
-		Policy: policySvc, Config: cfgSvc, Records: querySvc,
+		Policy: policySvc, Config: cfgSvc, Records: querySvc, Registry: registry,
 	})
 	// The data-model hooks are a struct of function fields: every slice fills its
 	// own member, so the view hooks and the link field validator coexist.
@@ -279,7 +286,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Pool: pool, Log: log, Clock: clk, IDs: ids,
 		Records: recordsSvc, Imports: recordsSvc, Query: querySvc, Views: viewsSvc,
 		Jobs: jobsSvc, Limits: cfgSvc.Limits(),
-		Config: cfgSvc, Audit: auditSvc, Dir: d.ArtifactDir,
+		Config: cfgSvc, Audit: auditSvc, Dir: d.ArtifactDir, Registry: registry,
 	})
 	auditExport := auditSvc.AsyncExport(jobsSvc)
 
