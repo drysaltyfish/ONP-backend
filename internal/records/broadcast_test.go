@@ -1,6 +1,7 @@
 package records_test
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
@@ -42,9 +43,11 @@ func TestBroadcastFailureKeepsTheWriteAndAlerts(t *testing.T) {
 	if got := h.operationStatus(tableID); len(got) != 1 || got[0] != records.BroadcastFailed {
 		t.Fatalf("status = %v, want [failed]", got)
 	}
-	alerts := h.alert.list()
-	if len(alerts) != 1 || alerts[0].Source != "records.broadcast" {
-		t.Fatalf("alerts = %+v", alerts)
+	// The stack wires the real audit sink as the alert sink; flush its queue and
+	// read the alert row it persisted.
+	h.audit.FlushAlerts(context.Background())
+	if got := h.countRows("SELECT count(*) FROM alerts WHERE source='records.broadcast'"); got != 1 {
+		t.Fatalf("broadcast alerts = %d, want 1", got)
 	}
 	if got := h.countRows("SELECT count(*) FROM records WHERE table_id=$1 AND deleted_at IS NULL", tableID); got != 1 {
 		t.Fatalf("records = %d, want 1", got)
@@ -60,7 +63,7 @@ func TestDefaultPublisherIsNoop(t *testing.T) {
 	// A service without a publisher discards the events but still marks the
 	// operations broadcast, so the pending backlog stays meaningful.
 	nop := records.New(records.Deps{
-		Pool: h.pool, Clock: h.clock, IDs: h.ids, Audit: h.sink, Alert: h.alert,
+		Pool: h.pool, Audit: h.audit, Alert: h.audit,
 		Policy: h.policy, Config: h.config, Tables: h.data,
 	})
 	if _, err := nop.CreateRecord(h.ctx(tenant, user), tableID, records.RecordWrite{
