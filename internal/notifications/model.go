@@ -55,12 +55,6 @@ type Mention struct {
 	AppID     string
 }
 
-// PageParams is one page request of the notification list.
-type PageParams struct {
-	Limit  int
-	Offset int
-}
-
 // ReadInput is the request body of POST /notifications:read.
 type ReadInput struct {
 	IDs []string `json:"ids"`
