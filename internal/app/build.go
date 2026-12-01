@@ -184,10 +184,6 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Transitional: the io encoder files of ticket 05 still read the process
-	// registry until their rewrite lands (ticket 06 phase 2 migrates them and
-	// deletes SetDefault/Default).
-	fieldtype.SetDefault(registry)
 	dataSvc = data.New(data.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
 		Policy: policySvc, Config: cfgSvc, Registry: registry,
