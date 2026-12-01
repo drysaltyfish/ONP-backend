@@ -1,18 +1,16 @@
 package query
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
-	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 )
 
-// cursorVersion is the wire-format marker of the opaque cursor. A token from
-// any other version is a validation failure, never an internal error.
-const cursorVersion = "v1"
+// cursorVersion is the payload schema version. It is the wire version of the
+// shared codec: a token of another version is a validation failure, never an
+// internal error.
+const cursorVersion = pagination.CursorVersion
 
 // cursorPayload is the signed body of a cursor: the table it belongs to, the
 // table sequence observed when the page was read, the sort signature, the sort
@@ -29,32 +27,26 @@ type cursorPayload struct {
 	ID      string    `json:"i"`
 }
 
-// encodeCursor renders the signed token: v1.<base64url(payload)>.<base64url(hmac)>.
+// encodeCursor renders the signed token through the shared codec: the payload
+// is this package's, the wire format belongs to pagination.
 func encodeCursor(secret []byte, payload cursorPayload) (string, error) {
 	payload.Version = cursorVersion
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", errs.Internal(err)
 	}
-	encoded := base64.RawURLEncoding.EncodeToString(body)
-	signed := cursorVersion + "." + encoded
-	return signed + "." + base64.RawURLEncoding.EncodeToString(signCursor(secret, signed)), nil
+	token, err := pagination.NewCodec(secret).Encode(body)
+	if err != nil {
+		return "", errs.Internal(err)
+	}
+	return token, nil
 }
 
 // decodeCursor verifies the signature and the table/sort binding of a token.
 func decodeCursor(secret []byte, token, tableID string, sort []string) (cursorPayload, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 || parts[0] != cursorVersion {
-		return cursorPayload{}, errInvalidCursor("cursor is malformed")
-	}
-	expected := signCursor(secret, parts[0]+"."+parts[1])
-	actual, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || !hmac.Equal(expected, actual) {
-		return cursorPayload{}, errInvalidCursor("cursor signature does not match")
-	}
-	body, err := base64.RawURLEncoding.DecodeString(parts[1])
+	body, err := pagination.NewCodec(secret).Decode(token)
 	if err != nil {
-		return cursorPayload{}, errInvalidCursor("cursor payload is not base64url")
+		return cursorPayload{}, err
 	}
 	var payload cursorPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -73,12 +65,6 @@ func decodeCursor(secret []byte, token, tableID string, sort []string) (cursorPa
 		return cursorPayload{}, errInvalidCursor("cursor sort tuple is incomplete")
 	}
 	return payload, nil
-}
-
-func signCursor(secret []byte, text string) []byte {
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write([]byte(text))
-	return mac.Sum(nil)
 }
 
 func errInvalidCursor(reason string) *errs.Error {

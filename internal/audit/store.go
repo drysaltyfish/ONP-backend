@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -57,7 +58,7 @@ func purgeBefore(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time, batc
 
 // ListAudit returns one page of audit rows.
 func (s *Service) ListAudit(ctx context.Context, f Filter, p PageParams) (Page, error) {
-	return listAudit(ctx, s.pool, f, p)
+	return listAudit(ctx, s.pool, s.codec, f, p)
 }
 
 // auditWhere renders the shared filter and appends to args.
@@ -90,7 +91,7 @@ func auditWhere(f Filter, args []any) (string, []any) {
 	return where, args
 }
 
-func listAudit(ctx context.Context, pool *pgxpool.Pool, f Filter, p PageParams) (Page, error) {
+func listAudit(ctx context.Context, pool *pgxpool.Pool, codec pagination.Codec, f Filter, p PageParams) (Page, error) {
 	limit := p.Limit
 	if limit <= 0 {
 		limit = 100
@@ -99,7 +100,7 @@ func listAudit(ctx context.Context, pool *pgxpool.Pool, f Filter, p PageParams) 
 	page := Page{Items: []Entry{}}
 
 	if p.Offset == nil {
-		at, id, err := decodeCursor(p.Cursor)
+		at, id, err := decodeAuditCursor(codec, p.Cursor)
 		if err != nil {
 			return Page{}, err
 		}
@@ -114,7 +115,11 @@ func listAudit(ctx context.Context, pool *pgxpool.Pool, f Filter, p PageParams) 
 		}
 		if len(items) > limit {
 			last := items[limit-1]
-			page.NextCursor = encodeCursor(last.At, last.ID)
+			next, err := encodeAuditCursor(codec, last.At, last.ID)
+			if err != nil {
+				return Page{}, err
+			}
+			page.NextCursor = next
 			items = items[:limit]
 		}
 		page.Items = items
