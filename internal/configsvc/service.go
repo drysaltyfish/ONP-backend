@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"sort"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
@@ -182,9 +182,10 @@ func (s *Service) Versions(ctx context.Context, actor Actor, scope, tenantID str
 	if limit > 1000 {
 		limit = 1000
 	}
-	items, err := s.store.history(ctx, scope, tenantID, limit)
+	listed, listErr := s.store.history(ctx, scope, tenantID, limit)
+	items, err := db.One("config version", listed, listErr)
 	if err != nil {
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	if items == nil {
 		items = []Version{}
@@ -202,18 +203,16 @@ func (s *Service) Rollback(ctx context.Context, actor Actor, scope, tenantID str
 			return nil, 0, err
 		}
 	}
-	vScope, vTenant, snapshot, err := s.store.versionRow(ctx, version)
+	stored, rowErr := s.store.versionRow(ctx, version)
+	row, err := db.One("config version", stored, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, 0, errNotFound("config version")
-		}
-		return nil, 0, errs.Internal(err)
+		return nil, 0, err
 	}
-	if vScope != scope || vTenant != tenantID {
+	if row.scope != scope || row.tenantID != tenantID {
 		return nil, 0, errNotFound("config version")
 	}
-	target := make(map[string]any, len(snapshot))
-	for key, raw := range snapshot {
+	target := make(map[string]any, len(row.snapshot))
+	for key, raw := range row.snapshot {
 		if _, ok := s.registry.Spec(key); !ok {
 			continue
 		}
@@ -329,21 +328,21 @@ func (s *Service) Timeout(tenantID string) time.Duration {
 // --- internals ---
 
 func (s *Service) commit(ctx context.Context, actor Actor, scope, tenantID string, target map[string]any, replace bool, action string) (applyResult, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return applyResult{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	res, err := s.store.apply(ctx, tx, applyInput{
-		Scope: scope, TenantID: tenantID, Target: target, Replace: replace,
-		ActorID: actor.UserID, Now: s.clock.Now(), Action: action,
-		Audit: s.audit, Publisher: s.publisher, RequestID: reqctx.RequestID(ctx),
+	var res applyResult
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		applied, err := s.store.apply(ctx, tx, applyInput{
+			Scope: scope, TenantID: tenantID, Target: target, Replace: replace,
+			ActorID: actor.UserID, Now: s.clock.Now(), Action: action,
+			Audit: s.audit, Publisher: s.publisher, RequestID: reqctx.RequestID(ctx),
+		})
+		if err != nil {
+			return err
+		}
+		res = applied
+		return nil
 	})
-	if err != nil {
-		return applyResult{}, errs.Internal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return applyResult{}, errs.Internal(err)
+	if _, err := db.One("config", res, txErr); err != nil {
+		return applyResult{}, err
 	}
 	if scope == ScopeGlobal {
 		s.cache.invalidateAll()
@@ -466,8 +465,9 @@ func (s *Service) authorizeScope(actor Actor, scope, tenantID string) error {
 
 func (s *Service) tenantExists(ctx context.Context, tenantID string) error {
 	var exists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenants WHERE id = $1)`, tenantID).Scan(&exists); err != nil {
-		return errs.Internal(err)
+	scanErr := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenants WHERE id = $1)`, tenantID).Scan(&exists)
+	if _, err := db.One("tenant", exists, scanErr); err != nil {
+		return err
 	}
 	if !exists {
 		return errNotFound("tenant")
