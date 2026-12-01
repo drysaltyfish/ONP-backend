@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,13 +33,15 @@ func publish(t *testing.T, pool *pgxpool.Pool, ev ports.Event) {
 
 // blockedBus starts a bus whose authz.changed handler blocks until the test
 // releases it, and waits until the listener really delivered that kind.
+// release is idempotent and stop releases the handler, cancels the listener
+// and closes the bus.
 func blockedBus(t *testing.T, pool *pgxpool.Pool) (bus *events.Bus, release func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	bus = events.NewBus(pool, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	bus.Start(ctx)
 	releaseCh := make(chan struct{})
-	var once bool
+	var once sync.Once
 	entered := make(chan struct{}, 1)
 	bus.Subscribe("authz.changed", func(context.Context, ports.Event) {
 		select {
@@ -46,6 +49,12 @@ func blockedBus(t *testing.T, pool *pgxpool.Pool) (bus *events.Bus, release func
 		default:
 		}
 		<-releaseCh
+	})
+	release = func() { once.Do(func() { close(releaseCh) }) }
+	t.Cleanup(func() {
+		release()
+		cancel()
+		bus.Close()
 	})
 	// LISTEN is established asynchronously: republish until the slow kind is
 	// picked up, which also proves the bus is live before the assertion.
@@ -57,14 +66,7 @@ func blockedBus(t *testing.T, pool *pgxpool.Pool) (bus *events.Bus, release func
 		publish(t, pool, ports.Event{Kind: "authz.changed", TenantID: "t1"})
 		select {
 		case <-entered:
-			return bus, func() {
-				if !once {
-					once = true
-					close(releaseCh)
-				}
-				cancel()
-				bus.Close()
-			}
+			return bus, release
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -76,8 +78,7 @@ func blockedBus(t *testing.T, pool *pgxpool.Pool) (bus *events.Bus, release func
 // this bus, so a blocked authz handler used to stall the whole process.
 func TestSlowHandlerDoesNotBlockOtherKinds(t *testing.T) {
 	pool := testutil.Pool(t)
-	bus, stop := blockedBus(t, pool)
-	defer stop()
+	bus, _ := blockedBus(t, pool)
 
 	configSeen := make(chan ports.Event, 4)
 	bus.Subscribe("config.changed", func(_ context.Context, ev ports.Event) { configSeen <- ev })
@@ -100,8 +101,7 @@ func TestSlowHandlerDoesNotBlockOtherKinds(t *testing.T) {
 // or dropped, never allowed to block the notification loop.
 func TestFullQueueDoesNotBlockTheProducer(t *testing.T) {
 	pool := testutil.Pool(t)
-	bus, stop := blockedBus(t, pool)
-	defer stop()
+	bus, release := blockedBus(t, pool)
 
 	fast := make(chan ports.Event, 4)
 	bus.Subscribe("config.changed", func(_ context.Context, ev ports.Event) { fast <- ev })
@@ -117,4 +117,45 @@ func TestFullQueueDoesNotBlockTheProducer(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("config.changed was not delivered after the authz.changed queue overflowed")
 	}
+
+	// The loss is accounted for instead of being silent, and the pending set
+	// stays bounded by the queue depth.
+	stats := kindStats(bus, "authz.changed")
+	if stats.Merged+stats.Dropped == 0 {
+		t.Fatalf("the overflow was not accounted for: %+v", stats)
+	}
+	if stats.Depth > events.DefaultQueueDepth || stats.MaxDepth > events.DefaultQueueDepth {
+		t.Fatalf("depth = %d, max = %d, want at most %d", stats.Depth, stats.MaxDepth, events.DefaultQueueDepth)
+	}
+
+	// Once the handler is released the backlog drains and the age of the
+	// handled events is measured: the metric the alert threshold reads.
+	release()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		stats = kindStats(bus, "authz.changed")
+		if stats.Depth == 0 && stats.Handled > 0 && stats.MaxLag > 0 {
+			// Every queued event was handed to the handler: the queue is the
+			// only place an event waits, merges and drops included a published
+			// event that never entered it.
+			if stats.Queued != stats.Handled {
+				t.Fatalf("queued = %d, handled = %d, want equal", stats.Queued, stats.Handled)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the backlog did not drain with a measured lag: %+v", stats)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// kindStats returns the counters of one kind.
+func kindStats(bus *events.Bus, kind string) events.KindStats {
+	for _, stats := range bus.Stats() {
+		if stats.Kind == kind {
+			return stats
+		}
+	}
+	return events.KindStats{Kind: kind}
 }
