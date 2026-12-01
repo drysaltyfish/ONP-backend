@@ -162,10 +162,7 @@ func New(d Deps) *Service {
 	}
 	clk := clock.Or(d.Clock)
 	ids := idgen.Or(d.IDs)
-	alert := d.Alert
-	if alert == nil {
-		alert = ports.LogAlert{Log: log}
-	}
+	alert := ports.AlertOr(d.Alert, log)
 	heartbeat := d.Heartbeat
 	if heartbeat <= 0 {
 		heartbeat = DefaultHeartbeat
