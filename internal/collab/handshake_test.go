@@ -29,8 +29,11 @@ import (
 // Measured on a 16-core box at b521874: this package alone takes 73.1s, inside
 // the default `go test ./...` 196.0s (2.7x), and the gate report recorded these
 // frame waits timing out where an otherwise idle run needs ~1.1s for them.
-// Hence base × GOMAXPROCS: the budget tracks the number of PostgreSQL servers
-// the gate has running at the same time.
+// A 5s × GOMAXPROCS budget was still not enough once: with another experiment
+// running on the same box a single op_applied needed more than 80s (the same
+// frame takes ~1.1s alone, so the tail is ~70x idle, not 2-3x). Hence base 10s —
+// twice that measured tail — × GOMAXPROCS, so the budget tracks the number of
+// PostgreSQL servers the gate has running at the same time.
 //
 // ONP_COLLAB_WAIT_TIMEOUT overrides it, for a machine slower than its core
 // count suggests or for a hand-picked -p:
@@ -52,7 +55,7 @@ func waitBudget(base time.Duration) time.Duration {
 }
 
 // wait is the budget of one frame, or of one write that becomes observable.
-var wait = waitBudget(5 * time.Second)
+var wait = waitBudget(10 * time.Second)
 
 // newTable builds a tenant, an owner, an application and one text field.
 func newTable(t testing.TB, h *harness) (tenantID, ownerID, tableID string, title data.Field) {
