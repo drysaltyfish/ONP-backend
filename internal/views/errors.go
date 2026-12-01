@@ -15,11 +15,16 @@ func errResourceNotFound(resource string) *errs.Error {
 	return errs.New("resource.not_found", http.StatusNotFound, resource+" not found")
 }
 
-// errViewTypeUnsupported refuses every type but grid in M1.
+// errViewTypeUnsupported refuses a type outside the product whitelist. The
+// details carry the accepted types so a client does not have to guess.
 func errViewTypeUnsupported(viewType string) *errs.Error {
 	e := errs.New("validation.view_type_unsupported", http.StatusUnprocessableEntity,
-		"M1 only supports grid views")
-	e.Details = map[string]any{"type": viewType, "supported": []string{string(TypeGrid)}}
+		"the view type is not supported")
+	supported := make([]string, 0, len(ViewTypes))
+	for _, candidate := range ViewTypes {
+		supported = append(supported, string(candidate))
+	}
+	e.Details = map[string]any{"type": viewType, "supported": supported}
 	return e
 }
 
@@ -31,14 +36,6 @@ func errVisibilityUnsupported(visibility string) *errs.Error {
 		"visibility": visibility,
 		"supported":  []string{string(VisibilityPublic), string(VisibilityPersonal)},
 	}
-	return e
-}
-
-// errConfigUnsupported refuses a configuration section M1 does not store
-// (grouping, form configuration and sharing subjects).
-func errConfigUnsupported(section, reason string) *errs.Error {
-	e := errs.New("validation.view_config_unsupported", http.StatusUnprocessableEntity, reason)
-	e.Details = map[string]any{"section": section}
 	return e
 }
 

@@ -60,33 +60,50 @@ func TestApplySectionsReplacesPresentSections(t *testing.T) {
 	}
 }
 
-// TestApplySectionsRefusesUnsupportedSections pins the M1 rejections: a
-// non-empty group or form is refused, an empty one is accepted and dropped, and
-// an unknown member is a validation failure.
-func TestApplySectionsRefusesUnsupportedSections(t *testing.T) {
-	cases := []struct {
-		name    string
-		payload string
-		wantErr bool
-	}{
-		{"group-empty-array", `{"group":[]}`, false},
-		{"group-null", `{"group":null}`, false},
-		{"group-present", `{"group":["a"]}`, true},
-		{"form-empty-object", `{"form":{}}`, false},
-		{"form-present", `{"form":{"enabled":true}}`, true},
-		{"unknown", `{"colours":true}`, true},
+// TestApplySectionsDecodesEverySection pins the section decoding of M2: the
+// group, form and type-specific members are stored, an empty or null section
+// clears its member, a mistyped member is a validation failure and an unknown
+// section is still refused.
+func TestApplySectionsDecodesEverySection(t *testing.T) {
+	raw := map[string]json.RawMessage{}
+	payload := `{"group":["a","b"],"form":{"title":"报名"},"date_field":"d",` +
+		`"start_field":"s","end_field":"e"}`
+	if err := json.Unmarshal([]byte(payload), &raw); err != nil {
+		t.Fatalf("decode: %v", err)
 	}
-	for _, c := range cases {
+	cfg, err := applySections(Config{}, raw)
+	if err != nil {
+		t.Fatalf("apply sections: %v", err)
+	}
+	if len(cfg.Group) != 2 || cfg.Group[0] != "a" || cfg.Group[1] != "b" {
+		t.Fatalf("group = %v", cfg.Group)
+	}
+	if cfg.Form["title"] != "报名" {
+		t.Fatalf("form = %v", cfg.Form)
+	}
+	if cfg.DateField != "d" || cfg.StartField != "s" || cfg.EndField != "e" {
+		t.Fatalf("type sections = %q/%q/%q", cfg.DateField, cfg.StartField, cfg.EndField)
+	}
+
+	cleared := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(`{"group":[],"form":null,"date_field":null}`), &cleared); err != nil {
+		t.Fatalf("decode clear: %v", err)
+	}
+	cfg, err = applySections(cfg, cleared)
+	if err != nil {
+		t.Fatalf("clear sections: %v", err)
+	}
+	if cfg.Group != nil || cfg.Form != nil || cfg.DateField != "" {
+		t.Fatalf("explicit empty sections must clear their member: %+v", cfg)
+	}
+
+	for _, bad := range []string{`{"group":"a"}`, `{"group":[1]}`, `{"form":true}`, `{"date_field":3}`, `{"start_field":["a"]}`, `{"colours":true}`} {
 		raw := map[string]json.RawMessage{}
-		if err := json.Unmarshal([]byte(c.payload), &raw); err != nil {
-			t.Fatalf("%s: decode: %v", c.name, err)
+		if err := json.Unmarshal([]byte(bad), &raw); err != nil {
+			t.Fatalf("%s: decode: %v", bad, err)
 		}
-		_, err := applySections(Config{}, raw)
-		if c.wantErr && err == nil {
-			t.Fatalf("%s: expected a validation failure", c.name)
-		}
-		if !c.wantErr && err != nil {
-			t.Fatalf("%s: unexpected error %v", c.name, err)
+		if _, err := applySections(Config{}, raw); err == nil {
+			t.Fatalf("%s: expected a validation failure", bad)
 		}
 	}
 }
@@ -94,7 +111,7 @@ func TestApplySectionsRefusesUnsupportedSections(t *testing.T) {
 // TestValidateConfigNormalizes checks the defaults and the field-list rules.
 func TestValidateConfigNormalizes(t *testing.T) {
 	fields := []data.Field{field("a", 0), field("b", 1)}
-	cfg, err := validateConfig(fields, Config{})
+	cfg, err := validateConfig(fields, TypeGrid, Config{})
 	if err != nil {
 		t.Fatalf("empty config: %v", err)
 	}
@@ -102,16 +119,16 @@ func TestValidateConfigNormalizes(t *testing.T) {
 		t.Fatalf("default row height = %q", cfg.RowHeight)
 	}
 
-	if _, err := validateConfig(fields, Config{Fields: []FieldSetting{{Field: "a"}, {Field: "a"}}}); err == nil {
+	if _, err := validateConfig(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a"}, {Field: "a"}}}); err == nil {
 		t.Fatalf("a duplicate field must be refused")
 	}
-	if _, err := validateConfig(fields, Config{Fields: []FieldSetting{{Field: "unknown"}}}); err == nil {
+	if _, err := validateConfig(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "unknown"}}}); err == nil {
 		t.Fatalf("a field outside the table must be refused")
 	}
-	if _, err := validateConfig(fields, Config{Fields: []FieldSetting{{Field: "a", Width: width(1)}}}); err == nil {
+	if _, err := validateConfig(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a", Width: width(1)}}}); err == nil {
 		t.Fatalf("a column width below the minimum must be refused")
 	}
-	if _, err := validateConfig(fields, Config{RowHeight: "huge"}); err == nil {
+	if _, err := validateConfig(fields, TypeGrid, Config{RowHeight: "huge"}); err == nil {
 		t.Fatalf("an unsupported row height must be refused")
 	}
 }
@@ -152,39 +169,39 @@ func TestRewriteFieldOrderKeepsDisplaySettings(t *testing.T) {
 // warning and a filter over a deleted field is dropped as a whole.
 func TestEffectiveReadBuildsTheMaskAndWarnings(t *testing.T) {
 	fields := []data.Field{field("a", 0), field("b", 1)}
-	filter, sort, mask, warnings := effectiveRead(fields, Config{
+	plan := effectiveRead(fields, TypeGrid, Config{
 		Filter:    map[string]any{"field": "gone", "op": "is_not_empty"},
 		Sort:      []query.SortKey{{Field: "gone", Direction: "asc"}, {Field: "b", Direction: "desc"}},
 		Fields:    []FieldSetting{{Field: "a", Hidden: true}, {Field: "gone"}},
 		RowHeight: RowHeightShort,
 	})
-	if filter != nil {
-		t.Fatalf("a filter over a deleted field must be dropped: %v", filter)
+	if plan.Filter != nil {
+		t.Fatalf("a filter over a deleted field must be dropped: %v", plan.Filter)
 	}
-	if len(sort) != 1 || sort[0].Field != "b" {
-		t.Fatalf("sort = %v", sort)
+	if len(plan.Sort) != 1 || plan.Sort[0].Field != "b" {
+		t.Fatalf("sort = %v", plan.Sort)
 	}
-	if len(mask) != 1 || mask[0] != "b" {
-		t.Fatalf("mask = %v, want [b]", mask)
+	if len(plan.Mask) != 1 || plan.Mask[0] != "b" {
+		t.Fatalf("mask = %v, want [b]", plan.Mask)
 	}
-	if len(warnings) != 1 || warnings[0].Field != "gone" || warnings[0].Code != "view.field_deleted" {
-		t.Fatalf("warnings = %+v", warnings)
+	if len(plan.Warnings) != 1 || plan.Warnings[0].Field != "gone" || plan.Warnings[0].Code != "view.field_deleted" {
+		t.Fatalf("warnings = %+v", plan.Warnings)
 	}
-	if warnings[0].Message == "" {
+	if plan.Warnings[0].Message == "" {
 		t.Fatalf("a warning must explain the degradation")
 	}
 
 	// An unlisted field stays visible; no warning without a deletion.
-	_, _, mask, warnings = effectiveRead(fields, Config{Fields: []FieldSetting{{Field: "a"}}})
-	if len(mask) != 2 || len(warnings) != 0 {
-		t.Fatalf("mask = %v, warnings = %v", mask, warnings)
+	plan = effectiveRead(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a"}}})
+	if len(plan.Mask) != 2 || len(plan.Warnings) != 0 {
+		t.Fatalf("mask = %v, warnings = %v", plan.Mask, plan.Warnings)
 	}
 
 	// An empty field list means every field is visible (non-nil empty slice
 	// when the table has no field at all).
-	_, _, empty, _ := effectiveRead(nil, Config{})
-	if empty == nil || len(empty) != 0 {
-		t.Fatalf("empty project = %v", empty)
+	empty := effectiveRead(nil, TypeGrid, Config{})
+	if empty.Mask == nil || len(empty.Mask) != 0 {
+		t.Fatalf("empty project = %v", empty.Mask)
 	}
 }
 
@@ -237,11 +254,13 @@ func TestNormalizeAndParse(t *testing.T) {
 	if err != nil || name != "ok" {
 		t.Fatalf("name = %q, %v", name, err)
 	}
-	if _, err := parseType("kanban"); err == nil {
-		t.Fatalf("kanban must be refused")
+	if _, err := parseType("gallery"); err == nil {
+		t.Fatalf("gallery must be refused")
 	}
-	if viewType, err := parseType("grid"); err != nil || viewType != TypeGrid {
-		t.Fatalf("grid = %v, %v", viewType, err)
+	for _, accepted := range ViewTypes {
+		if viewType, err := parseType(string(accepted)); err != nil || viewType != accepted {
+			t.Fatalf("%s = %v, %v", accepted, viewType, err)
+		}
 	}
 	if visibility, err := parseVisibility(""); err != nil || visibility != VisibilityPublic {
 		t.Fatalf("default visibility = %v, %v", visibility, err)

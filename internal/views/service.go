@@ -14,6 +14,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -25,9 +26,11 @@ import (
 
 // RecordReader is the read pipeline seam the view records endpoint reuses: the
 // query service already applies the record action, the row predicate, the field
-// permission trimming and the pagination.
+// permission trimming and the pagination, and it compiles the aggregate the
+// group summary of a grouped read is built from.
 type RecordReader interface {
 	Page(ctx context.Context, tableID string, req query.Request) (query.Page, error)
+	Aggregate(ctx context.Context, tableID string, req query.AggregateRequest) (query.AggregateResult, error)
 }
 
 // Deps is the composition input of the view service.
@@ -75,12 +78,19 @@ func New(d Deps) *Service {
 	}
 }
 
-// Page is one page of a view read plus the degradations it reported.
+// Page is one page of a view read plus the degradations it reported and, for a
+// grouped view, the group summary of the whole read scope.
 type Page struct {
 	Items      []records.Record
 	Total      *int
 	NextCursor string
 	Warnings   []Warning
+	// Groups is the summary of a grouped read: one entry per group in the same
+	// order as the first appearance of each group key in the page.
+	Groups []Group
+	// GroupsTruncated reports that the scope has more groups than the aggregate
+	// bucket limit: the summary is cut, the page is not.
+	GroupsTruncated bool
 }
 
 // viewContext is one located view with the table and fields it belongs to.
@@ -155,7 +165,7 @@ func (s *Service) Create(ctx context.Context, tableID string, in Input) (View, e
 			return View{}, err
 		}
 	}
-	cfg, err = validateConfig(fields, cfg)
+	cfg, err = validateConfig(fields, viewType, cfg)
 	if err != nil {
 		return View{}, err
 	}
@@ -276,7 +286,7 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 			if err != nil {
 				return err
 			}
-			cfg, err = validateConfig(fields, cfg)
+			cfg, err = validateConfig(fields, current.Type, cfg)
 			if err != nil {
 				return err
 			}
@@ -451,15 +461,37 @@ func (s *Service) Records(ctx context.Context, viewID string, params PageParams)
 	if !visibleTo(located.view, sub.UserID) {
 		return Page{}, errResourceNotFound("view")
 	}
-	filter, sort, mask, warnings := effectiveRead(located.fields, located.view.Config)
-	page, err := s.records.Page(ctx, located.table.ID, query.Request{
-		Filter: filter, Sort: sort, Mask: mask,
+	plan := effectiveRead(located.fields, located.view.Type, located.view.Config)
+	if len(plan.Group) > 0 && params.Cursor != "" {
+		// A grouped read is offset-only: the keyset tuple would have to carry the
+		// group dimensions, and the summary describes the whole scope, so a cursor
+		// would promise a continuation the response cannot honour.
+		return Page{}, pagination.CursorUnsupported("cursor")
+	}
+	request := query.Request{
+		Filter: plan.Filter, Sort: plan.Sort, Mask: plan.Mask,
 		Limit: params.Limit, Offset: params.Offset, Cursor: params.Cursor,
-	})
+	}
+	if len(plan.Group) > 0 {
+		request.GroupOrder = groupFieldIDs(plan.Group)
+	}
+	page, err := s.records.Page(ctx, located.table.ID, request)
 	if err != nil {
 		return Page{}, err
 	}
-	return Page{Items: page.Items, Total: page.Total, NextCursor: page.NextCursor, Warnings: warnings}, nil
+	out := Page{Items: page.Items, Total: page.Total, NextCursor: page.NextCursor, Warnings: plan.Warnings}
+	if len(plan.Group) == 0 {
+		return out, nil
+	}
+	// The summary is compiled by the same aggregate entry as the items' scope:
+	// same filter, same row predicate, same field readability, same bucket cap.
+	groups, truncated, err := s.groupSummary(ctx, located.table.ID, plan.Filter, plan.Group)
+	if err != nil {
+		return Page{}, err
+	}
+	out.Groups = groups
+	out.GroupsTruncated = truncated
+	return out, nil
 }
 
 // --- helpers ---
@@ -542,17 +574,19 @@ func actorID(ctx context.Context) *string {
 	return &id
 }
 
-// parseType accepts the M1 view type and names the refused ones.
+// parseType accepts the five product view types (D2.1) and names the refused
+// ones.
 func parseType(raw string) (Type, error) {
 	viewType := Type(raw)
-	if viewType == "" {
+	switch viewType {
+	case "":
 		return "", errValidation("type is required",
 			[]map[string]any{errFieldDiagnostic("type", "type is required")})
-	}
-	if viewType != TypeGrid {
+	case TypeGrid, TypeKanban, TypeCalendar, TypeGantt, TypeForm:
+		return viewType, nil
+	default:
 		return "", errViewTypeUnsupported(raw)
 	}
-	return viewType, nil
 }
 
 // parseVisibility accepts public and personal; the default is public.
