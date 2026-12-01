@@ -42,7 +42,8 @@ const (
 	KeyResumeMaxOps         = "collab.resume_max_ops"
 	KeyRetentionHours       = "collab.retention_hours"
 
-	KeyAuditRetentionDays = "audit.retention_days"
+	KeyAuditRetentionDays   = "audit.retention_days"
+	KeyHistoryRetentionDays = "history.retention_days"
 	KeyRequestTimeout     = "request.timeout_seconds"
 	KeyAppCreatePolicy    = "app.create_policy"
 )
@@ -109,6 +110,7 @@ func NewRegistry() *Registry {
 		limit(KeyResumeMaxOps, 100_000, 10_000_000),
 		limit(KeyRetentionHours, 168, 8_760),
 		{Key: KeyAuditRetentionDays, Type: TypeInt, Default: int64(180), Min: 1, Max: 3_650},
+		{Key: KeyHistoryRetentionDays, Type: TypeInt, Default: int64(180), Min: 1, Max: 3_650, TenantOverridable: true},
 		{Key: KeyRequestTimeout, Type: TypeInt, Default: int64(30), Min: 1, Max: 300},
 		{Key: KeyAppCreatePolicy, Type: TypeEnum, Default: "all_members", Enum: []string{"all_members", "tenant_admins"}, TenantOverridable: true},
 	}

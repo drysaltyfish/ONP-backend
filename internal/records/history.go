@@ -77,7 +77,8 @@ func (s *Service) RecordHistory(ctx context.Context, recordID string, query Hist
 	if !matchesPredicate(s.registry, newFieldSet(scope.Fields).byID, record.Data, scope.Desc.RowPredicate) {
 		return RecordHistory{}, errNotFound("record")
 	}
-	filter := historyFilter{tableID: scope.Table.ID, recordID: recordID, actorID: query.ActorID, from: query.From, to: query.To}
+	filter := historyFilter{tableID: scope.Table.ID, recordID: recordID, actorID: query.ActorID,
+		from: historyFrom(query.From, s.historyCutoff(scope.Table.TenantID)), to: query.To}
 	entries, _, err := readHistory(ctx, s.pool, filter, query.Limit, 0)
 	if err != nil {
 		return RecordHistory{}, err
@@ -100,7 +101,8 @@ func (s *Service) TableHistory(ctx context.Context, tableID string, query Histor
 	}
 	filter := historyFilter{
 		tableID: scope.Table.ID, recordID: query.RecordID, actorID: query.ActorID,
-		from: query.From, to: query.To, recordIDs: visible,
+		from: historyFrom(query.From, s.historyCutoff(scope.Table.TenantID)), to: query.To,
+		recordIDs: visible,
 	}
 	entries, total, err := readHistory(ctx, s.pool, filter, query.Limit, query.Offset)
 	if err != nil {
@@ -108,6 +110,17 @@ func (s *Service) TableHistory(ctx context.Context, tableID string, query Histor
 	}
 	kept, omitted := trimHistory(scope, entries)
 	return TableHistory{Page: pagination.NewOffsetPage(kept, total), FieldsOmitted: omitted}, nil
+}
+
+// historyFrom resolves the lower time bound of one read: the retention cutoff
+// always applies, and a later from narrows it further. An older from is clamped
+// instead of rejected, so a client asking for "everything" still gets the
+// retained window rather than an error.
+func historyFrom(from, cutoff time.Time) time.Time {
+	if from.After(cutoff) {
+		return from
+	}
+	return cutoff
 }
 
 // trimHistory drops the entries of fields the caller may not read and reports
