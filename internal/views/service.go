@@ -309,10 +309,7 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 		// The audit row records the change, so the stored state is captured
 		// before the transaction replaces it (F-VEW-007).
 		beforeName, beforeVersion := current.Name, current.Version
-		beforeSections, err := configSections(current.Config)
-		if err != nil {
-			return err
-		}
+		beforeSections := configSections(current.Config)
 		cfg := current.Config
 		if patch.Config != nil {
 			cfg, err = applySections(current.Config, patch.Config)
@@ -329,11 +326,7 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 				return err
 			}
 		}
-		afterSections, err := configSections(cfg)
-		if err != nil {
-			return err
-		}
-		beforeConfig, afterConfig := diffConfigSections(beforeSections, afterSections)
+		beforeConfig, afterConfig := diffConfigSections(beforeSections, configSections(cfg))
 		current.Config = cfg
 		if patch.Name != nil {
 			current.Name = name
@@ -368,19 +361,38 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 }
 
 // configSections renders one configuration as the section map the audit diff
-// compares, keyed by the names applySections accepts. A section added to the
-// configuration without appearing here would silently drop out of the audit
-// diff, so the map is derived from the stored struct rather than hand-listed.
-func configSections(cfg Config) (map[string]any, error) {
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return nil, errs.Internal(err)
+// compares. The names are the ones applySections accepts, and each entry is
+// present exactly when its omitempty tag would store it, so the diff sees the
+// same sections a stored configuration shows.
+func configSections(cfg Config) map[string]any {
+	sections := make(map[string]any, 9)
+	if len(cfg.Filter) > 0 {
+		sections["filter"] = cfg.Filter
 	}
-	var sections map[string]any
-	if err := json.Unmarshal(raw, &sections); err != nil {
-		return nil, errs.Internal(err)
+	if len(cfg.Sort) > 0 {
+		sections["sort"] = cfg.Sort
 	}
-	return sections, nil
+	if len(cfg.Group) > 0 {
+		sections["group"] = cfg.Group
+	}
+	if len(cfg.Fields) > 0 {
+		sections["fields"] = cfg.Fields
+	}
+	// row_height carries no omitempty: every stored configuration names one.
+	sections["row_height"] = cfg.RowHeight
+	if cfg.DateField != "" {
+		sections["date_field"] = cfg.DateField
+	}
+	if cfg.StartField != "" {
+		sections["start_field"] = cfg.StartField
+	}
+	if cfg.EndField != "" {
+		sections["end_field"] = cfg.EndField
+	}
+	if len(cfg.Form) > 0 {
+		sections["form"] = cfg.Form
+	}
+	return sections
 }
 
 // diffConfigSections divides the changed sections into the before and after

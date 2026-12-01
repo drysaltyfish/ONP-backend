@@ -194,21 +194,14 @@ func (s *Service) UpdateFormConfig(ctx context.Context, viewID string, in FormCo
 		// The form write is a view configuration change, so its audit row needs
 		// the same two sides as the view PATCH (F-VEW-007).
 		beforeName, beforeVersion := current.Name, current.Version
-		beforeSections, err := configSections(current.Config)
-		if err != nil {
-			return err
-		}
+		beforeSections := configSections(current.Config)
 		merged := current.Config
 		merged.Form = formSectionOf(in)
 		cfg, err := validateConfig(fields, current.Type, merged, s.registry)
 		if err != nil {
 			return err
 		}
-		afterSections, err := configSections(cfg)
-		if err != nil {
-			return err
-		}
-		beforeConfig, afterConfig := diffConfigSections(beforeSections, afterSections)
+		beforeConfig, afterConfig := diffConfigSections(beforeSections, configSections(cfg))
 		current.Config = cfg
 		current.Version++
 		current.UpdatedAt = s.now()
