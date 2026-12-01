@@ -67,7 +67,7 @@ M2 的十八张工单把 harness 从「M1 的 fixtures」扩成「M1 + 视图/�
 
 | 指标 | 实测 | 重冻结后的基线 | 说明 |
 |---|---|---|---|
-| support | 152,923 B | 153,600 B（向上取整到 1 KiB） | 各包分布见 `harnessmetrics -report`；`internal/app` 的 13,441 B 是端到端验收 harness（`m2_harness_test.go`） |
+| support | 153,015 B | 153,600 B（向上取整到 1 KiB） | 各包分布见 `harnessmetrics -report`；`internal/app` 的 13,441 B 是端到端验收 harness（`m2_harness_test.go`） |
 | construction seams | 32（0 处未标注） | 32 | 授权 51 未用满：M2 大量用例走 `testutil.NewStack`，没有新增变体实例 |
 
 重冻结的落地是 `scripts/harnessmetrics/main.go` 的两个常量；再下调时同样要在同一个 commit 里说明删掉了哪段 harness 或哪个 seam。
