@@ -28,15 +28,37 @@ func errViewTypeUnsupported(viewType string) *errs.Error {
 	return e
 }
 
-// errVisibilityUnsupported refuses the restricted visibility in M1.
+// errVisibilityUnsupported refuses a create-time restricted visibility: the
+// visibility of a view is set through the sharing endpoint, which validates the
+// subject whitelist a restricted view requires.
 func errVisibilityUnsupported(visibility string) *errs.Error {
 	e := errs.New("validation.view_visibility_unsupported", http.StatusUnprocessableEntity,
-		"M1 only supports public and personal visibility")
+		"create a public or personal view and set the restricted visibility through the sharing endpoint")
 	e.Details = map[string]any{
 		"visibility": visibility,
 		"supported":  []string{string(VisibilityPublic), string(VisibilityPersonal)},
+		"hint":       "PATCH /v1/views/{view_id}/sharing",
 	}
 	return e
+}
+
+// errViewForbidden refuses a restricted view to a caller it does not name. The
+// caller may read views of the table, so existence is not the question here.
+func errViewForbidden() *errs.Error {
+	return errs.Forbidden("view.forbidden", "the view is not shared with the caller")
+}
+
+// errShareTokenInvalid refuses an unknown, revoked, expired or foreign share
+// token. Every case answers the same, so the endpoint is not an oracle.
+func errShareTokenInvalid() *errs.Error {
+	return errs.Forbidden("view.share_token_invalid", "the share token is unknown, revoked or expired")
+}
+
+// errRestrictedSubjectsRequired refuses a restricted visibility without a
+// subject: a restricted view nobody may see would be unreachable.
+func errRestrictedSubjectsRequired() *errs.Error {
+	return errValidation("a restricted view requires at least one subject",
+		[]map[string]any{errFieldDiagnostic("subjects", "a restricted view requires at least one subject")})
 }
 
 // errLastView refuses to delete the last active view of a table.

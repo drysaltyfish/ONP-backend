@@ -93,11 +93,15 @@ type Page struct {
 	GroupsTruncated bool
 }
 
-// viewContext is one located view with the table and fields it belongs to.
+// viewContext is one located view with the table, the fields and the subject
+// whitelist it belongs to.
 type viewContext struct {
 	view   View
 	table  data.Table
 	fields []data.Field
+	// subjects is the whitelist of a restricted view; empty for the other
+	// visibilities.
+	subjects []Subject
 }
 
 // List lists the views of a table the caller may see: the public views and the
@@ -119,9 +123,17 @@ func (s *Service) List(ctx context.Context, tableID string) ([]View, error) {
 	if err != nil {
 		return nil, err
 	}
+	ids := make([]string, 0, len(views))
+	for _, view := range views {
+		ids = append(ids, view.ID)
+	}
+	whitelists, err := subjectsByViews(ctx, s.pool, sub.TenantID, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]View, 0, len(views))
 	for _, view := range views {
-		if visibleTo(view, sub.UserID) {
+		if visibleTo(view, whitelists[view.ID], sub) {
 			out = append(out, view)
 		}
 	}
@@ -227,11 +239,11 @@ func (s *Service) Get(ctx context.Context, viewID string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	if err := s.check(ctx, sub, located.table, policy.PermViewRead); err != nil {
+	if err := s.checkView(ctx, sub, located, policy.PermViewRead); err != nil {
 		return View{}, err
 	}
-	if !visibleTo(located.view, sub.UserID) {
-		return View{}, errResourceNotFound("view")
+	if err := requireVisible(located, sub); err != nil {
+		return View{}, err
 	}
 	return located.view, nil
 }
@@ -248,11 +260,11 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 	if err != nil {
 		return View{}, err
 	}
-	if err := s.check(ctx, sub, located.table, policy.PermViewManage); err != nil {
+	if err := s.checkView(ctx, sub, located, policy.PermViewManage); err != nil {
 		return View{}, err
 	}
-	if !visibleTo(located.view, sub.UserID) {
-		return View{}, errResourceNotFound("view")
+	if err := requireVisible(located, sub); err != nil {
+		return View{}, err
 	}
 	var name string
 	if patch.Name != nil {
@@ -329,11 +341,11 @@ func (s *Service) Delete(ctx context.Context, viewID string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.check(ctx, sub, located.table, policy.PermViewManage); err != nil {
+	if err := s.checkView(ctx, sub, located, policy.PermViewManage); err != nil {
 		return err
 	}
-	if !visibleTo(located.view, sub.UserID) {
-		return errResourceNotFound("view")
+	if err := requireVisible(located, sub); err != nil {
+		return err
 	}
 	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		tableRow, tableErr := lockTable(ctx, tx, sub.TenantID, located.table.ID)
@@ -382,11 +394,11 @@ func (s *Service) Duplicate(ctx context.Context, viewID string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	if err := s.check(ctx, sub, located.table, policy.PermViewManage); err != nil {
+	if err := s.checkView(ctx, sub, located, policy.PermViewManage); err != nil {
 		return View{}, err
 	}
-	if !visibleTo(located.view, sub.UserID) {
-		return View{}, errResourceNotFound("view")
+	if err := requireVisible(located, sub); err != nil {
+		return View{}, err
 	}
 	cfg, err := cloneConfig(located.view.Config)
 	if err != nil {
@@ -426,6 +438,11 @@ func (s *Service) Duplicate(ctx context.Context, viewID string) (View, error) {
 			}
 			return err
 		}
+		// A restricted copy keeps the whitelist of its source, so the copy is
+		// never a restricted view nobody may see.
+		if err := replaceViewSubjects(ctx, tx, view.ID, located.subjects, now); err != nil {
+			return err
+		}
 		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: view.TenantID, Action: "view.create", ResourceType: "view", ResourceID: view.ID,
 			After: map[string]any{"table_id": view.TableID, "name": view.Name, "type": string(view.Type)},
@@ -444,9 +461,6 @@ func (s *Service) Duplicate(ctx context.Context, viewID string) (View, error) {
 
 // Records reads one page of the records a view shows (F-VEW-005).
 func (s *Service) Records(ctx context.Context, viewID string, params PageParams) (Page, error) {
-	if s.records == nil {
-		return Page{}, errs.Internal(errors.New("views: the record read pipeline is not configured"))
-	}
 	sub, err := s.subject(ctx)
 	if err != nil {
 		return Page{}, err
@@ -455,11 +469,22 @@ func (s *Service) Records(ctx context.Context, viewID string, params PageParams)
 	if err != nil {
 		return Page{}, err
 	}
-	if err := s.check(ctx, sub, located.table, policy.PermViewRead); err != nil {
+	if err := s.checkView(ctx, sub, located, policy.PermViewRead); err != nil {
 		return Page{}, err
 	}
-	if !visibleTo(located.view, sub.UserID) {
-		return Page{}, errResourceNotFound("view")
+	if err := requireVisible(located, sub); err != nil {
+		return Page{}, err
+	}
+	return s.readPage(ctx, located, params)
+}
+
+// readPage is the record read shared by the view endpoint and the share-token
+// endpoint. The record pipeline applies the record action, the row predicate,
+// the field trimming and the pagination of the caller, so a share token can
+// never widen what the caller may read.
+func (s *Service) readPage(ctx context.Context, located viewContext, params PageParams) (Page, error) {
+	if s.records == nil {
+		return Page{}, errs.Internal(errors.New("views: the record read pipeline is not configured"))
 	}
 	plan := effectiveRead(located.fields, located.view.Type, located.view.Config)
 	if len(plan.Group) > 0 && params.Cursor != "" {
@@ -526,16 +551,37 @@ func (s *Service) load(ctx context.Context, tenantID, viewID string) (viewContex
 	if err != nil {
 		return viewContext{}, err
 	}
-	return viewContext{view: view, table: table, fields: fields}, nil
+	subjects, err := subjectsByView(ctx, s.pool, tenantID, view.ID)
+	if err != nil {
+		return viewContext{}, err
+	}
+	return viewContext{view: view, table: table, fields: fields, subjects: subjects}, nil
 }
 
-// check answers one authorization question for a view action on a table. The
-// view resource carries the table so the table-level bindings apply; M1 has no
-// view-level binding.
+// check answers one authorization question for a table-level view action: a
+// caller listing the views of a table or creating one has no view yet. The
+// resource carries the table and no view id, so a view-level binding never
+// applies to it.
 func (s *Service) check(ctx context.Context, sub policy.Subject, table data.Table, perm policy.Permission) error {
-	res := policy.Resource{
+	return s.decide(ctx, sub, policy.Resource{
 		Type: policy.ResourceView, ID: table.ID, TenantID: table.TenantID,
 		AppID: table.AppID, TableID: table.ID,
+	}, perm)
+}
+
+// checkView answers one authorization question for one view. The resource id is
+// the view id, not the table id (D2.6): a view-level binding covers exactly this
+// view while app and table bindings still apply through their own levels.
+func (s *Service) checkView(ctx context.Context, sub policy.Subject, located viewContext, perm policy.Permission) error {
+	return s.decide(ctx, sub, policy.Resource{
+		Type: policy.ResourceView, ID: located.view.ID, TenantID: located.table.TenantID,
+		AppID: located.table.AppID, TableID: located.table.ID, ViewID: located.view.ID,
+	}, perm)
+}
+
+func (s *Service) decide(ctx context.Context, sub policy.Subject, res policy.Resource, perm policy.Permission) error {
+	if s.policy == nil {
+		return errs.Internal(errors.New("views: the policy service is not configured"))
 	}
 	decision, err := s.policy.Decide(ctx, sub, res, perm)
 	if err != nil {
@@ -557,12 +603,48 @@ func (s *Service) limits() *configsvc.Limits {
 func (s *Service) now() time.Time { return s.clock.Now().UTC() }
 
 // visibleTo reports whether a caller may see a view: a personal view is only
-// visible to its creator.
-func visibleTo(view View, userID string) bool {
-	if view.Visibility != VisibilityPersonal {
+// visible to its creator, a restricted view to its creator and the subjects of
+// its whitelist, a public view to every caller that may read views of the
+// table. A stored whitelist never changes the personal rule (D2.5).
+func visibleTo(view View, subjects []Subject, sub policy.Subject) bool {
+	switch view.Visibility {
+	case VisibilityPersonal:
+		return view.CreatedBy != nil && *view.CreatedBy == sub.UserID
+	case VisibilityRestricted:
+		if view.CreatedBy != nil && *view.CreatedBy == sub.UserID {
+			return true
+		}
+		for _, subject := range subjects {
+			switch subject.Type {
+			case SubjectUser:
+				if subject.ID == sub.UserID {
+					return true
+				}
+			case SubjectGroup:
+				for _, groupID := range sub.GroupIDs {
+					if groupID == subject.ID {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	default:
 		return true
 	}
-	return view.CreatedBy != nil && *view.CreatedBy == userID
+}
+
+// requireVisible turns a hidden view into the error of its visibility: a
+// restricted view answers 403 view.forbidden (the caller may read views of the
+// table), a personal view of someone else stays a 404 so it never leaks.
+func requireVisible(located viewContext, sub policy.Subject) error {
+	if visibleTo(located.view, located.subjects, sub) {
+		return nil
+	}
+	if located.view.Visibility == VisibilityRestricted {
+		return errViewForbidden()
+	}
+	return errResourceNotFound("view")
 }
 
 // actorID is the authenticated user as the creator of a new view.

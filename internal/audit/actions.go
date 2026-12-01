@@ -203,5 +203,11 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "artifact.expire", ResourceType: "artifact", AllowSystem: true, Fields: []string{"job_id", "byte_size"}},
 		ActionSpec{Name: "audit.export", ResourceType: "audit", AllowSystem: true, Fields: []string{"filters", "rows", "bytes"}},
 		ActionSpec{Name: "audit.purge", ResourceType: "audit", AllowSystem: true, Fields: []string{"retention_days", "deleted", "batches"}},
+		// M2 ticket 10 appends the view sharing actions here. The summary keeps
+		// the visibility, the whitelist and the token id, never a token secret:
+		// "token" is a sensitive key and only the hash is stored anyway.
+		ActionSpec{Name: "view.share.update", ResourceType: "view", Fields: []string{"visibility", "subjects"}},
+		ActionSpec{Name: "view.share.token.create", ResourceType: "view", Fields: []string{"token_id", "expires_at"}},
+		ActionSpec{Name: "view.share.token.revoke", ResourceType: "view", Fields: []string{"token_id"}},
 	)
 }

@@ -111,7 +111,10 @@ func (c *catalog) compileSort(keys []SortKey) (sortSpec, error) {
 // by its stored form.
 func sortableField(field data.Field) bool {
 	switch field.Type {
-	case fieldtype.MultiSelect, fieldtype.Checkbox, fieldtype.Link, fieldtype.DuplexLink:
+	case fieldtype.MultiSelect, fieldtype.Checkbox, fieldtype.Link, fieldtype.DuplexLink,
+		// A lookup value is computed per row out of another table, so it has no
+		// stored form to order by: 422 validation.sort_not_supported.
+		fieldtype.Lookup:
 		return false
 	default:
 		return true
