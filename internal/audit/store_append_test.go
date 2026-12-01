@@ -134,6 +134,7 @@ func TestPurgeFunctionDeletesExpiredRowsOnly(t *testing.T) {
 
 func TestCleanupDeletesExpiredRowsInBatches(t *testing.T) {
 	h := newHarness(t)
+	// seam: audit 变体实例：保留期与清理批量是构造期选项
 	h.svc = audit.New(audit.Deps{Pool: h.pool, Clock: h.clock, Retention: audit.StaticRetention(180), PurgeBatch: 2})
 	t.Cleanup(h.svc.Close)
 	ctx := context.Background()

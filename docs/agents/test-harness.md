@@ -46,12 +46,33 @@
 
 `FieldRef` 与 `RecordRef` 是终点，不再挂子方法；`ViewRef` 内嵌持久化的 `views.View`，可直接断言 name/visibility/config。父指针不导出，外部不能手工拼 Ref。
 
-## 7. 当前体量与构造点（实测）
+## 7. 体量与构造点的度量（ratchet）
 
-- 10 个 `harness_test.go` 合计 **120,417 字节**（约 118KB）；refactor-03 的 A2 目标是 ≤60KB。
-- 测试文件中的服务构造点（`audit.New|configsvc.New|policy.New|data.New|records.New|query.New|views.New|collab.New`）**26 处**；A3 目标是 ≤2。
-- 目标未达成的原因（当前状态，不做指标削减）：
-  - **变体实例**：审计故障 sink 与导出上限、策略缓存双实例、记录发布者桩、configsvc 冷热双实例与基准，都需要在 `app.Build` 之外按不同构造期参数再建一个服务实例；`app.Build` 只组装一套固定 seam 的图。
-  - **benchmark**：基准要单独控制连接池与服务实例来测量冷热路径。
-  - `collab` 保留自有连接生命周期 harness（refactor-03 spec D13/R5）；服务装配仍来自 `app.Build`，但 WebSocket 连接管理不在 `Stack` 内。
-- 这些是当前刻意保留的构造期 seam；把它们并进 `app.Build`/`Stack` 需要新增变体参数，属于后续设计决定，本次重构只记录现状。
+度量由 `go run ./scripts/harnessmetrics` 给出，CI 在 `test` 作业里执行；本地用 `make harness`。度量口径固定在这里，改口径必须同时改脚本与本文件。
+
+### 指标定义
+
+| 指标 | 定义 | 门槛 |
+|---|---|---|
+| support | 共享 harness 文件（`*harness*_test.go`）里顶层的非测试声明：不是 Test/Benchmark/Example/Fuzz 的函数 + 类型声明。测试函数体、表驱动数据、fixture/golden、benchmark 用例不计入。 | 目标 ≤60 KiB；当前 ratchet 基线 101,356 B，只降不升 |
+| harness files | 共享 harness 文件的全部字节（旧的 120KB 口径） | 只报告，不设门槛 |
+| test assets | 全部 `*_test.go` 字节 | 只报告，不设硬上限 |
+| construction seams | 测试代码里 `audit.New` … `identity.New` 的调用点 | 每处必须带 `// seam: <理由>`（调用行或上一行）；未标注即「重复装配模式」，CI 直接失败；数量基线 28，只降不升 |
+
+ratchet 初始化时的实测值：support=101,356 B、harness files=121,700 B、test assets=901,899 B、seams=28（0 处未标注）。
+
+### 豁免清单（28 处）
+
+`go run ./scripts/harnessmetrics -report` 逐行打印「文件:行 — 理由」；理由就写在代码里的 `// seam:` 注释中，改理由要同时改注释。当前分组：
+
+- **变体实例（audit / configsvc / records / policy）**：`AlertQueueSize`、`ExportMaxRows`、`Retention`/`PurgeBatch`、`Publisher`、`Usage`、`CacheTTL`、Nop publisher 等构造期依赖 `app.Build` 不暴露；另外双实例用于验证热更新与跨实例缓存失效。位置见 `internal/{audit,configsvc,policy,records}/*_test.go` 的 `// seam:` 行。
+- **benchmark 注入**：`*testing.B` 没有 Stack 入口（`configsvc/benchmark_test.go`、`policy/harness_test.go` 的 benchmark）。
+- **identity 豁免（spec 保留）**：固定时钟、`FastPasswordHasher`、可失败审计 sink，见 `identity/harness_test.go`。
+- **collab 豁免（spec D13/R5 保留）**：固定时钟、固定 signer、告警捕获与限额覆盖；WebSocket 连接生命周期不套 `Stack`，其服务装配同样是自定义链，见 `collab/harness_test.go`。
+
+### 规则
+
+1. 新增构造点必须写 `// seam: <理由>`，否则 CI 失败；脚本只认 `// seam:` 之后的文字，理由是给人看的。
+2. support 与 seams 的基线只能下调；下调时同步 `scripts/harnessmetrics/main.go` 的常量，并在同一 commit 里说明删掉了哪段 harness 或哪个 seam。
+3. `Stack`/`NewStackWith` 仍是默认入口；只有上面清单里的构造期差异才允许绕过。
+4. 不通过删测试或放宽断言来达标；support 降到 60 KiB 之前，60 KiB 只是目标，ratchet 基线才是硬门槛。

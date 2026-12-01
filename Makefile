@@ -1,12 +1,15 @@
 PYTHON ?= python3
 
-.PHONY: help spec fmt vet lint test test-race cover ci image
+.PHONY: help spec harness fmt vet lint test test-race cover ci image
 
 help:
 	@grep -E '^[a-zA-Z_-]+:' $(MAKEFILE_LIST) | awk -F: '{printf "%-14s\n", $$1}'
 
 spec:
 	$(PYTHON) scripts/validate_openapi.py
+
+harness:
+	go run ./scripts/harnessmetrics
 
 fmt:
 	go fmt ./...
@@ -26,7 +29,7 @@ test-race:
 cover:
 	go tool cover -func=coverage.out | tail -1
 
-ci: spec vet test-race
+ci: spec harness vet test-race
 
 image:
 	docker build -t onp-backend:dev .

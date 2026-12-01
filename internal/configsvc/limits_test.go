@@ -132,6 +132,7 @@ func TestUsageProviderIsInjected(t *testing.T) {
 	pool := testDatabase(t)
 	tenant := createTenantRow(t, pool, "acme")
 	fake := fakeUsage{usage: configsvc.Usage{Apps: 3, Tables: 7, Records: 42, CollabConnections: 2}}
+	// seam: configsvc 变体实例：注入 Usage provider
 	svc := configsvc.New(configsvc.Deps{Pool: pool, Log: testLogger(), Usage: fake})
 	got, err := svc.Limits().Usage(context.Background(), tenant)
 	if err != nil {
@@ -140,6 +141,7 @@ func TestUsageProviderIsInjected(t *testing.T) {
 	if got != fake.usage {
 		t.Fatalf("usage = %#v, want %#v", got, fake.usage)
 	}
+	// seam: configsvc 变体实例：不注入 Usage provider 的对照
 	plain := configsvc.New(configsvc.Deps{Pool: pool, Log: testLogger()})
 	if got, err := plain.Limits().Usage(context.Background(), tenant); err != nil || got != (configsvc.Usage{}) {
 		t.Fatalf("nil provider usage = %#v, %v", got, err)

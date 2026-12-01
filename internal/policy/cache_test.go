@@ -42,6 +42,7 @@ func TestCacheInvalidationAcrossInstances(t *testing.T) {
 	member := h.user(tenant, "member")
 
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	// seam: policy 跨实例缓存失效：peer 必须是独立构造的实例
 	peer := policy.New(policy.Deps{
 		Pool: h.Pool, Log: log,
 		CacheTTL: time.Hour, // a notification, not the TTL, must do the work

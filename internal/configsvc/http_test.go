@@ -383,6 +383,7 @@ func TestAdminLimitsHTTP(t *testing.T) {
 func TestAdminUsageHTTP(t *testing.T) {
 	stack := testutil.NewStack(t)
 	fake := fakeUsage{usage: configsvc.Usage{Apps: 4, Tables: 9, Records: 120, CollabConnections: 3}}
+	// seam: configsvc 变体实例：注入 fake Usage 验证用量返回
 	svc := configsvc.New(configsvc.Deps{Pool: stack.Pool, Log: testLogger(), Usage: fake})
 	t.Cleanup(svc.Close)
 	tenant := createTenantRow(t, stack.Pool, "acme")

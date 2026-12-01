@@ -33,7 +33,9 @@ func TestHotUpdatePropagatesToSecondInstance(t *testing.T) {
 	t.Cleanup(poolB.Close)
 
 	log := testLogger()
+	// seam: configsvc 双实例热更新：验证跨实例通知
 	svcA := configsvc.New(configsvc.Deps{Pool: poolA, Log: log})
+	// seam: configsvc 双实例热更新：验证跨实例通知
 	svcB := configsvc.New(configsvc.Deps{Pool: poolB, Log: log})
 	t.Cleanup(svcA.Close)
 	t.Cleanup(svcB.Close)
@@ -89,7 +91,9 @@ func TestReconcileRepairsLostNotification(t *testing.T) {
 	t.Cleanup(cancel)
 	pool := testDatabase(t)
 	log := testLogger()
+	// seam: configsvc writer/reader 双实例：验证 LISTEN 通知与缓存刷新
 	writer := configsvc.New(configsvc.Deps{Pool: pool, Log: log})
+	// seam: configsvc writer/reader 双实例：验证 LISTEN 通知与缓存刷新
 	reader := configsvc.New(configsvc.Deps{Pool: pool, Log: log})
 	reader.Start(ctx)
 	t.Cleanup(reader.Close)
@@ -133,6 +137,7 @@ func (c *capturePublisher) all() []ports.Event {
 func TestNotificationsCarryScope(t *testing.T) {
 	h := newHarness(t)
 	pub := &capturePublisher{}
+	// seam: configsvc 变体实例：注入 Publisher 验证通知载荷
 	svc := configsvc.New(configsvc.Deps{Pool: h.pool, Log: testLogger(), Publisher: pub})
 	if _, err := svc.SetTenant(context.Background(), platformActor(), h.tenant, items(t, map[string]any{configsvc.KeyAppCount: 5})); err != nil {
 		t.Fatalf("tenant write: %v", err)

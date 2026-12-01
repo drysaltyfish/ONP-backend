@@ -118,6 +118,7 @@ func buildHarness(t *testing.T, pool *pgxpool.Pool, clk *clock.Fixed, sink ports
 	if err != nil {
 		t.Fatalf("new signer: %v", err)
 	}
+	// seam: identity 豁免：需要固定时钟、FastPasswordHasher 与可失败审计 sink
 	svc := identity.New(identity.Deps{
 		Pool: pool, Clock: clk, Signer: signer,
 		Hasher: identity.FastPasswordHasher(), Audit: sink, Log: log,

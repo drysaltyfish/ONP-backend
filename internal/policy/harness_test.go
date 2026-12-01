@@ -415,6 +415,7 @@ func (h *harness) roundTrip(req *http.Request, client *http.Client) apiResponse 
 func newBenchService(b *testing.B) (*policy.Service, string, string, string) {
 	b.Helper()
 	pool := testutil.Pool(b)
+	// seam: policy benchmark 构造期注入：*testing.B 无 Stack 入口
 	svc := policy.New(policy.Deps{Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))})
 	tenantID, ownerID, appID := testIDs.New(), testIDs.New(), testIDs.New()
 	ctx := context.Background()

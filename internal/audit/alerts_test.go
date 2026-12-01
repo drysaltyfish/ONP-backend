@@ -216,6 +216,7 @@ func TestAlertListFilters(t *testing.T) {
 
 func TestAlertQueueFullDropsWithoutBlocking(t *testing.T) {
 	h := newHarness(t)
+	// seam: audit 变体实例：告警队列容量是构造期选项（app.Build 不暴露）
 	svc := audit.New(audit.Deps{Pool: h.pool, Clock: h.clock, AlertQueueSize: 1,
 		Log: slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))})
 	t.Cleanup(svc.Close)
@@ -238,6 +239,7 @@ func TestAlertQueueFullDropsWithoutBlocking(t *testing.T) {
 
 func TestAlertQueueDrainOnClose(t *testing.T) {
 	h := newHarness(t)
+	// seam: audit 变体实例：关闭时排空队列需要独立实例
 	svc := audit.New(audit.Deps{Pool: h.pool, Clock: h.clock})
 	ctx, cancel := context.WithCancel(context.Background())
 	svc.Start(ctx)
@@ -275,6 +277,7 @@ func TestClosedServiceDropsAlerts(t *testing.T) {
 	if err := h.pool.Ping(ctx); err != nil {
 		t.Fatalf("ping: %v", err)
 	}
+	// seam: audit 变体实例：关闭后事件的丢弃语义需要独立实例
 	svc := audit.New(audit.Deps{Pool: h.pool, Clock: h.clock})
 	svc.Close()
 	svc.Emit(ctx, ports.AlertEvent{Level: "error", Source: audit.SourceDBWrite, Summary: "after close"})

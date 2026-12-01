@@ -10,6 +10,7 @@ import (
 // BenchmarkConfigRead measures the lock-free snapshot read target (<= 1 ms).
 func BenchmarkConfigRead(b *testing.B) {
 	pool := testutil.Pool(b)
+	// seam: benchmark 构造期注入：*testing.B 无 Stack 入口
 	svc := configsvc.New(configsvc.Deps{Pool: pool, Log: testLogger()})
 	b.Cleanup(svc.Close)
 	_ = svc.Snapshot("benchmark-tenant")
@@ -25,6 +26,7 @@ func BenchmarkConfigRead(b *testing.B) {
 // BenchmarkLimitCheck measures one limit evaluation on the request path.
 func BenchmarkLimitCheck(b *testing.B) {
 	pool := testutil.Pool(b)
+	// seam: benchmark 构造期注入：*testing.B 无 Stack 入口
 	svc := configsvc.New(configsvc.Deps{Pool: pool, Log: testLogger()})
 	b.Cleanup(svc.Close)
 	limits := svc.Limits()

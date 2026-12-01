@@ -41,6 +41,7 @@ func testDatabase(t *testing.T) *pgxpool.Pool {
 // It is used where a test needs a second instance or a construction-time seam
 // (publisher, usage provider) app.Build does not expose.
 func newConfig(pool *pgxpool.Pool) *configsvc.Service {
+	// seam: configsvc 变体实例：Publisher/Usage 是构造期依赖
 	return configsvc.New(configsvc.Deps{Pool: pool, Log: testLogger()})
 }
 
