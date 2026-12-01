@@ -428,3 +428,49 @@ func TestViewFramesAreNotReplayedOnReconnect(t *testing.T) {
 		t.Fatalf("snapshot config = %v, want the latest configuration", config)
 	}
 }
+
+// TestFormSectionWriteBroadcastsViewOp pins that the form endpoint is another
+// door into the same version space: a committed form section write publishes the
+// whole configuration, form section included.
+func TestFormSectionWriteBroadcastsViewOp(t *testing.T) {
+	h := newHarness(t)
+	tenantID, ownerID, tableID, title := newTable(t, h)
+	token := h.token(tenantID, ownerID)
+	created := h.rest(http.MethodPost, "/v1/tables/"+tableID+"/views", map[string]any{
+		"name": "报名表", "type": "form",
+		"config": map[string]any{"form": map[string]any{
+			"title": "报名", "fields": []any{map[string]any{"field_id": title.ID}},
+		}},
+	}, token)
+	if created.status != http.StatusCreated {
+		t.Fatalf("create form view: %d %s", created.status, created.raw)
+	}
+	viewID := created.str("id")
+	before := h.rest(http.MethodGet, "/v1/views/"+viewID, nil, token)
+	if before.status != http.StatusOK {
+		t.Fatalf("get form view: %d %s", before.status, before.raw)
+	}
+	wantVersion := before.number("version") + 1
+
+	conn := h.dial(tableID, token)
+	conn.hello(wait)
+	patched := h.rest(http.MethodPatch, "/v1/views/"+viewID+"/form", map[string]any{
+		"title":  "报名表",
+		"fields": []any{map[string]any{"field_id": title.ID, "required": true}},
+	}, token)
+	if patched.status != http.StatusOK {
+		t.Fatalf("patch form: %d %s", patched.status, patched.raw)
+	}
+	f := conn.waitFor(collab.FrameViewOp, wait)
+	if got := f.number("version"); got != wantVersion {
+		t.Fatalf("broadcast version = %d, want %d", got, wantVersion)
+	}
+	form, _ := f.obj("config")["form"].(map[string]any)
+	if form["title"] != "报名表" {
+		t.Fatalf("broadcast config.form = %v, want the committed form section", f.obj("config")["form"])
+	}
+	entries, _ := form["fields"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("broadcast config.form.fields = %v", form["fields"])
+	}
+}
