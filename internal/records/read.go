@@ -2,12 +2,10 @@ package records
 
 import (
 	"context"
-	"errors"
 
 	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/policy"
-	"github.com/jackc/pgx/v5"
 )
 
 // ReadScope is one resolved read context of a table: the active table, its
@@ -49,12 +47,10 @@ func (s *Service) GetRecord(ctx context.Context, tableID, recordID string) (Reco
 // GetRecordInScope reads one record inside an already resolved read scope. The
 // row must be inside the scope's row predicate, otherwise it is a 404.
 func (s *Service) GetRecordInScope(ctx context.Context, scope ReadScope, recordID string) (Record, error) {
-	record, err := recordByID(ctx, s.pool, scope.Sub.TenantID, scope.Table.ID, recordID, false)
+	row, rowErr := recordByID(ctx, s.pool, scope.Sub.TenantID, scope.Table.ID, recordID, false)
+	record, err := db.One("record", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Record{}, errNotFound("record")
-		}
-		return Record{}, errs.Internal(err)
+		return Record{}, err
 	}
 	if !matchesPredicate(s.registry, newFieldSet(scope.Fields).byID, record.Data, scope.Desc.RowPredicate) {
 		return Record{}, errNotFound("record")
