@@ -13,10 +13,10 @@ import (
 // configuration can reach a row outside the caller's scope.
 func TestViewFilterCannotWidenTheRowPredicate(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	editor := h.user(tenant, "editor")
-	appID, tableID := h.newApp(tenant, owner, "Alpha")
+	appID, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 	assignee := h.addField(tenant, owner, tableID, data.FieldInput{Name: "assignee", Type: fieldtype.Text})
 	mine := h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: "mine", assignee.ID: "editor"})
@@ -59,10 +59,10 @@ func TestViewFilterCannotWidenTheRowPredicate(t *testing.T) {
 // infer the field's values.
 func TestViewFilterOnUnreadableFieldIsForbidden(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	editor := h.user(tenant, "editor")
-	appID, tableID := h.newApp(tenant, owner, "Alpha")
+	appID, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 	secret := h.addField(tenant, owner, tableID, data.FieldInput{Name: "secret", Type: fieldtype.Text})
 	h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: "row", secret.ID: "concealed"})
@@ -104,9 +104,9 @@ func TestViewFilterOnUnreadableFieldIsForbidden(t *testing.T) {
 // references a field outside the table stays a 422.
 func TestDeletedFieldDegradesWithWarnings(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 	victim := h.addField(tenant, owner, tableID, data.FieldInput{Name: "victim", Type: fieldtype.Text})
 	h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: "row", victim.ID: "value"})
@@ -126,7 +126,7 @@ func TestDeletedFieldDegradesWithWarnings(t *testing.T) {
 		t.Fatalf("create view: %d %s", view.status, view.raw)
 	}
 	viewID := lastID(t, view)
-	if err := h.data.DeleteField(h.ctx(tenant, owner), tableID, victim.ID); err != nil {
+	if err := h.Runtime.Data.DeleteField(h.ctx(tenant, owner), tableID, victim.ID); err != nil {
 		t.Fatalf("delete field: %v", err)
 	}
 
@@ -174,9 +174,9 @@ func TestDeletedFieldDegradesWithWarnings(t *testing.T) {
 // modes of the query pipeline.
 func TestViewRecordsPagination(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 	for _, value := range []string{"a", "b", "c"} {
 		h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: value})

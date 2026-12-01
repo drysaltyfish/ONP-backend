@@ -31,9 +31,9 @@ func lastID(t *testing.T, res apiResponse) string {
 // height is short and the view is immediately readable.
 func TestDefaultViewIsCreatedWithEveryTable(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	appID, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	appID, tableID := h.defaultTable(tnt)
 
 	res := h.listViews(tableID, tenant, owner)
 	if res.status != http.StatusOK {
@@ -65,7 +65,7 @@ func TestDefaultViewIsCreatedWithEveryTable(t *testing.T) {
 
 	// An explicit table (with its own initial field) also gets a default view
 	// inside the same transaction.
-	table, err := h.data.CreateTable(h.ctx(tenant, owner), appID, data.TableInput{
+	table, err := h.Runtime.Data.CreateTable(h.ctx(tenant, owner), appID, data.TableInput{
 		Name:   "Tasks",
 		Fields: []data.FieldInput{{Name: "amount", Type: fieldtype.Number}},
 	})
@@ -87,9 +87,9 @@ func TestDefaultViewIsCreatedWithEveryTable(t *testing.T) {
 // configuration section is refused instead of being stored silently.
 func TestUnsupportedViewShapesAreRejected(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 
 	cases := []struct {
 		name string
@@ -131,9 +131,9 @@ func TestUnsupportedViewShapesAreRejected(t *testing.T) {
 // the other untouched.
 func TestTwoViewsKeepIndependentFilters(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 	alpha := h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: "alpha"})
 	beta := h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: "beta"})
@@ -185,9 +185,9 @@ func TestTwoViewsKeepIndependentFilters(t *testing.T) {
 // widths and the row height round-trip through PATCH.
 func TestViewFieldVisibilityAndWidths(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 	secret := h.addField(tenant, owner, tableID, data.FieldInput{Name: "secret", Type: fieldtype.Text})
 	h.createRecord(tableID, tenant, owner, map[string]any{primary.ID: "row", secret.ID: "concealed"})
@@ -244,9 +244,9 @@ func TestViewFieldVisibilityAndWidths(t *testing.T) {
 // untouched and the name is independent.
 func TestPatchReplacesOnlyPresentSections(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 	viewID := h.listViews(tableID, tenant, owner).item(0)["id"].(string)
 
@@ -297,10 +297,10 @@ func TestPatchReplacesOnlyPresentSections(t *testing.T) {
 // list nor reaches it directly.
 func TestPersonalViewIsOnlyVisibleToItsCreator(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	editor := h.user(tenant, "editor")
-	appID, tableID := h.newApp(tenant, owner, "Alpha")
+	appID, tableID := h.workTable(tnt)
 	h.scopedRole(tenant, owner, appID, tableID, editor, map[string][]string{
 		"table":  {"read"},
 		"view":   {"read", "manage"},
@@ -333,9 +333,9 @@ func TestPersonalViewIsOnlyVisibleToItsCreator(t *testing.T) {
 // TestDeleteKeepsAtLeastOneView covers soft deletion and the last-view guard.
 func TestDeleteKeepsAtLeastOneView(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	res := h.createView(tableID, tenant, owner, map[string]any{"name": "second", "type": "grid"})
 	if res.status != http.StatusCreated {
 		t.Fatalf("create view: %d %s", res.status, res.raw)
@@ -363,9 +363,9 @@ func TestDeleteKeepsAtLeastOneView(t *testing.T) {
 // with the copy suffix, an independent configuration and an unchanged source.
 func TestDuplicateCreatesAnIndependentCopy(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 
 	res := h.createView(tableID, tenant, owner, map[string]any{
@@ -416,9 +416,9 @@ func TestDuplicateCreatesAnIndependentCopy(t *testing.T) {
 // successful update is audited.
 func TestViewVersionConflict(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	viewID := h.listViews(tableID, tenant, owner).item(0)["id"].(string)
 
 	started := h.getView(viewID, tenant, owner)
@@ -453,23 +453,24 @@ func TestViewVersionConflict(t *testing.T) {
 // limit.
 func TestCrossTenantViewsAndLimit(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	other := h.tenant("globex")
-	owner := h.user(tenant, "owner")
-	stranger := h.user(other, "stranger")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	other := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	stranger := other.UserID
+	otherID := other.TenantID
+	_, tableID := h.workTable(tnt)
 	viewID := h.listViews(tableID, tenant, owner).item(0)["id"].(string)
 
-	if got := h.getView(viewID, other, stranger); got.status != http.StatusNotFound {
+	if got := h.getView(viewID, otherID, stranger); got.status != http.StatusNotFound {
 		t.Fatalf("cross tenant view read = %d, want 404", got.status)
 	}
-	if got := h.patchView(viewID, other, stranger, map[string]any{"name": "hijack"}); got.status != http.StatusNotFound {
+	if got := h.patchView(viewID, otherID, stranger, map[string]any{"name": "hijack"}); got.status != http.StatusNotFound {
 		t.Fatalf("cross tenant view patch = %d, want 404", got.status)
 	}
-	if got := h.viewRecords(viewID, other, stranger, ""); got.status != http.StatusNotFound {
+	if got := h.viewRecords(viewID, otherID, stranger, ""); got.status != http.StatusNotFound {
 		t.Fatalf("cross tenant view records = %d, want 404", got.status)
 	}
-	if got := h.deleteView(viewID, other, stranger); got.status != http.StatusNotFound {
+	if got := h.deleteView(viewID, otherID, stranger); got.status != http.StatusNotFound {
 		t.Fatalf("cross tenant view delete = %d, want 404", got.status)
 	}
 

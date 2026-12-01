@@ -5,110 +5,36 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
-	"github.com/bitnp/onp-backend/internal/query"
-	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/testutil"
-	"github.com/bitnp/onp-backend/internal/views"
-	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
 var testIDs = idgen.NewULID()
 
-// cursorSecret is the fixed HMAC key of the read pipeline.
-var cursorSecret = []byte("0123456789abcdef0123456789abcdef")
-
+// harness is the package-local view of the shared stack: the service graph and
+// the HTTP surface come from testutil.NewStack (app.Build and the production
+// middleware chain), and this file only adds the views fixtures and the
+// response helpers the assertions read.
 type harness struct {
-	t       testing.TB
-	pool    *pgxpool.Pool
-	clock   *clock.Fixed
-	ids     *idgen.ULID
-	data    *data.Service
-	records *records.Service
-	query   *query.Service
-	views   *views.Service
-	policy  *policy.Service
-	config  *configsvc.Service
-	audit   *audit.Service
-	ts      *httptest.Server
+	t testing.TB
+	*testutil.Stack
+	seed *testutil.Seed
 }
 
-func newHarness(t testing.TB) *harness {
+func newHarness(t *testing.T) *harness {
 	t.Helper()
-	pool := testutil.Pool(t)
-	clk := &clock.Fixed{T: time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)}
-	ids := idgen.NewULID()
-	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	auditSvc := audit.New(audit.Deps{Pool: pool, Log: log, Clock: clk, IDs: ids})
-	checkers := data.NewCheckers(pool)
-	policySvc := policy.New(policy.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, CacheTTL: time.Second,
-		Fields: checkers, Resources: checkers,
-	})
-	cfg := configsvc.New(configsvc.Deps{Pool: pool, Log: log, Clock: clk, Audit: auditSvc})
-	h := &harness{t: t, pool: pool, clock: clk, ids: ids, policy: policySvc, config: cfg, audit: auditSvc}
-	h.data = data.New(data.Deps{Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Policy: policySvc, Config: cfg})
-	h.records = records.New(records.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Policy: policySvc, Config: cfg, Tables: h.data,
-	})
-	querySvc, err := query.New(query.Deps{
-		Pool: pool, Log: log, Config: cfg.Limits(), Records: h.records, CursorSecret: cursorSecret,
-	})
-	if err != nil {
-		t.Fatalf("build query service: %v", err)
-	}
-	h.query = querySvc
-	h.views = views.New(views.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
-		Policy: policySvc, Config: cfg, Records: querySvc,
-	})
-	// The composition root installs the view hooks on the data service so the
-	// default view and the field reorder stay in the same transaction.
-	h.data.SetHooks(h.views.Hooks())
-	h.ts = h.newServer()
-	t.Cleanup(h.ts.Close)
-	return h
-}
-
-func (h *harness) newServer() *httptest.Server {
-	r := chi.NewRouter()
-	r.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			ctx := req.Context()
-			if v := req.Header.Get("X-Test-Tenant"); v != "" {
-				ctx = reqctx.WithTenantID(ctx, v)
-			}
-			if v := req.Header.Get("X-Test-User"); v != "" {
-				ctx = reqctx.WithUserID(ctx, v)
-			}
-			if v := req.Header.Get("X-Test-Request"); v != "" {
-				ctx = reqctx.WithRequestID(ctx, v)
-			}
-			next.ServeHTTP(w, req.WithContext(ctx))
-		})
-	})
-	r.Route("/v1", func(v1 chi.Router) {
-		h.data.Mount(v1)
-		h.records.Mount(v1)
-		h.query.Mount(v1)
-		h.views.Mount(v1)
-	})
-	return httptest.NewServer(r)
+	s := testutil.NewStack(t)
+	return &harness{t: t, Stack: s, seed: s.Seed()}
 }
 
 // ctx builds a service-level context for one tenant and user.
@@ -120,26 +46,50 @@ func (h *harness) ctx(tenantID, userID string) context.Context {
 
 // --- fixtures ---
 
-func (h *harness) tenant(name string) string {
+// tenant starts a new tenant through the identity service. Its first
+// administrator owns the applications this package builds, so the owner
+// binding of a fixture app is the one the production path installs.
+func (h *harness) tenant() *testutil.TenantRef {
 	h.t.Helper()
-	id := testIDs.New()
-	now := h.clock.Now()
-	if _, err := h.pool.Exec(context.Background(),
-		"INSERT INTO tenants (id, name, status, created_at, updated_at) VALUES ($1,$2,'active',$3,$3)",
-		id, name, now); err != nil {
-		h.t.Fatalf("create tenant %s: %v", name, err)
-	}
-	return id
+	return h.seed.NewTenant()
 }
 
+// workTable returns the fixture application and a table of it, created through
+// the production CreateTable path: primary field, system fields and the default
+// grid view. The default table CreateApp installed stays untouched for the case
+// that asserts it.
+func (h *harness) workTable(tnt *testutil.TenantRef) (string, string) {
+	h.t.Helper()
+	app := tnt.App()
+	return app.AppID, app.Table().TableID()
+}
+
+// defaultTable returns the application and the default table the production
+// CreateApp path installed.
+func (h *harness) defaultTable(tnt *testutil.TenantRef) (string, string) {
+	h.t.Helper()
+	app := tnt.App()
+	tables, err := h.Runtime.Data.ListTables(h.ctx(tnt.TenantID, tnt.UserID), app.AppID)
+	if err != nil {
+		h.t.Fatalf("list tables: %v", err)
+	}
+	if len(tables) != 1 {
+		h.t.Fatalf("expected one default table, got %d", len(tables))
+	}
+	return app.AppID, tables[0].ID
+}
+
+// user creates one tenant member. The row is written directly because a
+// fixture member carries no scopes and no usable password: the permission
+// cases bind a role to it instead of relying on an account scope.
 func (h *harness) user(tenantID, username string, scopes ...string) string {
 	h.t.Helper()
 	id := testIDs.New()
-	now := h.clock.Now()
+	now := time.Now().UTC()
 	if scopes == nil {
 		scopes = []string{}
 	}
-	if _, err := h.pool.Exec(context.Background(),
+	if _, err := h.Pool.Exec(context.Background(),
 		"INSERT INTO users (id, tenant_id, username, email, status, password_hash, scopes, auth_epoch, created_at, updated_at) "+
 			"VALUES ($1,$2,$3,$4,'active','x',$5,0,$6,$6)",
 		id, tenantID, username, username+"-"+id+"@example.test", scopes, now); err != nil {
@@ -148,26 +98,9 @@ func (h *harness) user(tenantID, username string, scopes ...string) string {
 	return id
 }
 
-// newApp creates an application and returns it with its default table.
-func (h *harness) newApp(tenantID, userID, name string) (string, string) {
-	h.t.Helper()
-	app, err := h.data.CreateApp(h.ctx(tenantID, userID), data.AppInput{Name: name})
-	if err != nil {
-		h.t.Fatalf("create app %q: %v", name, err)
-	}
-	tables, err := h.data.ListTables(h.ctx(tenantID, userID), app.ID)
-	if err != nil {
-		h.t.Fatalf("list tables: %v", err)
-	}
-	if len(tables) != 1 {
-		h.t.Fatalf("expected one default table, got %d", len(tables))
-	}
-	return app.ID, tables[0].ID
-}
-
 func (h *harness) addField(tenantID, userID, tableID string, in data.FieldInput) data.Field {
 	h.t.Helper()
-	field, err := h.data.CreateField(h.ctx(tenantID, userID), tableID, in)
+	field, err := h.Runtime.Data.CreateField(h.ctx(tenantID, userID), tableID, in)
 	if err != nil {
 		h.t.Fatalf("create field %q: %v", in.Name, err)
 	}
@@ -177,7 +110,7 @@ func (h *harness) addField(tenantID, userID, tableID string, in data.FieldInput)
 // fields loads the active fields of one table.
 func (h *harness) fields(tenantID, userID, tableID string) []data.Field {
 	h.t.Helper()
-	fields, err := h.data.ListFields(h.ctx(tenantID, userID), tableID)
+	fields, err := h.Runtime.Data.ListFields(h.ctx(tenantID, userID), tableID)
 	if err != nil {
 		h.t.Fatalf("list fields: %v", err)
 	}
@@ -200,7 +133,7 @@ func (h *harness) primaryField(tenantID, userID, tableID string) data.Field {
 func (h *harness) scopedRole(tenantID, adminID, appID, tableID, userID string, permissions map[string][]string, predicate map[string]any, fieldPerms map[string]any) policy.Role {
 	h.t.Helper()
 	ctx := h.ctx(tenantID, adminID)
-	in := policy.RoleInput{Name: "scoped-" + testIDs.New()[:8], Permissions: permissions}
+	in := policy.RoleInput{Name: "scoped-" + testIDs.New()[17:], Permissions: permissions}
 	if predicate != nil {
 		raw, err := json.Marshal(predicate)
 		if err != nil {
@@ -215,11 +148,11 @@ func (h *harness) scopedRole(tenantID, adminID, appID, tableID, userID string, p
 		}
 		in.FieldPerms = raw
 	}
-	role, err := h.policy.CreateRole(ctx, appID, in)
+	role, err := h.Runtime.Policy.CreateRole(ctx, appID, in)
 	if err != nil {
 		h.t.Fatalf("create role: %v", err)
 	}
-	if _, err := h.policy.CreateBinding(ctx, appID, policy.RoleBinding{
+	if _, err := h.Runtime.Policy.CreateBinding(ctx, appID, policy.RoleBinding{
 		RoleID: role.ID, PrincipalType: policy.PrincipalUser, PrincipalID: userID,
 		ResourceType: policy.BindTable, ResourceID: tableID,
 	}); err != nil {
@@ -232,7 +165,7 @@ func (h *harness) scopedRole(tenantID, adminID, appID, tableID, userID string, p
 func (h *harness) setViewLimit(tenantID string, value int) {
 	h.t.Helper()
 	actor := configsvc.Actor{UserID: testIDs.New(), TenantID: tenantID, Scopes: []string{"tenant_admin"}}
-	if _, err := h.config.SetTenantLimits(h.ctx(tenantID, actor.UserID), actor, tenantID,
+	if _, err := h.Runtime.Config.SetTenantLimits(h.ctx(tenantID, actor.UserID), actor, tenantID,
 		map[string]int{configsvc.KeyViewCount: value}); err != nil {
 		h.t.Fatalf("set view limit: %v", err)
 	}
@@ -242,7 +175,7 @@ func (h *harness) setViewLimit(tenantID string, value int) {
 func (h *harness) auditCount(tenantID, action string) int {
 	h.t.Helper()
 	var total int
-	if err := h.pool.QueryRow(context.Background(),
+	if err := h.Pool.QueryRow(context.Background(),
 		"SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND action=$2", tenantID, action).Scan(&total); err != nil {
 		h.t.Fatalf("count audit rows: %v", err)
 	}
@@ -306,7 +239,7 @@ func (h *harness) send(req request) (apiResponse, error) {
 		}
 		reader = bytes.NewReader(payload)
 	}
-	httpReq, err := http.NewRequest(req.method, h.ts.URL+req.path, reader)
+	httpReq, err := http.NewRequest(req.method, h.Server.URL+req.path, reader)
 	if err != nil {
 		return apiResponse{}, err
 	}
@@ -314,10 +247,10 @@ func (h *harness) send(req request) (apiResponse, error) {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
 	if req.tenant != "" {
-		httpReq.Header.Set("X-Test-Tenant", req.tenant)
+		httpReq.Header.Set(testutil.HeaderTenant, req.tenant)
 	}
 	if req.user != "" {
-		httpReq.Header.Set("X-Test-User", req.user)
+		httpReq.Header.Set(testutil.HeaderUser, req.user)
 	}
 	res, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
