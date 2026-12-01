@@ -7,6 +7,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -125,10 +126,19 @@ func (s *Service) attachPeerField(ctx context.Context, tx pgx.Tx, tenantID strin
 	if peer == nil {
 		return source, nil
 	}
-	row, rowErr := tableByID(ctx, tx, tenantID, peer.TableID, false)
-	target, err := db.One("table", row, rowErr)
+	// The peer field is a schema change on the target table, so it takes the same
+	// first step as every other schema change: lock that table. Without it, two
+	// concurrent mirrors read the same max(position) and allocate the same
+	// position (fields has no unique constraint on it), which silently makes the
+	// display order non-deterministic.
+	target, err := s.lockPeerTable(ctx, tx, tenantID, peer.TableID)
 	if err != nil {
-		return Field{}, err
+		if isDeadlock(err) {
+			// Two opposite relations take the two table locks in opposite order;
+			// the cycle is reported raw so the caller can retry the transaction.
+			return Field{}, err
+		}
+		return Field{}, db.Classify(err)
 	}
 	if s.limits() != nil {
 		if err := s.limits().CheckAdd(tenantID, configsvc.KindFields, int64(target.FieldCount), 1); err != nil {
@@ -197,4 +207,28 @@ func updateFieldProperty(ctx context.Context, q db.Querier, fieldID string, prop
 	}
 	_, err = q.Exec(ctx, "UPDATE fields SET property=$1 WHERE id=$2", string(encoded), fieldID)
 	return err
+}
+
+// lockPeerTable locks the peer table of a relation inside the schema
+// transaction and validates that the table and its application are active. The
+// lock statement keeps its raw error: the two table locks of a bidirectional
+// relation are taken in the order the request discovers them (source first,
+// peer second), so two opposite requests can form a cycle that PostgreSQL
+// reports as deadlock_detected, and the caller must be able to recognize it to
+// retry instead of returning an opaque 500.
+func (s *Service) lockPeerTable(ctx context.Context, tx pgx.Tx, tenantID, tableID string) (Table, error) {
+	row, rowErr := tableForUpdate(ctx, tx, tenantID, tableID, false)
+	if rowErr != nil {
+		if errors.Is(rowErr, pgx.ErrNoRows) {
+			return Table{}, errs.NotFound("table")
+		}
+		return Table{}, rowErr
+	}
+	if _, appErr := appByID(ctx, tx, tenantID, row.AppID, false); appErr != nil {
+		if errors.Is(appErr, pgx.ErrNoRows) {
+			return Table{}, errs.NotFound("table")
+		}
+		return Table{}, appErr
+	}
+	return row, nil
 }

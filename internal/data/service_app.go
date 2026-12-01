@@ -99,6 +99,9 @@ func (s *Service) checkAppQuota(ctx context.Context, q db.Querier, tenantID stri
 	if s.limits() == nil {
 		return nil
 	}
+	if err := lockTenantQuota(ctx, q, tenantID); err != nil {
+		return err
+	}
 	total, totalErr := countActiveApps(ctx, q, tenantID)
 	current, err := db.One("app", total, totalErr)
 	if err != nil {

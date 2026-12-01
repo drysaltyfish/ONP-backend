@@ -30,7 +30,11 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Log
 			s.loginAttempt(nil, nil, name, meta, false, now), "invalid_credentials")
 	}
 	if len(candidates) == 1 {
-		if locked, retry := s.lockState(ctx, candidates[0].ID, now); locked {
+		locked, retry, err := s.lockState(ctx, candidates[0].ID, now)
+		if err != nil {
+			return TokenPair{}, err
+		}
+		if locked {
 			return TokenPair{}, s.rejectLogin(ctx, errAccountLocked(retry),
 				s.loginAttempt(candidates[0].TenantID, &candidates[0].ID, name, meta, false, now), "account_locked")
 		}
@@ -48,7 +52,11 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Log
 	}
 	user := candidates[matched]
 	if len(candidates) > 1 {
-		if locked, retry := s.lockState(ctx, user.ID, now); locked {
+		locked, retry, err := s.lockState(ctx, user.ID, now)
+		if err != nil {
+			return TokenPair{}, err
+		}
+		if locked {
 			return TokenPair{}, s.rejectLogin(ctx, errAccountLocked(retry),
 				s.loginAttempt(user.TenantID, &user.ID, name, meta, false, now), "account_locked")
 		}
@@ -286,16 +294,23 @@ func (s *Service) Me(ctx context.Context, userID string) (Me, error) {
 }
 
 // lockState reports whether an account is locked and for how many seconds.
-func (s *Service) lockState(ctx context.Context, userID string, now time.Time) (bool, int) {
+// A failure-window query that cannot be served is reported as an error, never
+// read as "not locked": the lockout is a security control, and a database
+// error is exactly the shape of a brute-force peak. The caller refuses the
+// login (fail-closed) instead of verifying the password.
+func (s *Service) lockState(ctx context.Context, userID string, now time.Time) (bool, int, error) {
 	count, last, err := s.store.FailureWindow(ctx, s.pool, userID, now.Add(-LockWindow))
-	if err != nil || count < MaxFailures || last.IsZero() {
-		return false, 0
+	if err != nil {
+		return false, 0, db.Classify(err)
+	}
+	if count < MaxFailures || last.IsZero() {
+		return false, 0, nil
 	}
 	unlockAt := last.Add(LockDuration)
 	if !now.Before(unlockAt) {
-		return false, 0
+		return false, 0, nil
 	}
-	return true, fmtSeconds(unlockAt.Sub(now))
+	return true, fmtSeconds(unlockAt.Sub(now)), nil
 }
 
 // loginAttempt builds the attempt row for one credential check.
