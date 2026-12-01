@@ -98,7 +98,7 @@ func NewTokenizer(opts Options) (*Tokenizer, error) {
 		if err := seg.LoadDictStr(string(raw)); err != nil {
 			return nil, fmt.Errorf("search: load %s: %w", EnvDictPath, err)
 		}
-		dict = dictionaryHash(raw)
+		dict = hashDictionary(raw)
 	}
 	return &Tokenizer{seg: seg, dict: dict, model: modelOf(dict)}, nil
 }
@@ -129,8 +129,8 @@ func (t *Tokenizer) Model() string {
 	return t.model
 }
 
-// DictionaryHash is the short hash of the business dictionary in use.
-func (t *Tokenizer) DictionaryHash() string {
+// dictionaryHash is the short hash of the business dictionary in use.
+func (t *Tokenizer) dictionaryHash() string {
 	if t == nil {
 		return ""
 	}
@@ -195,8 +195,8 @@ func meaningful(token string) bool {
 	return false
 }
 
-// dictionaryHash is the short hex hash of one dictionary file.
-func dictionaryHash(raw []byte) string {
+// hashDictionary is the short hex hash of one dictionary file.
+func hashDictionary(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:8])
 }

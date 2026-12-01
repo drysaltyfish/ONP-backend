@@ -21,11 +21,11 @@ import (
 )
 
 const (
-	// RebuildMarker is the stored search model of a tenant whose index is being
+	// rebuildMarker is the stored search model of a tenant whose index is being
 	// rebuilt. While it is stored the gate answers 409, so no search reads a
 	// half-built index (spec D7.3); a failed rebuild leaves it in place, which is
 	// the fail-closed state an operator sees in GET /v1/admin/config.
-	RebuildMarker = "pending"
+	rebuildMarker = "pending"
 
 	// enqueueCooldown keeps a broken index from submitting a rebuild job on every
 	// search: the automatic enqueue is attempted at most once per cooldown.
@@ -130,9 +130,11 @@ func (s *Service) Model() string { return s.tokenizer.Model() }
 // QueryTokens segments one query into the search terms of the request.
 func (s *Service) QueryTokens(query string) []string { return s.tokenizer.QueryTokens(query) }
 
-// Fragments locates the terms in one stored text value for the response.
+// Fragments locates the terms in one stored text value for the response. It is
+// the query slice's Searcher seam, so the fragmentation stays inside this
+// package and its parameters stay the response bounds.
 func (s *Service) Fragments(text string, terms []string) []string {
-	return Fragments(text, terms, highlightRadius, highlightMaxFragments)
+	return fragments(text, terms, highlightRadius, highlightMaxFragments)
 }
 
 // IndexRecord implements records.SearchIndex.
