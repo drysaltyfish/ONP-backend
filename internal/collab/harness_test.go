@@ -112,7 +112,11 @@ type harness struct {
 	limits atomic.Pointer[collab.Limits]
 }
 
-func newHarness(t testing.TB) *harness {
+func newHarness(t testing.TB) *harness { return newHarnessText(t, 0, 0) }
+
+// newHarnessText builds the same stack with a small CRDT compaction threshold, so
+// a test can observe compaction without writing hundreds of operations.
+func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harness {
 	t.Helper()
 	pool := testutil.Pool(t)
 	clk := &clock.Fixed{T: time.Now().UTC().Truncate(time.Second).Add(-time.Hour)}
@@ -165,6 +169,7 @@ func newHarness(t testing.TB) *harness {
 	cs := collab.New(collab.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Config: cfg, Tables: dataSvc,
 		Record: recordsSvc, Query: querySvc, Auth: ident.Authenticator(), Alert: h.alert,
+		TextCompactUpdates: compactUpdates, TextCompactBytes: compactBytes,
 		LimitsOverride: func(string) (collab.Limits, bool) {
 			v := h.limits.Load()
 			if v == nil {
