@@ -652,10 +652,10 @@ gantt
 - API：`POST /v1/records/{record_id}/history:restore`、`POST /v1/tables/{table_id}/history:restore`｜数据：`operations`、`records`、`jobs`（`type=table_restore`）｜权限：`record:update` / `table:manage`
 
 ### F-CLB-006 通知
-- 里程碑：M4
-- 行为：站内通知中心（未读/已读/汇总）+ 出站 Webhook 通知；用户可配置订阅哪些事件（被提及、被分配、我关注的记录变更）。
-- 验收：Given 订阅了记录变更，Then 变更发生后 10 s 内产生一条通知；Given Webhook 失败，Then 重试 3 次后进入告警事件，不阻塞写入。
-- API：`GET /v1/notifications`、`POST /v1/notifications:read`、`GET|POST /v1/notification-subscriptions`｜数据：`notifications`、`notification_subscriptions`｜权限：本人
+- 里程碑：M2（最小收件箱，见 F-CLB-003）、M4（订阅/Webhook/汇总）
+- 行为：站内通知中心（未读/已读/汇总）+ 出站 Webhook 通知；用户可配置订阅哪些事件（被提及、被分配、我关注的记录变更）。**M2 只交付最小收件箱**：`GET /v1/notifications`（只返回本人、offset 分页、`unread_only` 时 `total` 即未读数）与 `POST /v1/notifications:read`（幂等标记已读），两者已随 M2 发布，端点、数据与权限的完整口径写在 F-CLB-003；订阅、Webhook 与汇总仍属 M4。
+- 验收：Given 订阅了记录变更，Then 变更发生后 10 s 内产生一条通知（M4）；Given Webhook 失败，Then 重试 3 次后进入告警事件，不阻塞写入（M4）。
+- API（M4）：`GET|POST /v1/notification-subscriptions`｜数据：`notifications`、`notification_subscriptions`｜权限：本人（M2 的两个收件箱端点见 F-CLB-003）
 
 ---
 
@@ -839,7 +839,7 @@ gantt
 - API：`GET|PUT /v1/admin/features`｜数据：`configs`｜权限：`platform_admin` / `tenant_admin`
 
 ### F-PLT-004 限额与用量
-- 里程碑：M1（限额）、M3（用量报表）
+- 里程碑：M1（限额）、M2（用量报表）；`GET /v1/admin/usage` 已随 M2 交付，`GET|PUT /v1/admin/limits` 随 M1。
 - 行为：维护每租户的应用/表/字段/记录/连接/速率限额与实时用量；超限时给出明确错误码与当前用量。
 - 验收：Given 记录数达上限，Then 写入 409 `limit.record_count_exceeded` 并附当前值与上限；Given 用量统计，Then 与真实计数误差 ≤ 1%（允许异步校准）。
 - API：`GET /v1/admin/usage`、`GET|PUT /v1/admin/limits`｜数据：`usage_counters`｜权限：`tenant_admin` / `platform_admin`
@@ -892,13 +892,13 @@ gantt
 | COL 实时协同 | ● | ○(字符级) | | | |
 | VEW 视图 | ●(表格) | ●(全类型) | | | |
 | PRM 权限 | ● | ○(视图级) | | | |
-| CLB 协作 | | ●(评论/历史) | | ○(通知) | |
+| CLB 协作 | | ●(评论/历史/最小收件箱) | | ○(通知订阅/Webhook/汇总) | |
 | IOF 数据进出 | | ●(CSV/JSON/xlsx) | ●(表单) | | |
 | FLW 工作流 | | | | ● | |
 | DSH 仪表盘 | | | | ● | |
 | AIX 智能 | | | | | ● |
 | PGE 页面 | | | | | ● |
-| PLT 平台管理 | ●(配置/审计查询/告警/诊断) | ○(审计导出) | ●(用量/备份/订阅) | | ●(扩展点) |
+| PLT 平台管理 | ●(配置/审计查询/告警/诊断) | ○(审计导出/用量) | ●(备份/订阅) | | ●(扩展点) |
 
 ## 22. 端点总览
 
