@@ -6,70 +6,61 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 )
 
-func (s *Service) handleListFields(w http.ResponseWriter, r *http.Request) {
-	fields, err := s.ListFields(r.Context(), tableIDOf(r))
+func (s *Service) handleListFields(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	fields, err := s.ListFields(r.Context(), httpx.PathParam(r, "table_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, fieldListResponse{Items: fields})
+	return httpx.Result{Status: http.StatusOK, Body: fieldListResponse{Items: fields}}, nil
 }
 
-func (s *Service) handleCreateField(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleCreateField(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in FieldInput
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	field, err := s.CreateField(r.Context(), tableIDOf(r), in)
+	field, err := s.CreateField(r.Context(), httpx.PathParam(r, "table_id"), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusCreated, field)
+	return httpx.Result{Status: http.StatusCreated, Body: field}, nil
 }
 
-func (s *Service) handleUpdateField(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleUpdateField(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var patch FieldPatch
 	if err := httpx.Decode(w, r, &patch); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	field, err := s.UpdateField(r.Context(), tableIDOf(r), fieldIDOf(r), patch)
+	field, err := s.UpdateField(r.Context(), httpx.PathParam(r, "table_id"), httpx.PathParam(r, "field_id"), patch)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, field)
+	return httpx.Result{Status: http.StatusOK, Body: field}, nil
 }
 
-func (s *Service) handleDeleteField(w http.ResponseWriter, r *http.Request) {
-	if err := s.DeleteField(r.Context(), tableIDOf(r), fieldIDOf(r)); err != nil {
-		s.fail(w, r, err)
-		return
+func (s *Service) handleDeleteField(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	if err := s.DeleteField(r.Context(), httpx.PathParam(r, "table_id"), httpx.PathParam(r, "field_id")); err != nil {
+		return httpx.Result{}, err
 	}
-	httpx.NoContent(w)
+	return httpx.Result{Status: http.StatusNoContent}, nil
 }
 
-func (s *Service) handleRestoreField(w http.ResponseWriter, r *http.Request) {
-	field, err := s.RestoreField(r.Context(), tableIDOf(r), fieldIDOf(r))
+func (s *Service) handleRestoreField(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	field, err := s.RestoreField(r.Context(), httpx.PathParam(r, "table_id"), httpx.PathParam(r, "field_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, field)
+	return httpx.Result{Status: http.StatusOK, Body: field}, nil
 }
 
-func (s *Service) handleReorderFields(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleReorderFields(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in ReorderInput
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	fields, err := s.ReorderFields(r.Context(), tableIDOf(r), in.FieldIDs)
+	fields, err := s.ReorderFields(r.Context(), httpx.PathParam(r, "table_id"), in.FieldIDs)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, fields)
+	return httpx.Result{Status: http.StatusOK, Body: fields}, nil
 }
