@@ -36,6 +36,7 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 
 - 视图分组配置引用已删字段/主体时按降级 + warning 处理，不再让整张视图不可读。
 - 搜索在分词模型不一致时返回 409 而不是给出与索引不同空间的结果。
+- 文档校准：协同断线补齐上限统一为 10,000（= `collab.DefaultResumeMaxOps`）、harness support 实测统一为 153,015 B、FEATURES §5.3 的限额分类补上 413/422 的 7 个码、openapi 视图创建描述去掉 M1 口径并把从未返回过的 `validation.view_config_unsupported` 换成 422 `validation.invalid` + `details.fields[]`、README 的契约门禁措辞收窄为「挂载与认证不漂移」。
 
 ### Security
 
