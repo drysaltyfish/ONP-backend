@@ -90,6 +90,20 @@
   携带 `config.form`，其他类型保存即 422 `validation.invalid`（`details.fields[0].field` 为
   `config.form`）。
 
+### 审计
+
+- `view.update` 记录**前后配置差异**（F-VEW-007）：`before_summary` / `after_summary`
+  同为 `{table_id, name, version, <小节>…}` 形状，只包含本次写入改动的配置小节，
+  未改动的小节不出现；新增的小节只出现在 after 一侧，被清空的小节只出现在 before
+  一侧。小节键与 `config` 的成员同名（`filter`、`sort`、`group`、`fields`、
+  `row_height`、`date_field`、`start_field`、`end_field`、`form`），值是该侧存储的
+  完整小节——审计回答「改了什么」，不是整份配置的副本。
+- `PATCH /v1/views/{id}/form` 与 `PATCH /v1/views/{id}` 写同一个 `view.update`
+  事件，因此表单写入的前后配置同样可读。
+- `view.create` 的 after 是 `{table_id, name, type}`，`view.delete` 的 after 是
+  `{table_id, name}`。三个 action 的摘要白名单（`internal/audit/actions.go`）与
+  调用点逐项一致：**新增摘要键必须同时扩白名单**，否则 `summarizeValue` 会在落库前
+  把它丢掉（票 15 的 `config.write` 与票 20 的 `view.update` 都踩过这一处）。
 ## 表单配置（11）
 
 表单是视图的一种，`form_id` 即 `view_id`，配置落 `views.config.form`（D2.8）：
