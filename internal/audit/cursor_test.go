@@ -1,6 +1,8 @@
 package audit_test
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -55,15 +57,16 @@ func TestAuditCursorIsSigned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode forged payload: %v", err)
 	}
-	assertAuditCursorRejected(t, h, string(forged))
+	assertAuditCursorRejected(t, h, signedCursor(forged, nil))
 
-	// One flipped byte of the signed body is refused as well.
+	// One flipped byte of a body the platform key really signed is refused as
+	// well: the signature matches, the body no longer decodes.
 	flipped := append([]byte(nil), payload...)
 	flipped[len(flipped)/2] ^= 0x01
-	assertAuditCursorRejected(t, h, string(flipped))
+	assertAuditCursorRejected(t, h, signedCursor(flipped, auditCursorSecret))
 
 	// A body signed with another key is not the platform key either.
-	foreign, err := pagination.NewCodec([]byte("ffffffffffffffffffffffffffffffff")).Encode(payload)
+	foreign, err := pagination.NewCodec([]byte("ffffffffffffffffffffffffffffffff")).Encode(json.RawMessage(payload))
 	if err != nil {
 		t.Fatalf("encode foreign cursor: %v", err)
 	}
@@ -71,7 +74,7 @@ func TestAuditCursorIsSigned(t *testing.T) {
 
 	// A token the platform key really signed is accepted: the audit list reads
 	// its cursors through the shared codec.
-	genuine, err := pagination.NewCodec(auditCursorSecret).Encode(payload)
+	genuine, err := pagination.NewCodec(auditCursorSecret).Encode(json.RawMessage(payload))
 	if err != nil {
 		t.Fatalf("encode genuine cursor: %v", err)
 	}
@@ -133,18 +136,25 @@ func auditCursorPayload(t *testing.T, cursor string) []byte {
 	return payload
 }
 
-// assertAuditCursorRejected sends a body as the cursor of an audit list read
+// assertAuditCursorRejected sends a token as the cursor of an audit list read
 // and expects the 422 of a client mistake.
-func assertAuditCursorRejected(t *testing.T, h *apiHarness, payload string) {
+func assertAuditCursorRejected(t *testing.T, h *apiHarness, token string) {
 	t.Helper()
-	token, err := pagination.NewCodec(nil).Encode([]byte(payload))
-	if err != nil {
-		t.Fatalf("encode legacy cursor: %v", err)
-	}
 	res := h.do(http.MethodGet, "/v1/admin/audit?limit=2&cursor="+url.QueryEscape(token), "tenant-a")
 	if res.status != http.StatusUnprocessableEntity || res.code(t) != "validation.invalid" {
 		t.Fatalf("forged cursor = %d %q %s, want 422 validation.invalid", res.status, res.code(t), res.body)
 	}
+}
+
+// signedCursor renders a token of raw payload bytes with key, mirroring the
+// codec wire format. The shared Encode only signs encodable values, and this
+// test needs a signed body that is not valid JSON to prove the audit list
+// rejects it instead of trusting the signature alone.
+func signedCursor(payload, key []byte) string {
+	signed := pagination.CursorVersion + "." + base64.RawURLEncoding.EncodeToString(payload)
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(signed))
+	return signed + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func auditEntryIDs(t *testing.T, res apiResult) []string {
