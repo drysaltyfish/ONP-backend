@@ -122,16 +122,21 @@ func newM2RunWith(t *testing.T, acceptanceClock *m2Clock) *m2Run {
 	// The acceptance run is a demonstration, not a load test: the per-user token
 	// bucket of the rate limiter would pace the eight steps. Raising it keeps the
 	// run deterministic without touching the pipeline it exercises.
-	run.owner.liftRateLimit()
+	run.liftRateLimit()
 	return run
 }
 
-// liftRateLimit raises the request rates of the accepted tenant.
-func (c *m2Client) liftRateLimit() {
-	c.t.Helper()
-	c.do(http.MethodPut, "/v1/admin/limits", map[string]any{
+// liftRateLimit raises the request rates of the accepted tenant. A tenant
+// override may only lower the global value, so the platform ceiling goes up to
+// the same levels first (ticket 16); the values stay exactly what the
+// acceptance run needs instead of being trimmed to the smallest legal number.
+func (r *m2Run) liftRateLimit() {
+	r.t.Helper()
+	limits := map[string]any{
 		"limit.rate_user": 5_000, "limit.rate_tenant": 10_000,
-	}).must(http.StatusNoContent)
+	}
+	r.platform.do(http.MethodPut, "/v1/admin/limits", limits).must(http.StatusNoContent)
+	r.owner.do(http.MethodPut, "/v1/admin/limits", limits).must(http.StatusNoContent)
 }
 
 // anonymous returns a client without credentials, for the login endpoint.

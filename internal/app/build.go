@@ -197,7 +197,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	// The notification inbox is written by the comment slice and read by the
 	// recipient; it owns the rows and the read flag, not the mention decision.
 	notificationsSvc := notifications.New(notifications.Deps{
-		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Config: cfgSvc,
 	})
 	// Relation values are derived from the edge table, so every write path goes
 	// through the maintenance instead of storing the submitted set directly.
@@ -213,7 +213,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	// a user who could already open the record.
 	commentsSvc := comments.New(comments.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
-		Policy: policySvc, Records: recordsSvc, Notifications: notificationsSvc,
+		Policy: policySvc, Records: recordsSvc, Notifications: notificationsSvc, Config: cfgSvc,
 	})
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfgSvc, Records: recordsSvc, CursorSecret: d.CursorSecret,
