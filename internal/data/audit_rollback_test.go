@@ -1,29 +1,20 @@
 package data_test
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"testing"
-
-	"github.com/bitnp/onp-backend/internal/platform/ports"
-	"github.com/jackc/pgx/v5"
 )
-
-// failingAudit rejects every write, as an unhealthy audit store would.
-type failingAudit struct{}
-
-func (failingAudit) Record(context.Context, pgx.Tx, ports.AuditEvent) error {
-	return errors.New("audit store unavailable")
-}
 
 // A committed schema change must always have its audit row, so an audit failure
 // aborts the business transaction (the project-wide rule established by the
 // audit slice).
 func TestAuditFailureRollsBackAppCreation(t *testing.T) {
-	h := newHarness(t, func(options *harnessOptions) { options.audit = failingAudit{} })
+	h := newHarness(t)
 	tenantID := h.tenant("acme")
 	alice := h.user(tenantID, "alice")
+	// The audit store is unhealthy from here on: hiding the append-only table
+	// makes every audit write fail exactly like an unavailable store.
+	h.failAudit(true)
 
 	res := h.post("/v1/apps", map[string]any{"name": "Alpha"}, tenantID, alice)
 	if res.status != http.StatusInternalServerError || res.code() != "internal.error" {
@@ -55,6 +46,7 @@ func TestAuditFailureRollsBackFieldChanges(t *testing.T) {
 	if got := h.countRows(t, "SELECT field_count FROM tables WHERE id=$1", tableID); got != 1 {
 		t.Fatalf("field_count after rollback = %d, want 1", got)
 	}
+	h.failAudit(false)
 	if got := h.countRows(t, "SELECT count(*) FROM audit_logs WHERE action='field.create'"); got != 5 {
 		t.Fatalf("field.create audit rows = %d, want the 5 fixture rows only", got)
 	}
