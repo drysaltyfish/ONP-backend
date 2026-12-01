@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
@@ -305,6 +306,10 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 		if patch.Version != nil && *patch.Version != current.Version {
 			return errVersionConflict(current.Version, *patch.Version)
 		}
+		// The audit row records the change, so the stored state is captured
+		// before the transaction replaces it (F-VEW-007).
+		beforeName, beforeVersion := current.Name, current.Version
+		beforeSections := configSections(current.Config)
 		cfg := current.Config
 		if patch.Config != nil {
 			cfg, err = applySections(current.Config, patch.Config)
@@ -321,6 +326,7 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 				return err
 			}
 		}
+		beforeConfig, afterConfig := diffConfigSections(beforeSections, configSections(cfg))
 		current.Config = cfg
 		if patch.Name != nil {
 			current.Name = name
@@ -335,7 +341,8 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 		}
 		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: current.TenantID, Action: "view.update", ResourceType: "view", ResourceID: current.ID,
-			After: map[string]any{"table_id": current.TableID, "name": current.Name},
+			Before: viewAuditState(current.TableID, beforeName, beforeVersion, beforeConfig),
+			After:  viewAuditState(current.TableID, current.Name, current.Version, afterConfig),
 		}); err != nil {
 			return err
 		}
@@ -351,6 +358,80 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 	located.view = updated
 	s.publishView(ctx, s.viewEvent(EventViewOp, located, reqctx.UserID(ctx)))
 	return s.withWarnings(located, updated), nil
+}
+
+// configSections renders one configuration as the section map the audit diff
+// compares. The names are the ones applySections accepts, and each entry is
+// present exactly when its omitempty tag would store it, so the diff sees the
+// same sections a stored configuration shows.
+func configSections(cfg Config) map[string]any {
+	sections := make(map[string]any, 9)
+	if len(cfg.Filter) > 0 {
+		sections["filter"] = cfg.Filter
+	}
+	if len(cfg.Sort) > 0 {
+		sections["sort"] = cfg.Sort
+	}
+	if len(cfg.Group) > 0 {
+		sections["group"] = cfg.Group
+	}
+	if len(cfg.Fields) > 0 {
+		sections["fields"] = cfg.Fields
+	}
+	// row_height carries no omitempty: every stored configuration names one.
+	sections["row_height"] = cfg.RowHeight
+	if cfg.DateField != "" {
+		sections["date_field"] = cfg.DateField
+	}
+	if cfg.StartField != "" {
+		sections["start_field"] = cfg.StartField
+	}
+	if cfg.EndField != "" {
+		sections["end_field"] = cfg.EndField
+	}
+	if len(cfg.Form) > 0 {
+		sections["form"] = cfg.Form
+	}
+	return sections
+}
+
+// diffConfigSections divides the changed sections into the before and after
+// halves of one audit row. A section equal on both sides is absent, so the row
+// records the configuration diff instead of dumping the stored configuration.
+// Each side keeps only the sections it actually had: a section the write
+// created appears on the after side only, a section it cleared on the before
+// side only.
+func diffConfigSections(before, after map[string]any) (map[string]any, map[string]any) {
+	beforeChanged := make(map[string]any)
+	afterChanged := make(map[string]any)
+	for section, value := range after {
+		stored, existed := before[section]
+		if existed && reflect.DeepEqual(stored, value) {
+			continue
+		}
+		if existed {
+			beforeChanged[section] = stored
+		}
+		afterChanged[section] = value
+	}
+	for section, value := range before {
+		if _, kept := after[section]; kept {
+			continue
+		}
+		beforeChanged[section] = value
+	}
+	return beforeChanged, afterChanged
+}
+
+// viewAuditState is one side of a view.update audit row: the identity of the
+// view and the configuration sections the write changed, with the value that
+// side held (F-VEW-007: the audit records the前后配置差异).
+func viewAuditState(tableID, name string, version int, sections map[string]any) map[string]any {
+	state := map[string]any{"table_id": tableID, "name": name, "version": version}
+	for section, value := range sections {
+		state[section] = value
+	}
+	return state
 }
 
 // withWarnings resolves the degradations of one stored configuration against

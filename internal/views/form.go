@@ -191,12 +191,17 @@ func (s *Service) UpdateFormConfig(ctx context.Context, viewID string, in FormCo
 		if err != nil {
 			return err
 		}
+		// The form write is a view configuration change, so its audit row needs
+		// the same two sides as the view PATCH (F-VEW-007).
+		beforeName, beforeVersion := current.Name, current.Version
+		beforeSections := configSections(current.Config)
 		merged := current.Config
 		merged.Form = formSectionOf(in)
 		cfg, err := validateConfig(fields, current.Type, merged, s.registry)
 		if err != nil {
 			return err
 		}
+		beforeConfig, afterConfig := diffConfigSections(beforeSections, configSections(cfg))
 		current.Config = cfg
 		current.Version++
 		current.UpdatedAt = s.now()
@@ -205,7 +210,8 @@ func (s *Service) UpdateFormConfig(ctx context.Context, viewID string, in FormCo
 		}
 		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: current.TenantID, Action: "view.update", ResourceType: "view", ResourceID: current.ID,
-			After: map[string]any{"table_id": current.TableID, "name": current.Name},
+			Before: viewAuditState(current.TableID, beforeName, beforeVersion, beforeConfig),
+			After:  viewAuditState(current.TableID, current.Name, current.Version, afterConfig),
 		}); err != nil {
 			return err
 		}
