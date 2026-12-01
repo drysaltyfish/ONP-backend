@@ -3,6 +3,7 @@ package identity
 import (
 	"net/http"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 
@@ -305,13 +306,15 @@ func errNotFound(resource string) *errs.Error {
 	return errs.New("resource.not_found", http.StatusNotFound, resource+" not found")
 }
 
-// errAccountLocked carries the Retry-After hint as a detail; the handler lifts
-// it into the response header.
+// errAccountLocked carries the Retry-After hint in the error itself: the
+// header is written by errs.Write, while the detail stays part of the
+// documented error body.
 func errAccountLocked(retrySeconds int) *errs.Error {
 	if retrySeconds < 1 {
 		retrySeconds = 1
 	}
 	e := errs.New("auth.account_locked", http.StatusLocked, "account is locked")
 	e.Details = map[string]any{"retry_after": retrySeconds}
+	e.Header = http.Header{"Retry-After": {strconv.Itoa(retrySeconds)}}
 	return e
 }
