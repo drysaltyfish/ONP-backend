@@ -5,11 +5,9 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
-	"strings"
 
+	"github.com/bitnp/onp-backend/internal/cellform"
 	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/fieldtype"
-	"github.com/bitnp/onp-backend/internal/link"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/records"
 )
@@ -125,69 +123,27 @@ func (e *jsonEncoder) footer() error {
 // close is empty: a JSON encoder opens nothing.
 func (e *jsonEncoder) close() {}
 
-// exportValue returns the stored form of one cell. The read pipeline expands a
-// link into {id,label,dangling}; the export keeps the target id, because a file
-// describes data, not the caller's view of it (spec D6.4).
+// exportValue returns the value of one cell as the JSON encoder writes it.
+//
+// A JSON member states the stored form and nothing else: a relation cell is its
+// target id, a multi-value cell an array of them, a number the canonical decimal
+// as a string. The field is not needed because none of those facts depends on
+// it: the formula neutralisation is a spreadsheet rule, not a JSON one.
 func exportValue(value any) any {
-	switch typed := value.(type) {
-	case link.Summary:
-		return typed.ID
-	case []any:
-		out := make([]any, len(typed))
-		for index, item := range typed {
-			out[index] = exportValue(item)
-		}
-		return out
-	default:
+	wire, err := cellform.ToWire(data.Field{}, value, cellform.FormatJSON)
+	if err != nil {
+		// A JSON member can carry anything, so nothing is refused here: a value
+		// the module cannot name leaves as it arrived.
 		return value
 	}
+	return wire
 }
 
-// csvCell renders one stored value as a CSV cell. The value leaves the service
-// in its stored form: an option id, a canonical decimal, a target record id.
+// csvCell renders one stored value as a CSV cell. A CSV cell is text by
+// definition, so the module renders every stored shape as one and this cannot
+// fail.
 func csvCell(field data.Field, value any) string {
-	switch typed := value.(type) {
-	case nil:
-		return ""
-	case string:
-		if startsFormula(field, typed) {
-			return "'" + typed
-		}
-		return typed
-	case bool:
-		if typed {
-			return "true"
-		}
-		return "false"
-	case []any:
-		parts := make([]string, len(typed))
-		for index, item := range typed {
-			parts[index] = csvCell(field, item)
-		}
-		return strings.Join(parts, ",")
-	case link.Summary:
-		return typed.ID
-	default:
-		return fmt.Sprint(typed)
-	}
-}
-
-// startsFormula reports whether a text cell would be evaluated as a formula by
-// a spreadsheet application. Only text-like fields need the neutralisation: a
-// number cell legitimately starts with '-' or '+'.
-func startsFormula(field data.Field, value string) bool {
-	switch field.Type {
-	case fieldtype.Text, fieldtype.Phone, fieldtype.URL:
-	default:
-		return false
-	}
-	if value == "" {
-		return false
-	}
-	switch value[0] {
-	case '=', '+', '-', '@':
-		return true
-	default:
-		return false
-	}
+	wire, _ := cellform.ToWire(field, value, cellform.FormatCSV)
+	text, _ := wire.(string)
+	return text
 }
