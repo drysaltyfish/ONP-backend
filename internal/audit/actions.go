@@ -219,5 +219,10 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "view.share.update", ResourceType: "view", Fields: []string{"visibility", "subjects"}},
 		ActionSpec{Name: "view.share.token.create", ResourceType: "view", Fields: []string{"token_id", "expires_at"}},
 		ActionSpec{Name: "view.share.token.revoke", ResourceType: "view", Fields: []string{"token_id"}},
+		// M2 ticket 17 appends the search rebuild action here. A rebuild is a
+		// platform operation that may run without a caller (the startup self
+		// check), so the entry accepts a tenantless event and keeps the tenant it
+		// rebuilt, the reason and the counts.
+		ActionSpec{Name: "search.reindex", ResourceType: "search", AllowSystem: true, Fields: []string{"tenant_id", "reason", "model", "tables", "records"}},
 	)
 }

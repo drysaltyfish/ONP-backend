@@ -69,6 +69,8 @@ type Service struct {
 	registry  *fieldtype.Registry
 	secret    []byte
 	decorator ResultDecorator
+	// searcher is the full-table search seam of ticket 17.
+	searcher Searcher
 }
 
 // MinCursorSecretBytes is the minimum signing key length accepted at startup.
@@ -104,6 +106,11 @@ func New(d Deps) (*Service, error) {
 // SetDecorator installs the late-bound result decorator after composition. The
 // zero value returns the stored values unchanged.
 func (s *Service) SetDecorator(d ResultDecorator) { s.decorator = d }
+
+// SetSearcher installs the late-bound full-table search seam (ticket 17). The
+// endpoint answers 500 while it is missing, because a search has no correct
+// fallback that would not be a full table scan.
+func (s *Service) SetSearcher(searcher Searcher) { s.searcher = searcher }
 
 // decorate expands stored values into their read shape on already projected
 // records.
