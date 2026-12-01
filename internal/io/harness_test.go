@@ -9,6 +9,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -224,7 +226,7 @@ func (h *harness) submit(tableID string, body map[string]any) exportStatus {
 // wait polls the export status until it reaches a terminal state.
 func (h *harness) wait(id string) exportStatus {
 	h.t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := time.Now().Add(waitBudget(60 * time.Second))
 	var last exportStatus
 	for time.Now().Before(deadline) {
 		res := h.do(http.MethodGet, "/v1/exports/"+id, nil)
@@ -403,7 +405,7 @@ func jobOf(t testing.TB, res *http.Response) jobs.Job {
 // waitFor polls one job through the service until the predicate holds.
 func (h *harness) waitFor(id, userID string, predicate func(jobs.Job) bool) jobs.Job {
 	h.t.Helper()
-	deadline := time.Now().Add(120 * time.Second)
+	deadline := time.Now().Add(waitBudget(120 * time.Second))
 	var last jobs.Job
 	for time.Now().Before(deadline) {
 		job, err := h.stack.Runtime.Jobs.Get(h.ctxAs(userID), id)
@@ -659,4 +661,31 @@ func (h *harness) countGapAlerts() int {
 		h.t.Fatalf("count gap alerts: %v", err)
 	}
 	return total
+}
+
+// waitBudget sizes the window in which one background job — a 50k-row import or
+// export — has to reach a terminal state.
+//
+// Same rule as internal/collab's waitBudget: the default gate runs up to
+// GOMAXPROCS test binaries, each starting its own PostgreSQL, so the wall clock
+// a volume job needs is set by that load. The fixed 60s/120s deadlines this
+// replaces were measured on an idle box. Capped at 15m so a genuine hang still
+// fails inside the gate's -timeout 30m. ONP_COLLAB_WAIT_TIMEOUT overrides it.
+func waitBudget(base time.Duration) time.Duration {
+	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			panic("ONP_COLLAB_WAIT_TIMEOUT must be a positive duration, got " + raw)
+		}
+		return parsed
+	}
+	concurrency := runtime.GOMAXPROCS(0)
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	scaled := base * time.Duration(concurrency)
+	if scaled > 15*time.Minute {
+		return 15 * time.Minute
+	}
+	return scaled
 }
