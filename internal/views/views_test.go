@@ -16,7 +16,7 @@ func fieldIDs(fields []data.Field) []string {
 	return out
 }
 
-func lastID(t *testing.T, res apiResponse) string {
+func lastID(t testing.TB, res apiResponse) string {
 	t.Helper()
 	view, _ := res.body["id"].(string)
 	if view == "" {

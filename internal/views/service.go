@@ -251,7 +251,7 @@ func (s *Service) Get(ctx context.Context, viewID string) (View, error) {
 	if err := requireVisible(located, sub); err != nil {
 		return View{}, err
 	}
-	return located.view, nil
+	return withWarnings(located, located.view), nil
 }
 
 // Update changes the name and/or the present configuration sections of a view.
@@ -338,7 +338,15 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 	// version and the whole stored configuration (ticket 12, D2.9).
 	located.view = updated
 	s.publishView(ctx, s.viewEvent(EventViewOp, located, reqctx.UserID(ctx)))
-	return updated, nil
+	return withWarnings(located, updated), nil
+}
+
+// withWarnings resolves the degradations of one stored configuration against
+// the active fields of its table, so the view detail and the view update answer
+// with the same warnings the record read reports (spec D2.9).
+func withWarnings(located viewContext, view View) View {
+	view.Warnings = EffectiveRead(located.fields, view.Type, view.Config).Warnings
+	return view
 }
 
 // Delete soft deletes one view, keeping at least one active view per table.
@@ -499,7 +507,7 @@ func (s *Service) readPage(ctx context.Context, located viewContext, params Page
 	if s.records == nil {
 		return Page{}, errs.Internal(errors.New("views: the record read pipeline is not configured"))
 	}
-	plan := effectiveRead(located.fields, located.view.Type, located.view.Config)
+	plan := EffectiveRead(located.fields, located.view.Type, located.view.Config)
 	// A whitelist entry whose principal was deleted degrades the view to its
 	// surviving audience; the read keeps working and reports what to repair.
 	whitelistWarnings, err := s.subjectWarnings(ctx, located)

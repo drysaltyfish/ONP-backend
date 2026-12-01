@@ -299,7 +299,32 @@ func (e *AsyncExport) handleSubmit(w http.ResponseWriter, r *http.Request) (http
 	if err != nil {
 		return httpx.Result{}, err
 	}
+	// The asynchronous audit export is an export of the platform audit log, so
+	// it carries the same export.* trail as a table export (spec D3.7); the
+	// audit.export entry keeps the filter and the produced size of the attempt.
+	e.service.recordAsyncExport(r.Context(), job, ports.AuditEvent{
+		Action: "export.submit", ResourceType: "export", ResourceID: job.ID,
+		After: map[string]any{"format": "csv", "filter": filterSummary(filter)},
+	})
 	return httpx.Result{Status: http.StatusAccepted, Body: job}, nil
+}
+
+// recordAsyncExport writes the export.* entry of one asynchronous audit export
+// attempt. The submit request has no business transaction of its own and the
+// worker's artifact write is already committed, so the entry is written in its
+// own transaction; a failure is logged rather than turned into an error of an
+// attempt that already happened. It joins the tenant and actor the job carries,
+// which is what the audit row of a worker-side write needs.
+func (s *Service) recordAsyncExport(ctx context.Context, job jobs.Job, ev ports.AuditEvent) {
+	ev.TenantID = job.TenantID
+	ev.ActorID = job.CreatedBy
+	ctx = context.WithoutCancel(ctx)
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return s.Record(ctx, tx, ev)
+	})
+	if txErr != nil {
+		s.log.ErrorContext(ctx, "export audit entry was not recorded", "action", ev.Action, "error", txErr)
+	}
 }
 
 // asyncFilter resolves the request body into the filter the job carries.
@@ -352,9 +377,26 @@ func (e *AsyncExport) run(ctx context.Context, run *jobs.Run) (map[string]any, e
 	}
 	rows, size, err := e.service.exportAuditCSV(ctx, filter, run)
 	if err != nil {
+		e.service.recordAsyncExport(ctx, run.Job, ports.AuditEvent{
+			Action: "export.fail", ResourceType: "export", ResourceID: run.Job.ID,
+			After: map[string]any{"format": "csv", "error": errorCodeOf(err)},
+		})
 		return nil, err
 	}
+	e.service.recordAsyncExport(ctx, run.Job, ports.AuditEvent{
+		Action: "export.succeed", ResourceType: "export", ResourceID: run.Job.ID,
+		After: map[string]any{"format": "csv", "rows": rows, "byte_size": size},
+	})
 	return map[string]any{"rows": rows, "byte_size": size}, nil
+}
+
+// errorCodeOf is the audit summary of a failed attempt: the API code, never the
+// message, which could quote a filtered audit row.
+func errorCodeOf(err error) string {
+	if typed, ok := errs.As(err); ok {
+		return typed.Code
+	}
+	return "internal.error"
 }
 
 // exportAuditCSV writes the filtered audit log to a temporary CSV and stores it
