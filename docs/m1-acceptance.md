@@ -19,9 +19,9 @@
 |---|---|
 | `go vet ./...` | 通过 |
 | `gofmt -l .` | 无输出 |
-| `go test ./... -count=1 -timeout 30m` | 全部通过（22 个有测试的包） |
+| `go test ./... -count=1 -timeout 30m` | 全部通过（20 个有测试的包；共 27 个包，7 个无测试文件） |
 | `python scripts/validate_openapi.py` | 通过（paths=107 operations=158 schemas=44 refs=358） |
-| 总覆盖率 | 76.0% statements（各领域包 72.9%–84.5%） |
+| 总覆盖率 | 沿用 CI 的 76.0% statements（各领域包 72.9%–84.5%）；本地未重跑，以 CI 的 -coverprofile 结果为准 |
 | 端到端 | 登录 → 建租户/用户/组 → 应用/表/字段 → 记录 → 默认视图取数 → 管理面 → 双 WebSocket 客户端同表收敛（`internal/app/wiring_test.go`） |
 | 测试数据库 | 每个测试包 `testutil.Main` 启动临时 embedded-postgres，每个测试建独立库并清理 |
 
@@ -64,11 +64,11 @@ go test ./internal/policy -run '^$' -bench BenchmarkDecideCacheHit -benchtime 1x
 - 协同广播为单实例进程内实现；多实例需要替换 Publisher（resume 仍可兜底）。
 - 文本合并为段落级，不是字符级 CRDT；超长文本降级为整块替换。
 - 视图分组、共享、表单、看板/日历/甘特、评论/历史、导入导出、工作流、仪表盘、AI、页面、OIDC 属于 M2–M5，未实现。
-- 本地环境无 CGO/GCC，`-race` 只能在 CI 运行；Docker 守护进程在开发机未启动，镜像构建由 CI 验证。
+- 本地 Windows 已装 gcc（MSYS2，D:\Programs\msys2\ucrt64\bin）：把该目录加入 PATH 后 `make test-race` 可本地运行；Docker 守护进程在开发机未启动，镜像构建仍由 CI 验证。
 - 审计/告警清理开关是纵深防御，生产应分离应用与迁移数据库账号。
 - 限流为进程内，多实例为实例数倍。
 
 ## 收尾
 
 - 稳定术语已补 `GLOSSARY.md`，架构决策补 `docs/adr/0003`–`0005`。
-- 按 `docs/agents/issue-tracker.md`，实现结束后清理 `.scratch/m1-core/`（规格与工单过程文档）。
+- 已按 `docs/agents/issue-tracker.md` 清理 `.scratch/m1-core/`（规格与工单过程文档），稳定结论沉淀在 `GLOSSARY.md`、`docs/adr/` 与 `docs/agents/`。

@@ -39,4 +39,5 @@ make lint
 - `docs/api/openapi.yaml`：REST 契约
 - `docs/records.md`、`docs/queries.md`：记录写入与查询读取的实现说明
 - `docs/api/collab-protocol.md`：协同协议
-- `.scratch/m1-core/spec.md` 与工单：M1 实现依据
+- `GLOSSARY.md` 与 `docs/adr/`：领域术语与架构决策
+- `docs/agents/`：HTTP 边缘、测试装配与工单流程的工程约定
