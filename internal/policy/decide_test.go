@@ -119,3 +119,68 @@ func TestEvaluateNoGrantDenies(t *testing.T) {
 	mustDecide(t, policy.Evaluate(nil, sub, res, policy.PermTableRead), false, policy.CodePermDenied)
 	mustDecide(t, policy.Evaluate(nil, sub, res, policy.PermRecordRead), false, policy.CodePermDenied)
 }
+
+func viewGrant(viewID string, p policy.PrincipalType, id string, perms policy.Permissions) policy.Grant {
+	return policy.Grant{
+		BindingID: "b-" + viewID + "-" + id, PrincipalType: p, PrincipalID: id,
+		BindingResource: policy.BindView, BindingResourceID: viewID,
+		RoleID: "r-" + id, RoleName: "role", Permissions: perms,
+	}
+}
+
+func viewResource(tenant, appID, tableID, viewID string) policy.Resource {
+	return policy.Resource{
+		Type: policy.ResourceView, ID: viewID, TenantID: tenant,
+		AppID: appID, TableID: tableID, ViewID: viewID,
+	}
+}
+
+// A view binding is the narrowest level: it grants view:read/view:manage on its
+// own view and never table, record or field permissions (D2.6/D8.3).
+func TestEvaluateViewBindingGrantsViewOnly(t *testing.T) {
+	sub := policy.Subject{TenantID: "t1", UserID: "u1"}
+	res := viewResource("t1", "app1", "tbl1", "v1")
+
+	reader := viewGrant("v1", policy.PrincipalUser, "u1",
+		policy.Permissions{policy.ResourceView: {policy.ActionRead}})
+	mustDecide(t, policy.Evaluate([]policy.Grant{reader}, sub, res, policy.PermViewRead), true, "")
+	mustDecide(t, policy.Evaluate([]policy.Grant{reader}, sub, res, policy.PermViewManage), false, policy.CodePermDenied)
+	mustDecide(t, policy.Evaluate([]policy.Grant{reader}, sub, res, policy.PermTableRead), false, policy.CodePermDenied)
+	mustDecide(t, policy.Evaluate([]policy.Grant{reader}, sub, res, policy.PermRecordRead), false, policy.CodePermDenied)
+	if d := policy.CheckField([]policy.Grant{reader}, sub, res, "f1", policy.FieldRead); d.Allowed {
+		t.Fatalf("a view binding must not grant field read: %+v", d)
+	}
+
+	// manage implies read on the same view.
+	manager := viewGrant("v1", policy.PrincipalUser, "u1",
+		policy.Permissions{policy.ResourceView: {policy.ActionManage}})
+	mustDecide(t, policy.Evaluate([]policy.Grant{manager}, sub, res, policy.PermViewRead), true, "")
+	mustDecide(t, policy.Evaluate([]policy.Grant{manager}, sub, res, policy.PermViewManage), true, "")
+
+	// A view binding covers exactly one view.
+	mustDecide(t, policy.Evaluate([]policy.Grant{reader}, sub,
+		viewResource("t1", "app1", "tbl1", "v2"), policy.PermViewRead), false, policy.CodePermDenied)
+	// A view binding of another tenant never applies.
+	mustDecide(t, policy.Evaluate([]policy.Grant{reader}, policy.Subject{TenantID: "t2", UserID: "u1"},
+		viewResource("t1", "app1", "tbl1", "v1"), policy.PermViewRead), false, policy.CodePermDenied)
+
+	// Even a stored view grant that carries record permissions cannot widen
+	// records: the binding level itself only speaks about the view.
+	widened := viewGrant("v1", policy.PrincipalUser, "u1", policy.Permissions{
+		policy.ResourceView:   {policy.ActionRead},
+		policy.ResourceRecord: {policy.ActionRead},
+	})
+	mustDecide(t, policy.Evaluate([]policy.Grant{widened}, sub, res, policy.PermRecordRead), false, policy.CodePermDenied)
+	desc := policy.DescribeGrants([]policy.Grant{widened}, sub, res, []string{"f1"})
+	if len(desc.ReadableFields) != 0 || len(desc.OmittedFields) != 1 {
+		t.Fatalf("a view binding widened the readable fields: %+v", desc)
+	}
+	if !desc.Can(policy.ResourceView, policy.ActionRead) {
+		t.Fatalf("a view binding must still describe view:read: %+v", desc.Actions)
+	}
+
+	// A table binding still covers the view resource: view actions are
+	// inherited from the table, only the binding level differs.
+	tableReader := tableGrant("tbl1", policy.PrincipalUser, "u1", policy.SystemRolePermissions(policy.SystemReader))
+	mustDecide(t, policy.Evaluate([]policy.Grant{tableReader}, sub, res, policy.PermViewRead), true, "")
+}

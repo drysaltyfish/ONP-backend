@@ -7,15 +7,18 @@ import (
 	"github.com/bitnp/onp-backend/internal/records"
 )
 
-// FrameTableChanged announces that a bulk write replaced a range of table
-// sequence. It is the one frame a bulk write (import, table-level restore)
-// sends instead of replaying its suppressed operations: the client reloads the
-// affected table and continues from seq_to.
+// FrameTableChanged announces the effect of a bulk write. A bulk write (import,
+// table-level restore) suppresses its per-cell operations, so a subscriber never
+// sees them one by one; it learns that the table moved through one summary frame
+// and refreshes the rows it shows.
 //
-// The frame is shared by every bulk write; the reason member says which one.
+// The frame stands for the whole suppressed range: delivering it also moves the
+// table delivery cursor to seq_to, so the next committed operation is not
+// mistaken for a hole in the stream. Without that jump every bulk write would
+// make the next ordinary write look like a lost broadcast.
 const FrameTableChanged = "table_changed"
 
-// tableChangedFrame is the wire shape of FrameTableChanged.
+// tableChangedFrame is the wire form of the summary frame.
 type tableChangedFrame struct {
 	Type           string    `json:"type"`
 	TableID        string    `json:"table_id"`
@@ -27,9 +30,9 @@ type tableChangedFrame struct {
 	At             time.Time `json:"at"`
 }
 
-// PublishTableChanged implements records.TableChangedPublisher: it delivers the
-// summary frame of a committed bulk write to the subscribers of its table.
-func (s *Service) PublishTableChanged(ctx context.Context, ev records.TableChanged) error {
+// PublishTableChanged implements records.SummaryPublisher: it fans the summary
+// of one committed bulk write out to the subscribers of its table.
+func (s *Service) PublishTableChanged(_ context.Context, ev records.TableChangedEvent) error {
 	data, err := encode(tableChangedFrame{
 		Type: FrameTableChanged, TableID: ev.TableID, Reason: ev.Reason,
 		RecordsChanged: ev.RecordsChanged, SeqFrom: ev.SeqFrom, SeqTo: ev.SeqTo,
@@ -42,9 +45,10 @@ func (s *Service) PublishTableChanged(ctx context.Context, ev records.TableChang
 }
 
 // submitSummary delivers one frame that stands for every suppressed operation
-// in [next, seqTo] and moves the delivery cursor past them. Without the jump
-// the sequencer would see a hole the size of the bulk write and report a
-// broadcast gap that never happened.
+// in [next, seqTo] and moves the delivery cursor past them. The cursor jump is
+// what keeps the suppressed range from looking like a broadcast gap: the frame
+// is the delivery of that range, so the next committed operation follows it
+// immediately instead of waiting out the gap timer and alerting.
 func (s *Service) submitSummary(tableID string, seqTo int64, data []byte) error {
 	h := s.hubOf(tableID)
 	if h == nil {

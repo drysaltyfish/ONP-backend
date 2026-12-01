@@ -35,9 +35,32 @@ func errNotFound(resource string) *errs.Error {
 
 func errUnsupportedResourceType(rt string) *errs.Error {
 	e := errs.New("validation.unsupported_resource_type", http.StatusUnprocessableEntity,
-		"role bindings only support app and table resources")
+		"role bindings only support app, table and view resources")
 	e.Details = map[string]any{"fields": []map[string]any{
 		errs.FieldError("resource_type", "unsupported resource type: "+rt),
+	}}
+	return e
+}
+
+// errViewBindingScope refuses a scoped role on a view binding: row and field
+// restrictions belong to the table level and a view binding must never carry
+// them.
+func errViewBindingScope() *errs.Error {
+	e := errs.New("validation.permission_scope", http.StatusUnprocessableEntity,
+		"a view binding cannot carry a row predicate or field permissions")
+	e.Details = map[string]any{"fields": []map[string]any{
+		errs.FieldError("resource_type", "view bindings only accept view actions"),
+	}}
+	return e
+}
+
+// errViewBindingPermissions refuses a role that declares a family other than
+// view on a view binding.
+func errViewBindingPermissions(family string) *errs.Error {
+	e := errs.New("validation.permission_scope", http.StatusUnprocessableEntity,
+		"a view binding only grants view:read and view:manage")
+	e.Details = map[string]any{"fields": []map[string]any{
+		errs.FieldError("role_id", "the role also declares "+family+" permissions"),
 	}}
 	return e
 }

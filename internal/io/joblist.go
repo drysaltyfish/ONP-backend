@@ -3,7 +3,6 @@ package io
 import (
 	"context"
 	"encoding/json"
-	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
@@ -17,13 +16,6 @@ import (
 const jobColumns = `j.id, j.tenant_id, j.created_by, j.type, j.status, j.params, j.progress,
 	j.phase, j.attempt, j.max_attempts, j.worker_id, j.lease_until, j.error, j.result,
 	j.created_at, j.started_at, j.finished_at, j.expires_at`
-
-// artifactContentPath is the public path of the artifact content endpoint. It
-// mirrors the path the job framework derives; the import list reports it so a
-// dry-run report is downloadable from the list as well as from the job.
-func artifactContentPath(artifactID string) string {
-	return "/v1/artifacts/" + artifactID + "/content"
-}
 
 // listJobs returns one page of a tenant's jobs of one type for one table,
 // newest first, together with the total count. The table filter reads the
@@ -98,13 +90,7 @@ func scanListedJob(rows pgx.Rows) (jobs.Job, error) {
 		}
 	}
 	if artifactID != nil && *artifactID != "" {
-		job.DownloadURL = artifactContentPath(*artifactID)
+		job.DownloadURL = artifactContentPath + *artifactID + "/content"
 	}
 	return job, nil
-}
-
-// tableIDOf reports the table a job parameters object names.
-func tableIDOf(params map[string]any) string {
-	tableID, _ := params["table_id"].(string)
-	return strings.TrimSpace(tableID)
 }

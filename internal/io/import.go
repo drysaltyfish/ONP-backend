@@ -58,7 +58,7 @@ type upload struct {
 func (s *Service) Submit(ctx context.Context, tableID string, r *http.Request) (jobs.Job, error) {
 	// The write scope authorizes record:create and supplies the fields the
 	// mapping is resolved against.
-	scope, err := s.records.WriteScope(ctx, tableID)
+	scope, err := s.imports.WriteScope(ctx, tableID)
 	if err != nil {
 		return jobs.Job{}, err
 	}
@@ -177,7 +177,7 @@ func (s *Service) stage(ctx context.Context, tenantID string, r *http.Request) (
 			part.Close()
 			if copyErr != nil {
 				cleanup()
-				return upload{}, fileError(copyErr)
+				return upload{}, copyErr
 			}
 			if written > limit {
 				cleanup()
@@ -231,7 +231,7 @@ func (s *Service) stage(ctx context.Context, tenantID string, r *http.Request) (
 	}
 	if closeErr := file.Close(); closeErr != nil {
 		s.removeStaged(out.Path)
-		return upload{}, fileError(closeErr)
+		return upload{}, closeErr
 	}
 	file = nil
 	if out.Format == "" {
@@ -297,7 +297,7 @@ func (s *Service) stageDir(tenantID string) (string, error) {
 	}
 	dir := filepath.Join(s.dir, "staging", tenantID)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", fileError(err)
+		return "", err
 	}
 	return dir, nil
 }
@@ -311,7 +311,7 @@ func (s *Service) newStagedPath(dir string) (string, *os.File, error) {
 	path := filepath.Join(dir, id+".csv")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
 	if err != nil {
-		return "", nil, fileError(err)
+		return "", nil, err
 	}
 	return path, file, nil
 }
@@ -418,11 +418,6 @@ func paramsOf(raw map[string]any) (importParams, error) {
 	return out, nil
 }
 
-func stringParam(raw map[string]any, key string) string {
-	value, _ := raw[key].(string)
-	return value
-}
-
 func boolParam(raw map[string]any, key string) bool {
 	value, _ := raw[key].(bool)
 	return value
@@ -498,7 +493,7 @@ func progressOf(done, total int64, ceiling int) int {
 
 // dryRun validates every row and stores the error report. It writes nothing.
 func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams) (map[string]any, error) {
-	scope, err := s.records.WriteScope(ctx, params.TableID)
+	scope, err := s.imports.WriteScope(ctx, params.TableID)
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +520,7 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 			return row, true, nil
 		}
 	}
-	result, err := s.records.BulkValidate(ctx, params.TableID, records.BulkValidateInput{
+	result, err := s.imports.BulkValidate(ctx, params.TableID, records.BulkValidateInput{
 		Rows: next,
 		OnInvalid: func(index int, cause error) {
 			row := index
@@ -571,7 +566,7 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 // confirm writes every row in one transaction. A rejected row, a cancelled job
 // or a lost connection rolls the whole import back.
 func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParams) (map[string]any, error) {
-	scope, err := s.records.WriteScope(ctx, params.TableID)
+	scope, err := s.imports.WriteScope(ctx, params.TableID)
 	if err != nil {
 		return nil, err
 	}
@@ -591,7 +586,7 @@ func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParam
 		}
 		return row, true, nil
 	}
-	result, err := s.records.BulkCreate(ctx, params.TableID, records.BulkCreateInput{
+	result, err := s.imports.BulkCreate(ctx, params.TableID, records.BulkCreateInput{
 		Rows:   next,
 		Reason: "import",
 		Checkpoint: func(done int) error {

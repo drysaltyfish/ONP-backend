@@ -15,10 +15,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 )
 
-// FormatCSV is the import format of this milestone. xlsx (ticket 16) adds a
-// second value and shares everything below it.
-const FormatCSV = "csv"
-
 // bom is the UTF-8 byte order mark a spreadsheet application writes in front of
 // the header row. It is not part of the first header cell.
 const bom = "\ufeff"
@@ -63,7 +59,7 @@ func openSource(path string, fields []data.Field, mapping map[string]string, ign
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, errFileMissing()
 		}
-		return nil, fileError(err)
+		return nil, err
 	}
 	buffered := bufio.NewReader(file)
 	if mark, peekErr := buffered.Peek(len(bom)); peekErr == nil && string(mark) == bom {
@@ -160,7 +156,7 @@ func (s *csvSource) parseError(err error) error {
 	if errors.As(err, &parseErr) {
 		return errRowInvalid(s.row+1, parseErr.Error())
 	}
-	return errs.Internal(err)
+	return err
 }
 
 // cellValue converts one CSV cell into the value the field type normalizes.

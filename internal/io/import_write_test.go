@@ -44,7 +44,7 @@ func TestConfirmWritesEveryRowInOneTransaction(t *testing.T) {
 	}
 	// A suppressed operation is still history: the record-level endpoint reads
 	// the log regardless of the broadcast state.
-	history := h.do(http.MethodGet, "/v1/records/"+h.anyRecordID()+"/history", h.tenant.UserID, nil)
+	history := h.doAsUser(h.tenant.UserID, http.MethodGet, "/v1/records/"+h.anyRecordID()+"/history", nil)
 	if history.StatusCode != http.StatusOK {
 		t.Fatalf("record history status = %d (body %s)", history.StatusCode, readAll(t, history))
 	}
@@ -233,23 +233,23 @@ func TestImportDetailIsTenantAndTypeScoped(t *testing.T) {
 	job := jobOf(t, h.post(tableID, h.tenant.UserID, uploadRequest{file: csvOf("名称", "a"), dryRun: true}))
 	h.waitStatus(job.ID, h.tenant.UserID, jobs.StatusSucceeded)
 
-	res := h.do(http.MethodGet, "/v1/imports/"+job.ID, h.tenant.UserID, nil)
+	res := h.doAsUser(h.tenant.UserID, http.MethodGet, "/v1/imports/"+job.ID, nil)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("detail status = %d (body %s)", res.StatusCode, readAll(t, res))
 	}
 
-	missing := h.do(http.MethodGet, "/v1/imports/01JZZZZZZZZZZZZZZZZZZZZZZZ", h.tenant.UserID, nil)
+	missing := h.doAsUser(h.tenant.UserID, http.MethodGet, "/v1/imports/01JZZZZZZZZZZZZZZZZZZZZZZZ", nil)
 	if missing.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown detail status = %d, want 404", missing.StatusCode)
 	}
 
-	other, err := h.stack.Runtime.Jobs.Submit(h.ctx(h.tenant.UserID), jobs.SubmitInput{
+	other, err := h.stack.Runtime.Jobs.Submit(h.ctxAs(h.tenant.UserID), jobs.SubmitInput{
 		Type: jobs.KindExport, Params: map[string]any{"table_id": tableID},
 	})
 	if err != nil {
 		t.Fatalf("submit export job: %v", err)
 	}
-	wrongType := h.do(http.MethodGet, "/v1/imports/"+other.ID, h.tenant.UserID, nil)
+	wrongType := h.doAsUser(h.tenant.UserID, http.MethodGet, "/v1/imports/"+other.ID, nil)
 	if wrongType.StatusCode != http.StatusNotFound {
 		t.Fatalf("export detail through /imports status = %d, want 404", wrongType.StatusCode)
 	}

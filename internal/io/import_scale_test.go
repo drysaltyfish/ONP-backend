@@ -60,7 +60,7 @@ func TestCancelRollsBackARunningImport(t *testing.T) {
 	h.waitFor(job.ID, h.tenant.UserID, func(current jobs.Job) bool {
 		return current.Status == jobs.StatusRunning && current.Progress > 0
 	})
-	res := h.do(http.MethodPost, "/v1/jobs/"+job.ID+"/cancel", h.tenant.UserID, nil)
+	res := h.doAsUser(h.tenant.UserID, http.MethodPost, "/v1/jobs/"+job.ID+"/cancel", nil)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("cancel status = %d (body %s)", res.StatusCode, readAll(t, res))
 	}

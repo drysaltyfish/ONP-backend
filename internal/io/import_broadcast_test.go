@@ -141,3 +141,72 @@ func tryFrame(t *testing.T, conn *websocket.Conn, want string, window time.Durat
 	}
 	return nil, false
 }
+
+// TestWriteAfterImportDoesNotRaiseABroadcastGap is the regression of the summary
+// cursor: the frame of a bulk write represents the whole suppressed range, so the
+// next ordinary write must follow it immediately instead of looking like a hole
+// in the sequence (which would be buffered for one gap period and alerted).
+func TestWriteAfterImportDoesNotRaiseABroadcastGap(t *testing.T) {
+	h := newHarness(t)
+	tableID := h.tableID()
+	token := h.loginToken(h.tenant.UserID)
+	conn := h.dialCollab(tableID, token)
+	defer conn.Close()
+	if hello := readFrame(t, conn); hello["type"] != "hello" {
+		t.Fatalf("first frame = %v, want hello", hello)
+	}
+
+	const rows = 20
+	job := jobOf(t, h.post(tableID, h.tenant.UserID, uploadRequest{file: csvOf("名称,数量", numberedRows(rows, "1")...)}))
+	h.waitStatus(job.ID, h.tenant.UserID, jobs.StatusSucceeded)
+	// Two client-writable cells per row: the summary stands for seq 1..2*rows.
+	summary := readUntil(t, conn, "table_changed", 15*time.Second)
+	if summary["seq_to"] != float64(rows*2) {
+		t.Fatalf("seq_to = %v, want %d", summary["seq_to"], rows*2)
+	}
+
+	// One ordinary write right after the import.
+	res := h.do(http.MethodPost, "/v1/tables/"+tableID+"/records", map[string]any{
+		"data": map[string]any{h.name.FieldID: "after-the-import"},
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create record = %d %s", res.StatusCode, readAll(t, res))
+	}
+	// The gap flush waits DefaultGapFlush (one second); the frame has to arrive
+	// well before that, because it is delivered while the write is committed.
+	applied := readUntilWithin(t, conn, "op_applied", 800*time.Millisecond)
+	if applied["seq"] != float64(rows*2+1) {
+		t.Fatalf("op seq = %v, want %d", applied["seq"], rows*2+1)
+	}
+
+	// And the false gap alert never happens: give the gap timer more than its
+	// whole period before looking for it.
+	time.Sleep(1500 * time.Millisecond)
+	if got := h.countGapAlerts(); got != 0 {
+		t.Fatalf("the import raised %d collab.broadcast_gap alert(s)", got)
+	}
+}
+
+// readUntilWithin reads frames until one has the requested type, and fails when
+// the window closes first. Unlike readUntil the deadline is the socket deadline,
+// so a frame that arrives late is a failure rather than a pass.
+func readUntilWithin(t *testing.T, conn *websocket.Conn, want string, window time.Duration) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(window)
+	for {
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			t.Fatalf("set read deadline: %v", err)
+		}
+		_, payload, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s did not arrive within %s: %v", want, window, err)
+		}
+		var frame map[string]any
+		if err := json.Unmarshal(payload, &frame); err != nil {
+			t.Fatalf("decode frame: %v (%s)", err, payload)
+		}
+		if frame["type"] == want {
+			return frame
+		}
+	}
+}

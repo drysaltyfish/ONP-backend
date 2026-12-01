@@ -342,7 +342,7 @@ func (s *session) dispatch(payload []byte) {
 		return
 	}
 	switch probe.Type {
-	case FrameOp, FrameResume, FramePresence, FrameCursor:
+	case FrameOp, FrameResume, FramePresence, FrameCursor, FrameTextState:
 	default:
 		s.sendError(CodeValidation, "unknown frame type", "", map[string]any{"type": probe.Type})
 		return
@@ -382,6 +382,13 @@ func (s *session) dispatch(payload []byte) {
 			return
 		}
 		s.handleCursor(in)
+	case FrameTextState:
+		var in textStateFrame
+		if err := json.Unmarshal(payload, &in); err != nil {
+			s.sendError(CodeValidation, "invalid text_state frame", "", nil)
+			return
+		}
+		s.handleTextState(in)
 	}
 }
 

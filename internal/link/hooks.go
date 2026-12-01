@@ -54,6 +54,11 @@ func (v *FieldValidator) ValidateField(ctx context.Context, tx pgx.Tx, table dat
 			})
 		}
 		return validateRelationTarget(ctx, tx, table, input)
+	case fieldtype.Lookup:
+		// A lookup definition is bound to a relation field and to a target
+		// field. It is computed on read, so unlike a bidirectional relation it
+		// may change its property afterwards.
+		return validateLookupDefinition(ctx, tx, table, input)
 	default:
 		return nil
 	}

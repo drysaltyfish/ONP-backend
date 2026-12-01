@@ -65,7 +65,10 @@ func Install() error {
 		if installErr = RegisterFieldType(fieldtype.Default()); installErr != nil {
 			return
 		}
-		installErr = RegisterDuplexFieldType(fieldtype.Default())
+		if installErr = RegisterDuplexFieldType(fieldtype.Default()); installErr != nil {
+			return
+		}
+		installErr = RegisterLookupFieldType(fieldtype.Default())
 	})
 	return installErr
 }

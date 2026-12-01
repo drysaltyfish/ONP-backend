@@ -99,7 +99,7 @@ func TestDryRunReportsACellTheFileCannotExpress(t *testing.T) {
 // body on the upload endpoint is a client mistake, not an empty import.
 func TestImportRequiresTheUploadToBeMultipart(t *testing.T) {
 	h := newHarness(t)
-	res := h.do(http.MethodPost, "/v1/tables/"+h.tableID()+"/imports", h.tenant.UserID, map[string]any{"file": "x"})
+	res := h.doAsUser(h.tenant.UserID, http.MethodPost, "/v1/tables/"+h.tableID()+"/imports", map[string]any{"file": "x"})
 	if res.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want 422 (body %s)", res.StatusCode, readAll(t, res))
 	}

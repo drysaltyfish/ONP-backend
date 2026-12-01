@@ -84,9 +84,14 @@ type Runtime struct {
 	// Jobs is the asynchronous task framework (import, export, restore,
 	// reindex). Its worker pool is started by the composition root.
 	Jobs *jobs.Service
-	// Imports is the CSV import slice: the upload endpoint, the dry-run report
-	// and the single-transaction write, all on top of the job framework.
-	Imports *io.Service
+	// IO is the data in/out slice: the export pipeline and the CSV import
+	// (upload, dry-run report, single-transaction write). Both handlers are
+	// registered on Jobs, so the worker pool and the endpoints are always wired
+	// together.
+	IO *io.Service
+	// AuditExport is the asynchronous audit export endpoint; it shares the task
+	// framework and the audit slice's filter.
+	AuditExport *audit.AsyncExport
 	// Identity issues and validates sessions; callers need it for Bootstrap.
 	Identity *identity.Service
 	// Link is the relation repair task of ticket 02. The root composition runs it
@@ -257,14 +262,23 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
 		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
 	})
-
-	// The import slice reuses the record write path (BulkCreate/BulkValidate)
-	// and the job framework; it owns only the upload transport, the header
-	// mapping and the report artifact.
+	// The data in/out slice registers both job handlers itself: the export reads
+	// through the same pipeline the record list uses, the import reuses the
+	// record write path (BulkCreate/BulkValidate) and owns only the upload
+	// transport, the header mapping and the report artifact. The asynchronous
+	// audit export is installed on the task framework the same way.
 	ioSvc := io.New(io.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
-		Jobs: jobsSvc, Records: recordsSvc, Config: cfgSvc, Dir: d.ArtifactDir,
+		Pool: pool, Log: log, Clock: clk, IDs: ids,
+		Records: recordsSvc, Imports: recordsSvc, Query: querySvc, Views: viewsSvc,
+		Jobs: jobsSvc, Limits: cfgSvc.Limits(),
+		Config: cfgSvc, Audit: auditSvc, Dir: d.ArtifactDir,
 	})
+	auditExport := auditSvc.AsyncExport(jobsSvc)
+
+	// The table-level history restore runs on the job framework: the record
+	// slice queues the job and the handler below executes it (ticket 08).
+	recordsSvc.SetJobs(jobsSvc)
+	registerRestoreJob(jobsSvc, recordsSvc)
 
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
@@ -289,7 +303,8 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Notifications: notificationsSvc,
 		Collab:        collabSvc,
 		Jobs:          jobsSvc,
-		Imports:       ioSvc,
+		IO:            ioSvc,
+		AuditExport:   auditExport,
 		Identity:      ident,
 		Link:          linkRepair,
 		Bus:           bus,
@@ -326,7 +341,8 @@ func (r *Runtime) Routes() httpx.Routes {
 		r.Config.Routes,
 		r.Audit.Routes,
 		r.Jobs.Routes,
-		r.Imports.Routes,
+		r.IO.Routes,
+		r.AuditExport.Routes,
 	} {
 		routes = append(routes, source()...)
 	}

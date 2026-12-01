@@ -132,9 +132,32 @@ func TestValidateBindingForRole(t *testing.T) {
 		t.Fatalf("valid app binding rejected: %v", err)
 	}
 
+	// A view binding is the M2 level: it may only grant view actions and never
+	// carries a row predicate or field permissions (D2.6).
+	viewOnly := policy.Role{ID: "role3", Name: "viewer",
+		Permissions: policy.Permissions{policy.ResourceView: {policy.ActionRead}}}
 	view := base
-	view.ResourceType = "view"
-	requireCode(t, policy.ValidateBindingForRole(plain, view), "validation.unsupported_resource_type")
+	view.RoleID = "role3"
+	view.ResourceType = policy.BindView
+	view.ResourceID = "view1"
+	if err := policy.ValidateBindingForRole(viewOnly, view); err != nil {
+		t.Fatalf("view binding rejected: %v", err)
+	}
+
+	// The reader role also carries table and record actions, so it cannot be
+	// bound to a view: that would widen records through a view binding.
+	reader := policy.Role{ID: "role4", Name: "reader", Permissions: policy.Permissions{
+		policy.ResourceTable:  {policy.ActionRead},
+		policy.ResourceRecord: {policy.ActionRead},
+	}}
+	viewReader := view
+	viewReader.RoleID = "role4"
+	requireCode(t, policy.ValidateBindingForRole(reader, viewReader), "validation.permission_scope")
+
+	// A scoped role (row predicate or field permissions) never binds to a view.
+	viewScoped := view
+	viewScoped.RoleID = "role1"
+	requireCode(t, policy.ValidateBindingForRole(scoped, viewScoped), "validation.permission_scope")
 
 	dashboard := base
 	dashboard.ResourceType = "dashboard"

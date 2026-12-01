@@ -32,7 +32,7 @@ func TestMissingStagedUploadFailsTheJob(t *testing.T) {
 	tableID := h.tableID()
 	job := jobOf(t, h.post(tableID, h.tenant.UserID, uploadRequest{file: csvOf("名称", "a")}))
 	// Remove the staged file the way the 24h sweep would.
-	if _, err := h.stack.Pool.Exec(h.ctx(h.tenant.UserID),
+	if _, err := h.stack.Pool.Exec(h.ctxAs(h.tenant.UserID),
 		"UPDATE jobs SET params = params || jsonb_build_object('file_path', '/tmp/not-a-staged-file.csv') WHERE id=$1",
 		job.ID); err != nil {
 		t.Fatalf("rewrite job parameters: %v", err)

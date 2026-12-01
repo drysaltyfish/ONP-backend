@@ -79,7 +79,7 @@ func (sess *writeSession) createOne(ctx context.Context, writes map[string]any) 
 			Kind: OpCellWrite, After: value,
 		})
 	}
-	if !sess.bulk {
+	if sess.summary == nil {
 		// A bulk write audits itself once (import.submit/succeed/fail); the
 		// per-record entry would add one row per imported record and the
 		// operations log already carries the record-level history.

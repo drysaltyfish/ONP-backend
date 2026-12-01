@@ -95,6 +95,9 @@ func (s *Service) Aggregate(ctx context.Context, tableID string, req AggregateRe
 		return AggregateResult{}, err
 	}
 	cat := s.catalog(scope)
+	if err := s.resolveLookups(ctx, cat, req.Filter, scope.Desc.RowPredicate); err != nil {
+		return AggregateResult{}, err
+	}
 	compiled, err := cat.compileAggregate(req)
 	if err != nil {
 		return AggregateResult{}, err
@@ -335,7 +338,7 @@ func (c *catalog) aggregateField(fieldID string) (data.Field, error) {
 // to group or measure, so no aggregate may reference them.
 func computedField(t fieldtype.Type) bool {
 	switch t {
-	case fieldtype.Type("lookup"), fieldtype.Type("formula"):
+	case fieldtype.Lookup, fieldtype.Type("formula"):
 		return true
 	default:
 		return false

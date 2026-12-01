@@ -3,30 +3,18 @@ package io
 import (
 	"context"
 	"net/http"
+	"strings"
 
-	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 )
 
-// Routes describes the import endpoints. The upload is a bare handler: its body
-// is a multipart document, not a JSON value, so it is registered in
-// docs/agents/http-layer.md §2 and only its response goes through the adapter
-// path (httpx.JSON).
-func (s *Service) Routes() []httpx.Route {
-	return []httpx.Route{
-		httpx.Get("/tables/{table_id}/imports", httpx.Endpoint(s.handleList)),
-		httpx.Post("/tables/{table_id}/imports", s.handleSubmit).Multipart(ProtocolMaxUploadBytes),
-		httpx.Get("/imports/{import_id}", httpx.Endpoint(s.handleGet)),
-	}
-}
-
 // handleSubmit accepts one upload and queues the import job. Every rejection a
 // caller can provoke (format, mapping, size, row count) is answered here with
 // its own status code; only a valid file becomes a job.
-func (s *Service) handleSubmit(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleImportSubmit(w http.ResponseWriter, r *http.Request) {
 	job, err := s.Submit(r.Context(), httpx.PathParam(r, "table_id"), r)
 	if err != nil {
 		errs.LogWrite(r.Context(), s.log, w, r, err)
@@ -35,7 +23,7 @@ func (s *Service) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusAccepted, job)
 }
 
-func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+func (s *Service) handleImportList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	page, err := s.ListImports(r.Context(), r)
 	if err != nil {
 		return httpx.Result{}, err
@@ -43,7 +31,7 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Resu
 	return httpx.Result{Status: http.StatusOK, Body: page}, nil
 }
 
-func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+func (s *Service) handleImportGet(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	job, err := s.GetImport(r.Context(), httpx.PathParam(r, "import_id"))
 	if err != nil {
 		return httpx.Result{}, err
@@ -61,7 +49,7 @@ func (s *Service) ListImports(ctx context.Context, r *http.Request) (pagination.
 		return pagination.Page[jobs.Job]{}, err
 	}
 	tenantID := scope.Sub.TenantID
-	page, err := pagination.Offset(r, pageLimits{svc: s.config}, tenantID)
+	page, err := pagination.Offset(r, s.limits, tenantID)
 	if err != nil {
 		return pagination.Page[jobs.Job]{}, err
 	}
@@ -83,7 +71,7 @@ func (s *Service) GetImport(ctx context.Context, id string) (jobs.Job, error) {
 	if job.Type != jobs.KindImport {
 		return jobs.Job{}, errImportNotFound()
 	}
-	tableID := tableIDOf(job.Params)
+	tableID := strings.TrimSpace(stringParam(job.Params, paramTableID))
 	if tableID == "" {
 		return jobs.Job{}, errImportNotFound()
 	}
@@ -91,16 +79,4 @@ func (s *Service) GetImport(ctx context.Context, id string) (jobs.Job, error) {
 		return jobs.Job{}, errImportNotFound()
 	}
 	return job, nil
-}
-
-// pageLimits adapts the configuration limits to the pagination provider. A
-// slice built without a configuration service keeps the protocol maximum.
-type pageLimits struct{ svc *configsvc.Service }
-
-// PageLimit implements pagination.LimitProvider.
-func (p pageLimits) PageLimit(tenantID string) int {
-	if p.svc == nil || p.svc.Limits() == nil {
-		return 0
-	}
-	return p.svc.Limits().PageLimit(tenantID)
 }

@@ -11,8 +11,8 @@ import (
 
 // Routes describes the view endpoints. Every path is relative to the version
 // prefix, so several slices share the /tables prefix on the same router. The
-// form and sharing endpoints of the OpenAPI document are deliberately absent:
-// M1 answers 404 for them.
+// form endpoints of the OpenAPI document are still absent (ticket 11 answers
+// 404 for them); the sharing surface of ticket 10 is mounted here.
 func (s *Service) Routes() []httpx.Route {
 	return []httpx.Route{
 		httpx.Get("/tables/{table_id}/views", httpx.Endpoint(s.handleList)),
@@ -22,6 +22,11 @@ func (s *Service) Routes() []httpx.Route {
 		httpx.Delete("/views/{view_id}", httpx.Endpoint(s.handleDelete)),
 		httpx.Post("/views/{view_id}/duplicate", httpx.Endpoint(s.handleDuplicate)),
 		httpx.Get("/views/{view_id}/records", httpx.Endpoint(s.handleRecords)),
+		httpx.Get("/views/{view_id}/sharing", httpx.Endpoint(s.handleGetSharing)),
+		httpx.Patch("/views/{view_id}/sharing", httpx.Endpoint(s.handleUpdateSharing)),
+		httpx.Post("/views/{view_id}/sharing/tokens", httpx.Endpoint(s.handleCreateShareToken)),
+		httpx.Delete("/views/{view_id}/sharing/tokens/{token_id}", httpx.Endpoint(s.handleRevokeShareToken)),
+		httpx.Get("/shared/views/{token}/records", httpx.Endpoint(s.handleSharedRecords)),
 	}
 }
 

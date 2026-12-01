@@ -8,8 +8,31 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 )
 
-// Typed errors of the import surface. The codes are fixed by spec.md §6.2 and
-// by the OpenAPI document; handlers only render them.
+// --- export errors (ticket 15) ---
+
+// errField is the validation failure of one request member: the shared error
+// envelope with the offending field named in details.fields.
+func errField(field, reason string) *errs.Error {
+	return errs.Fields(reason, []map[string]any{errs.FieldError(field, reason)})
+}
+
+// errNotFound reports a resource of this slice that does not exist, belongs to
+// another tenant or is not the kind of task this endpoint serves.
+func errNotFound(resource string) *errs.Error {
+	return errs.NotFound(resource)
+}
+
+// errFieldForbidden reports a field selection the caller may not read. The
+// answer is the same whether the field does not exist or is unreadable, so the
+// error cannot be used to probe the schema.
+func errFieldForbidden(fields []string) *errs.Error {
+	sort.Strings(fields)
+	e := errs.New("field.forbidden", http.StatusForbidden, "field is not readable")
+	e.Details = map[string]any{"fields": fields}
+	return e
+}
+
+// --- import errors (ticket 14) ---
 
 // errFileExceeded reports an upload past limit.import_file_bytes. It is a 413
 // because the transport refused the size, not because the content is invalid.
@@ -39,7 +62,7 @@ func errMappingInvalid(message string, fields []map[string]any) *errs.Error {
 	return e
 }
 
-// errFormatUnsupported reports a format this milestone does not import.
+// errFormatUnsupported reports an import format this milestone does not read.
 func errFormatUnsupported(format string) *errs.Error {
 	e := errs.Invalid("format is not supported: " + format)
 	e.Details = map[string]any{"field": "format", "supported": []string{FormatCSV}}
@@ -67,7 +90,7 @@ func errRowColumn(row int, column string, reason string) *errs.Error {
 }
 
 // errImportNotFound is the canonical 404 of the import detail endpoint: an
-// unknown job, a foreign tenant's job and a job of another type are
+// unknown job, a foreign tenant job and a job of another type are
 // indistinguishable from outside.
 func errImportNotFound() *errs.Error {
 	return errs.New("job.not_found", http.StatusNotFound, "import not found")

@@ -157,35 +157,6 @@ type Publisher interface {
 	Publish(ctx context.Context, events []Event) error
 }
 
-// TableChanged is the one summary event of a bulk write. A bulk write commits
-// thousands of suppressed operations; replaying them cell by cell would make
-// every subscriber do the same work, so it publishes this frame instead and the
-// client reloads the affected table. SeqFrom and SeqTo bound the suppressed
-// range, which is what a client needs to tell "the table jumped" from "the
-// table changed again".
-type TableChanged struct {
-	// TenantID is the owning tenant. It is not part of the frame: a subscriber
-	// only ever receives frames of its own tenant's tables.
-	TenantID string
-	TableID  string
-	// Reason names the bulk write: "import" or "restore".
-	Reason string
-	// RecordsChanged is the number of records the write created.
-	RecordsChanged int
-	SeqFrom        int64
-	SeqTo          int64
-	ActorID        string
-	At             time.Time
-}
-
-// TableChangedPublisher delivers the summary frame of a bulk write. It is a
-// second, optional capability of a Publisher: a publisher that cannot express
-// the frame simply does not implement it and the bulk write commits without a
-// summary broadcast.
-type TableChangedPublisher interface {
-	PublishTableChanged(ctx context.Context, ev TableChanged) error
-}
-
 // NopPublisher is the default publisher until ticket 10 lands.
 type NopPublisher struct{}
 

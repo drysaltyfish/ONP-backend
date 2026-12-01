@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/crdt"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -69,6 +70,11 @@ type Deps struct {
 	// LimitsOverride is a test seam: when it reports a value the configsvc
 	// snapshot is bypassed for that tenant.
 	LimitsOverride func(tenantID string) (Limits, bool)
+	// TextCompactUpdates and TextCompactBytes override the CRDT compaction
+	// thresholds of spec D5.3 (200 deltas or 512 KiB). A test sets them small so
+	// compaction is observable without writing hundreds of operations.
+	TextCompactUpdates int
+	TextCompactBytes   int64
 }
 
 // Service is the collaboration channel.
@@ -90,6 +96,12 @@ type Service struct {
 	gapFlush  time.Duration
 	limitsFn  func(tenantID string) (Limits, bool)
 	upgrader  websocket.Upgrader
+
+	// textCompactUpdates and textCompactBytes are the delta-log thresholds of
+	// spec D5.3; textLocks serializes the documents of one cell.
+	textCompactUpdates int
+	textCompactBytes   int64
+	textLocks          [textLockShards]sync.Mutex
 
 	mu       sync.Mutex
 	hubs     map[string]*tableHub
@@ -143,11 +155,20 @@ func New(d Deps) *Service {
 	if gap <= 0 {
 		gap = DefaultGapFlush
 	}
+	textCompactUpdates := d.TextCompactUpdates
+	if textCompactUpdates <= 0 {
+		textCompactUpdates = crdt.DefaultCompactUpdates
+	}
+	textCompactBytes := d.TextCompactBytes
+	if textCompactBytes <= 0 {
+		textCompactBytes = crdt.DefaultCompactBytes
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		pool: d.Pool, log: log, clock: clk, ids: ids, config: d.Config, data: d.Tables,
 		record: d.Record, query: d.Query, auth: d.Auth, alert: alert,
 		heartbeat: heartbeat, idle: idle, gapFlush: gap, limitsFn: d.LimitsOverride,
+		textCompactUpdates: textCompactUpdates, textCompactBytes: textCompactBytes,
 		hubs:     map[string]*tableHub{},
 		sessions: map[string]*session{},
 		byTenant: map[string]int{},

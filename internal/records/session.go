@@ -49,11 +49,6 @@ type writeSession struct {
 	autoPool []int64
 
 	writable map[string]struct{}
-	// bulk marks a bulk write (import, table-level restore): its operations are
-	// inserted as suppressed and it writes no per-record audit entry, because a
-	// subscriber reloads the table from one summary frame instead of replaying
-	// every cell.
-	bulk bool
 	// seqFrom and seqTo are the first and last sequence the transaction
 	// allocated; the caller of a bulk write broadcasts them as the range the
 	// summary frame stands for.
@@ -65,6 +60,14 @@ type writeSession struct {
 	// relations is the prepared relation maintenance of this transaction (ticket
 	// 02 edge table); nil when the table has no relation field.
 	relations RelationMaintenance
+	// summary is set by a bulk write (import, table-level restore): the whole
+	// transaction speaks to the subscribers through one table_changed frame, so
+	// its operations are inserted as suppressed and no per-record audit entry is
+	// written. Nil means an ordinary write that broadcasts every operation.
+	summary *TableChangedEvent
+	// restorePoint is the replayed point of a restore, recorded in its audit
+	// entry so an operator can tell which point produced the write.
+	restorePoint *restorePoint
 }
 
 // runWrite executes fn inside one write transaction and commits it. Any error
@@ -116,8 +119,20 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 		sess = session
 		return session.commit(ctx)
 	})
+	if txErr != nil && (errors.Is(txErr, context.Canceled) || errors.Is(txErr, context.DeadlineExceeded)) {
+		// A cancelled request is not an internal failure: the transaction was
+		// rolled back because the caller (or the job that ran it) went away, and
+		// that reason has to survive to the caller.
+		return txErr
+	}
 	if _, err := db.One("record", Record{}, txErr); err != nil {
 		return err
+	}
+	if sess.summary != nil {
+		// A bulk write tells the subscribers once, through a summary frame; its
+		// per-cell operations were inserted as suppressed.
+		sess.publishSummary(ctx)
+		return nil
 	}
 	sess.broadcast(ctx)
 	return nil
@@ -179,21 +194,24 @@ func (sess *writeSession) addOp(op Operation) {
 	op.ActorID = sess.sub.UserID
 	op.RequestID = sess.requestID
 	op.Broadcast = BroadcastPending
-	if sess.bulk {
-		op.Broadcast = BroadcastSuppressed
-	}
 	op.At = sess.now
 	sess.ops = append(sess.ops, op)
 }
 
-// addAudit appends one audit entry to be written inside the transaction.
+// addAudit appends one record audit entry to be written inside the transaction.
 func (sess *writeSession) addAudit(action string, before, after any, recordID string) {
+	sess.addAuditResource("record", action, before, after, recordID)
+}
+
+// addAuditResource appends one audit entry whose resource type the caller
+// names: a restore reports the table it replayed, a record write the record.
+func (sess *writeSession) addAuditResource(resourceType, action string, before, after any, resourceID string) {
 	sess.audits = append(sess.audits, ports.AuditEvent{
 		TenantID:     sess.table.TenantID,
 		ActorID:      sess.sub.UserID,
 		Action:       action,
-		ResourceType: "record",
-		ResourceID:   recordID,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
 		Before:       before,
 		After:        after,
 		RequestID:    sess.requestID,
@@ -225,6 +243,13 @@ func (sess *writeSession) commit(ctx context.Context) error {
 			}
 			sess.seqFrom = start
 			sess.seqTo = seq
+		}
+	}
+	if sess.summary != nil {
+		// A suppressed bulk write is never replayed cell by cell, so its
+		// operations are stored with their final broadcast state up front.
+		for i := range sess.ops {
+			sess.ops[i].Broadcast = BroadcastSuppressed
 		}
 	}
 	if err := insertOperations(ctx, sess.tx, sess.ops); err != nil {
@@ -272,6 +297,35 @@ func (sess *writeSession) broadcast(ctx context.Context) {
 	if err := markBroadcast(bctx, sess.s.pool, sess.table.ID, seqs, status); err != nil {
 		sess.s.log.ErrorContext(bctx, "record broadcast state could not be stored",
 			"table_id", sess.table.ID, "status", status, "error", err)
+	}
+}
+
+// publishSummary delivers the summary frame of a committed bulk write. Like the
+// per-cell broadcast it runs after the commit and never changes the write
+// result: a failure is logged and alerted, and the client catches up on its next
+// read.
+func (sess *writeSession) publishSummary(ctx context.Context) {
+	publisher, ok := sess.s.publisher.(SummaryPublisher)
+	if !ok {
+		return
+	}
+	event := *sess.summary
+	if len(sess.ops) > 0 {
+		event.SeqFrom = sess.ops[0].Seq
+		event.SeqTo = sess.ops[len(sess.ops)-1].Seq
+	}
+	bctx := context.WithoutCancel(ctx)
+	if err := publisher.PublishTableChanged(bctx, event); err != nil {
+		sess.s.log.ErrorContext(bctx, "record summary broadcast failed",
+			"table_id", sess.table.ID, "reason", event.Reason,
+			"records_changed", event.RecordsChanged, "error", err)
+		sess.s.alert.Emit(bctx, ports.AlertEvent{
+			TenantID: sess.table.TenantID,
+			Level:    "error",
+			Source:   "records.broadcast",
+			Summary:  "a bulk write was committed but its summary frame was not broadcast",
+			Context:  map[string]any{"table_id": sess.table.ID, "reason": event.Reason},
+		})
 	}
 }
 

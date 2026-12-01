@@ -1449,35 +1449,154 @@ paths:
   /views/{view_id}/sharing:
     parameters:
       - $ref: '#/components/parameters/ViewId'
+    get:
+      tags: [views]
+      summary: 视图共享状态
+      x-milestone: true
+      x-pagination: none
+      responses:
+        '200':
+          description: 可见性与主体白名单
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ViewSharing' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      description: >-
+        visibility 为 public/personal/restricted；subjects 是 restricted 的主体白名单
+        （user/group）。个人视图的可见性规则不因白名单或任何绑定改变；非白名单调用者
+        读取 restricted 视图返回 403 view.forbidden。
     patch:
       tags: [views]
-      summary: 设置视图可见性
-      x-milestone: false
-      x-reason: M2 · F-VEW-006
+      summary: 设置视图可见性与主体白名单
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [visibility]
-              properties:
-                visibility: { type: string, enum: [public, personal, restricted] }
-                subjects:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      type: { type: string, enum: [user, group] }
-                      id: { type: string }
+            schema: { $ref: '#/components/schemas/ViewSharing' }
       responses:
         '200':
-          description: 更新后视图
+          description: 更新后共享状态
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/View' }
+              schema: { $ref: '#/components/schemas/ViewSharing' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        restricted 必须至少一个主体，主体必须属于本租户（跨租户与不存在同为 422，
+        不泄露存在性）；public/personal 清空白名单。变更写审计 view.share.update 并广播
+        authz.changed，使授权缓存立即失效。视图判定资源 ID 为 view_id（D2.6）。
+  /views/{view_id}/sharing/tokens:
+    parameters:
+      - $ref: '#/components/parameters/ViewId'
+    post:
+      tags: [views]
+      summary: 创建共享令牌
+      x-milestone: true
+      x-pagination: none
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expires_at: { type: string, format: date-time, description: '缺省 30 天；必须晚于当前时间' }
+      responses:
+        '201':
+          description: 令牌明文只在此响应出现一次
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  token: { type: string, description: '明文只返回一次；服务端只存 SHA-256 哈希' }
+                  expires_at: { type: string, format: date-time, nullable: true }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        令牌只解锁该视图的可见性与配置，不放宽记录/字段权限（D8.3）；撤销与过期在下一个
+        请求即时生效。创建写审计 view.share.token.create，明文不落库也不进审计。
+  /views/{view_id}/sharing/tokens/{token_id}:
+    parameters:
+      - $ref: '#/components/parameters/ViewId'
+      - name: token_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [views]
+      summary: 撤销共享令牌
+      x-milestone: true
+      x-pagination: none
+      responses:
+        '204': { description: 已撤销 }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      description: >-
+        撤销即时生效：下一个请求返回 403 view.share_token_invalid；重复撤销幂等。
+        写审计 view.share.token.revoke 并广播 authz.changed。
+  /shared/views/{token}/records:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [views]
+      summary: 用共享令牌按视图取数
+      x-milestone: true
+      x-pagination: both
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 记录列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Record' }
+                  total: { type: integer }
+                  next_cursor: { type: string }
+                  groups:
+                    type: array
+                    description: '分组视图的分组摘要；非分组视图不返回'
+                    items:
+                      type: object
+                      properties:
+                        field_id: { type: string }
+                        value: { nullable: true }
+                        key: { type: object, additionalProperties: true }
+                        count: { type: integer }
+                  groups_truncated: { type: boolean }
+                  warnings:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        field: { type: string }
+                        code: { type: string, example: view.field_deleted }
+                        message: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+      description: >-
+        需登录（无匿名读）：匿名请求 401。令牌不存在/撤销/过期或跨租户 → 403
+        view.share_token_invalid；无表读权限 → 403 perm.denied。令牌只解锁视图的可见性与
+        配置，记录与字段权限仍按调用者身份判定：行谓词、字段裁剪、分组摘要与
+        /v1/views/{id}/records 完全一致（D2.7/D8.3）。
   /apps/{app_id}/roles:
     parameters:
       - $ref: '#/components/parameters/AppId'
@@ -1768,14 +1887,13 @@ paths:
                   fields_omitted:
                     type: array
                     items: { type: string }
-  /tables/{table_id}/history:restore:
+  /records/{record_id}/history:restore:
     parameters:
-      - $ref: '#/components/parameters/TableId'
+      - $ref: '#/components/parameters/RecordId'
     post:
       tags: [comments]
-      summary: 恢复到指定时间点/操作序号（生成新写入）
-      x-milestone: false
-      x-reason: M2 · F-CLB-005
+      summary: 记录时间点恢复（同步，生成新写入）
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
@@ -1783,19 +1901,60 @@ paths:
           application/json:
             schema:
               type: object
+              description: 'to_seq 与 to_time 二选一；replay 取目标点之前每个字段最后一条 cell_write 的 after'
               properties:
-                to_seq: { type: integer }
+                to_seq: { type: integer, minimum: 1 }
+                to_time: { type: string, format: date-time }
+      responses:
+        '200':
+          description: '恢复后的记录；warnings 列出被跳过的字段（已删字段/不可写字段/必填字段被清空）'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Record'
+                  - type: object
+                    properties:
+                      warnings:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            code: { type: string }
+                            record_id: { type: string }
+                            field_id: { type: string }
+                            message: { type: string }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /tables/{table_id}/history:restore:
+    parameters:
+      - $ref: '#/components/parameters/TableId'
+    post:
+      tags: [comments]
+      summary: 表级恢复到指定时间点/操作序号（异步任务，生成新写入）
+      x-milestone: true
+      x-pagination: none
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: 'to_seq 与 to_time 二选一；record_ids 收窄到指定记录；影响记录数上限 10,000'
+              properties:
+                to_seq: { type: integer, minimum: 1 }
                 to_time: { type: string, format: date-time }
                 record_ids:
                   type: array
                   items: { type: string }
       responses:
-        '200':
-          description: 恢复结果
+        '202':
+          description: 已排队（type=table_restore；进度按记录数推进，取消整体回滚）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /notifications:
     get:
       tags: [notifications]
@@ -1981,10 +2140,17 @@ paths:
       - $ref: '#/components/parameters/TableId'
     post:
       tags: [io]
-      summary: 创建导出任务（csv/json/xlsx）
-      x-milestone: false
-      x-reason: M2 · F-IOF-002
+      summary: 创建导出任务（csv/json）
+      description: |
+        按视图或筛选异步导出。请求在提交前先解析并探测一行：格式非法、view_id 与
+        filter 同时出现、字段不可读、表或视图不可见都在请求线程内返回 4xx，不会留下
+        任务。导出沿用查询的行谓词、字段裁剪与视图 mask，因此文件只含调用者可读的
+        行与字段。产物由 GET /v1/artifacts/{artifact_id}/content 下载，超过 7 天返回
+        410 artifact.expired。JSON 保留存储形态（link 为目标记录 ID、用户为用户 ID、
+        单元格为存储值），CSV 表头用字段名。
+      x-milestone: true
       x-pagination: none
+      security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -1993,11 +2159,12 @@ paths:
               type: object
               required: [format]
               properties:
-                format: { type: string, enum: [csv, json, xlsx] }
-                view_id: { type: string }
+                format: { type: string, enum: [csv, json] }
+                view_id: { type: string, description: 视图导出源，与 filter 互斥 }
                 filter: { $ref: '#/components/schemas/Filter' }
                 fields:
                   type: array
+                  description: 只导出这些字段；不可读字段返回 403 field.forbidden
                   items: { type: string }
       responses:
         '202':
@@ -2005,6 +2172,32 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: 表或视图不存在（resource.not_found） }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    get:
+      tags: [io]
+      summary: 导出任务列表（按表，最新在前）
+      x-milestone: true
+      x-pagination: offset
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 导出任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Export' }
+                  total: { type: integer }
+        '404': { description: 表不存在或不可见（resource.not_found） }
   /exports/{export_id}:
     parameters:
       - name: export_id
@@ -2013,17 +2206,21 @@ paths:
         schema: { type: string }
     get:
       tags: [io]
-      summary: 导出任务详情（含下载地址）
-      x-milestone: false
-      x-reason: M2 · F-IOF-002
+      summary: 导出任务详情
+      description: |
+        返回任务状态与进度。产物可下载时给出 download_url（指向
+        /v1/artifacts/{artifact_id}/content）；产物超过 7 天后 download_url 为空，
+        下载端点返回 410 artifact.expired。
+      x-milestone: true
       x-pagination: none
+      security: [{ bearerAuth: [] }]
       responses:
         '200':
           description: 任务详情
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Job' }
-        '410': { description: 产物已过期 }
+              schema: { $ref: '#/components/schemas/Export' }
+        '404': { description: 任务不存在或不是导出任务（job.not_found） }
   /jobs/{job_id}:
     parameters:
       - name: job_id
@@ -3119,7 +3316,7 @@ paths:
         与查询相同的过滤条件，同步返回 UTF-8 CSV（首行表头，RFC 4180 转义，
         以 = + - @ 开头的单元格加单引号前缀防止公式注入）。上限 10 万行或
         64 MB，超出返回 422 limit.export_too_large；导出本身写一条审计。
-        异步导出 POST /admin/audit/exports 在 M1 不挂载，返回 404。
+        超出同步上限的导出走 POST /admin/audit/exports 异步任务。
       parameters:
         - name: actor_id
           in: query
@@ -3154,11 +3351,14 @@ paths:
   /admin/audit/exports:
     post:
       tags: [admin]
-      summary: 导出审计（异步任务，M1 未挂载）
-      x-milestone: false
-      x-reason: M2 · F-PLT-005
+      summary: 异步导出审计日志（202 + 任务）
+      description: |
+        复用任务框架（type=audit_export）与同步导出的同一套过滤条件，产物为 CSV，
+        由 GET /v1/artifacts/{artifact_id}/content 下载。过滤条件在提交时按调用者
+        身份定型（租户管理员只能导出本租户），同步端点 GET /admin/audit/export 保留。
+      x-milestone: true
       x-pagination: none
-      description: M1 不挂载该端点，路由返回 404；异步版随 M2 任务框架回归。
+      security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -3166,6 +3366,10 @@ paths:
             schema:
               type: object
               properties:
+                tenant_id: { type: string, description: 仅平台管理员可跨租户过滤 }
+                actor_id: { type: string }
+                resource_type: { type: string }
+                action: { type: string }
                 from: { type: string, format: date-time }
                 to: { type: string, format: date-time }
       responses:
@@ -3174,6 +3378,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /admin/alerts:
     get:
       tags: [admin]
@@ -3938,6 +4144,19 @@ components:
         version: { type: integer, description: '乐观锁版本；PATCH 携带不匹配的版本返回 409 view.version_conflict' }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    ViewSharing:
+      type: object
+      properties:
+        view_id: { type: string }
+        visibility: { type: string, enum: [public, personal, restricted] }
+        subjects:
+          type: array
+          description: 'restricted 的主体白名单；public/personal 为空'
+          items:
+            type: object
+            properties:
+              type: { type: string, enum: [user, group] }
+              id: { type: string }
     FormConfig:
       type: object
       properties:
@@ -4045,6 +4264,31 @@ components:
         finished_at: { type: string, format: date-time, nullable: true }
         expires_at: { type: string, format: date-time }
         download_url: { type: string, nullable: true }
+    Export:
+      type: object
+      description: |
+        一个导出任务的投影：状态、进度与可下载产物。download_url 只在产物仍可下载时
+        出现（7 天窗口内），过期后为空且下载端点返回 410 artifact.expired。
+      required: [id, format, status, progress, rows, created_at, expires_at]
+      properties:
+        id: { type: string }
+        format: { type: string, enum: [csv, json] }
+        status: { type: string, enum: [pending, running, succeeded, failed, cancelled, expired] }
+        progress: { type: integer, minimum: 0, maximum: 100 }
+        phase: { type: string }
+        rows: { type: integer, minimum: 0, description: 已写入产物的记录数 }
+        download_url:
+          type: string
+          description: 产物下载路径（/v1/artifacts/{artifact_id}/content）
+        error:
+          type: object
+          nullable: true
+          properties:
+            code: { type: string }
+            message: { type: string }
+        created_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date-time }
     FormSubmission:
       type: object
       required: [data]

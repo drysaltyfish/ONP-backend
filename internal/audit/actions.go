@@ -185,6 +185,14 @@ func DefaultRegistry() *Registry {
 		// read event names the row it flipped.
 		ActionSpec{Name: "comment.mention", ResourceType: "comment", Fields: []string{"table_id", "record_id", "principal_type", "principal_id", "notified"}},
 		ActionSpec{Name: "notification.read", ResourceType: "notification", Fields: []string{"kind"}},
+		// M2 ticket 08 appends the history restore action here. A restore always
+		// acts on a table (a record restore is a replay of one of its rows), so the
+		// resource is the table and the summary names the replayed target and the
+		// number of records and fields it changed.
+		ActionSpec{Name: "history.restore", ResourceType: "table", Fields: []string{
+			"table_id", "record_id", "scope", "target_seq", "target_time",
+			"records_changed", "fields_changed", "warning_count", "fields", "version",
+		}},
 		// The job framework writes its events from background workers and the
 		// maintenance sweep, which have no request context, so every job action
 		// accepts a tenantless event.
@@ -205,5 +213,11 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "import.cancel", ResourceType: "import", AllowSystem: true, Fields: []string{"table_id", "rows"}},
 		ActionSpec{Name: "audit.export", ResourceType: "audit", AllowSystem: true, Fields: []string{"filters", "rows", "bytes"}},
 		ActionSpec{Name: "audit.purge", ResourceType: "audit", AllowSystem: true, Fields: []string{"retention_days", "deleted", "batches"}},
+		// M2 ticket 10 appends the view sharing actions here. The summary keeps
+		// the visibility, the whitelist and the token id, never a token secret:
+		// "token" is a sensitive key and only the hash is stored anyway.
+		ActionSpec{Name: "view.share.update", ResourceType: "view", Fields: []string{"visibility", "subjects"}},
+		ActionSpec{Name: "view.share.token.create", ResourceType: "view", Fields: []string{"token_id", "expires_at"}},
+		ActionSpec{Name: "view.share.token.revoke", ResourceType: "view", Fields: []string{"token_id"}},
 	)
 }

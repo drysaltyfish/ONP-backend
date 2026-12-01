@@ -3,16 +3,19 @@ package io_test
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
-	stdio "io"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
@@ -24,57 +27,274 @@ import (
 // TestMain starts the embedded PostgreSQL the package shares.
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-// harness is the assembled application of one test plus the seeded table every
-// import case imports into: a required text column, a number column and a free
-// text column.
+// offsetClock is the clock of an export test: it follows real time, so the
+// token bucket of the rate limiter refills while the test polls, and it carries
+// an offset so a retention test travels seven days into the future in one step.
+type offsetClock struct {
+	mu     sync.Mutex
+	offset time.Duration
+}
+
+func (c *offsetClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Now().UTC().Add(c.offset)
+}
+
+// Advance moves the clock forward for the rest of the test.
+func (c *offsetClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.offset += d
+}
+
+// harness is the assembled application of one data-in/out test: a movable clock
+// (the artifact retention is time based), an artifact directory of the test's
+// own and the job worker pool started so a submitted export or import actually
+// runs. The import half additionally carries the fixture table every import case
+// writes into; the export half creates its own tables per case.
 type harness struct {
 	t      *testing.T
 	stack  *testutil.Stack
 	tenant *testutil.TenantRef
-	table  *testutil.TableRef
-	name   *testutil.FieldRef
-	qty    *testutil.FieldRef
-	note   *testutil.FieldRef
-	flag   *testutil.FieldRef
+	clk    *offsetClock
 	dir    string
+
+	// The import fixture: a required text column, a number column, a free text
+	// column and a checkbox. It is materialized on the first tableID call, so a
+	// test that never imports pays nothing for it.
+	table *testutil.TableRef
+	name  *testutil.FieldRef
+	qty   *testutil.FieldRef
+	note  *testutil.FieldRef
+	flag  *testutil.FieldRef
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
-	// app.Build resolves the artifact root from Deps, then ARTIFACT_DIR.
+	// app.Build resolves the artifact root from Deps and then ARTIFACT_DIR, so
+	// the test publishes the environment value before the stack is built.
 	t.Setenv("ARTIFACT_DIR", dir)
-	stack := testutil.NewStack(t)
-	// The composition root starts the worker pool in production; the test stack
-	// leaves that to the test so a job is never claimed before it is asserted on.
+	clk := &offsetClock{}
+	stack := testutil.NewStackWith(t, testutil.StackOptions{Clock: clk})
 	ctx, cancel := context.WithCancel(context.Background())
 	stack.Runtime.Jobs.Start(ctx)
 	t.Cleanup(cancel)
 	tenant := stack.Seed().Tenant()
 	table := tenant.App().NewTable()
-	h := &harness{
-		t: t, stack: stack, tenant: tenant, table: table, dir: dir,
-		name: table.Field(testutil.FieldSpec{Name: "名称", Type: fieldtype.Text, Required: true}),
-		qty:  table.Field(testutil.FieldSpec{Name: "数量", Type: fieldtype.Number}),
-		note: table.Field(testutil.FieldSpec{Name: "备注", Type: fieldtype.Text}),
-		flag: table.Field(testutil.FieldSpec{Name: "已确认", Type: fieldtype.Checkbox}),
+	return &harness{
+		t: t, stack: stack, tenant: tenant, clk: clk, dir: dir,
+		table: table,
+		name:  table.Field(testutil.FieldSpec{Name: "名称", Type: fieldtype.Text, Required: true}),
+		qty:   table.Field(testutil.FieldSpec{Name: "数量", Type: fieldtype.Number}),
+		note:  table.Field(testutil.FieldSpec{Name: "备注", Type: fieldtype.Text}),
+		flag:  table.Field(testutil.FieldSpec{Name: "已确认", Type: fieldtype.Checkbox}),
 	}
-	return h
 }
 
-// tableID materializes the table and returns its id.
+// ctx is a service context of the seeded tenant administrator.
+func (h *harness) ctx() context.Context {
+	ctx := reqctx.WithTenantID(context.Background(), h.tenant.TenantID)
+	return reqctx.WithUserID(ctx, h.tenant.UserID)
+}
+
+// fields returns the materialized fields of a table keyed by name.
+func (h *harness) fields(tableID string) map[string]data.Field {
+	h.t.Helper()
+	listed, err := h.stack.Runtime.Data.ListFields(h.ctx(), tableID)
+	if err != nil {
+		h.t.Fatalf("list fields of table %s: %v", tableID, err)
+	}
+	out := make(map[string]data.Field, len(listed))
+	for _, field := range listed {
+		out[field.Name] = field
+	}
+	return out
+}
+
+// exportStatus is the decoded body of GET /v1/exports/{export_id}.
+type exportStatus struct {
+	ID          string `json:"id"`
+	Format      string `json:"format"`
+	Status      string `json:"status"`
+	Progress    int    `json:"progress"`
+	Phase       string `json:"phase"`
+	Rows        int64  `json:"rows"`
+	DownloadURL string `json:"download_url"`
+	Error       *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// apiError is the canonical error envelope.
+type apiError struct {
+	Error struct {
+		Code    string         `json:"code"`
+		Message string         `json:"message"`
+		Details map[string]any `json:"details"`
+	} `json:"error"`
+}
+
+func (h *harness) do(method, path string, body any) *http.Response {
+	h.t.Helper()
+	return h.doAs(h.tenant.TenantID, h.tenant.UserID, method, path, body)
+}
+
+// doAs sends one request as an explicit principal.
+func (h *harness) doAs(tenantID, userID, method, path string, body any) *http.Response {
+	h.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			h.t.Fatalf("encode body: %v", err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, h.stack.Server.URL+path, reader)
+	if err != nil {
+		h.t.Fatalf("build request: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if tenantID != "" {
+		req.Header.Set(testutil.HeaderTenant, tenantID+":"+userID)
+	}
+	res, err := h.stack.Client().Do(req)
+	if err != nil {
+		h.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return res
+}
+
+func readAll(t *testing.T, res *http.Response) []byte {
+	t.Helper()
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	return body
+}
+
+func decodeJSON(t *testing.T, res *http.Response, out any) {
+	t.Helper()
+	body := readAll(t, res)
+	if err := json.Unmarshal(body, out); err != nil {
+		t.Fatalf("decode json (%s): %v", body, err)
+	}
+}
+
+func decodeError(t *testing.T, res *http.Response) apiError {
+	t.Helper()
+	body := readAll(t, res)
+	var envelope apiError
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("decode error (%s): %v", body, err)
+	}
+	return envelope
+}
+
+// submit creates one export job of the seeded table and returns the 202 body.
+func (h *harness) submit(tableID string, body map[string]any) exportStatus {
+	h.t.Helper()
+	res := h.do(http.MethodPost, "/v1/tables/"+tableID+"/exports", body)
+	if res.StatusCode != http.StatusAccepted {
+		h.t.Fatalf("submit export = %d %s, want 202", res.StatusCode, readAll(h.t, res))
+	}
+	var job exportStatus
+	decodeJSON(h.t, res, &job)
+	if job.ID == "" {
+		h.t.Fatal("submit export returned no job id")
+	}
+	return job
+}
+
+// wait polls the export status until it reaches a terminal state.
+func (h *harness) wait(id string) exportStatus {
+	h.t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	var last exportStatus
+	for time.Now().Before(deadline) {
+		res := h.do(http.MethodGet, "/v1/exports/"+id, nil)
+		if res.StatusCode == http.StatusTooManyRequests {
+			// The stack rate-limits one user per second; polling is the test's
+			// own traffic, so it backs off instead of failing.
+			res.Body.Close()
+			time.Sleep(120 * time.Millisecond)
+			continue
+		}
+		if res.StatusCode != http.StatusOK {
+			h.t.Fatalf("get export %s = %d %s", id, res.StatusCode, readAll(h.t, res))
+		}
+		var current exportStatus
+		decodeJSON(h.t, res, &current)
+		last = current
+		switch current.Status {
+		case "succeeded", "failed", "cancelled", "expired":
+			return current
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	h.t.Fatalf("export %s did not finish: status=%s progress=%d phase=%s", id, last.Status, last.Progress, last.Phase)
+	return last
+}
+
+// download fetches an artifact by its download URL and returns the status and
+// the body.
+func (h *harness) download(url string) (int, []byte) {
+	h.t.Helper()
+	res := h.do(http.MethodGet, url, nil)
+	return res.StatusCode, readAll(h.t, res)
+}
+
+// downloadCSV fetches the artifact of a finished export and parses it.
+func (h *harness) downloadCSV(status exportStatus) [][]string {
+	h.t.Helper()
+	if status.DownloadURL == "" {
+		h.t.Fatalf("export %s reported no download url: %+v", status.ID, status)
+	}
+	code, body := h.download(status.DownloadURL)
+	if code != http.StatusOK {
+		h.t.Fatalf("download %s = %d %s", status.DownloadURL, code, body)
+	}
+	parsed, err := csv.NewReader(bytes.NewReader(body)).ReadAll()
+	if err != nil {
+		h.t.Fatalf("parse csv: %v", err)
+	}
+	return parsed
+}
+
+// columnIndex maps a CSV header to its column position.
+func columnIndex(t *testing.T, header []string, name string) int {
+	t.Helper()
+	for index, cell := range header {
+		if cell == name {
+			return index
+		}
+	}
+	t.Fatalf("csv header %v has no column %q", header, name)
+	return -1
+}
+
+// --- import half of the harness (ticket 14) ---
+
+// tableID materializes the import fixture table and returns its id.
 func (h *harness) tableID() string {
 	h.t.Helper()
 	return h.table.TableID()
 }
 
-// ctx is the service context of one seeded or ad-hoc principal.
-func (h *harness) ctx(userID string) context.Context {
+// ctxAs is the service context of one explicit principal of the seeded tenant.
+func (h *harness) ctxAs(userID string) context.Context {
 	ctx := reqctx.WithTenantID(context.Background(), h.tenant.TenantID)
 	return reqctx.WithUserID(ctx, userID)
 }
 
-// request is one upload request under construction.
+// uploadRequest is one import upload under construction.
 type uploadRequest struct {
 	filename             string
 	file                 string
@@ -82,7 +302,7 @@ type uploadRequest struct {
 	mapping              map[string]string
 	dryRun               bool
 	ignoreUnknownHeaders bool
-	// omit lets a case prove a form field really is optional.
+	// omitFormat lets a case prove the format form field really is optional.
 	omitFormat bool
 }
 
@@ -99,7 +319,7 @@ func (h *harness) post(tableID, userID string, in uploadRequest) *http.Response 
 	if err != nil {
 		h.t.Fatalf("create file part: %v", err)
 	}
-	if _, err := stdio.WriteString(part, in.file); err != nil {
+	if _, err := io.WriteString(part, in.file); err != nil {
 		h.t.Fatalf("write file part: %v", err)
 	}
 	if !in.omitFormat {
@@ -151,64 +371,14 @@ func (h *harness) auth(req *http.Request, userID string) {
 	req.Header.Set(testutil.HeaderTenant, h.tenant.TenantID+":"+userID)
 }
 
-// do sends one authenticated JSON request.
-func (h *harness) do(method, path, userID string, payload any) *http.Response {
+// doAsUser sends one authenticated request as an explicit principal of the
+// seeded tenant. The shared do/doAs pair always acts as the administrator.
+func (h *harness) doAsUser(userID, method, path string, payload any) *http.Response {
 	h.t.Helper()
-	var body stdio.Reader
-	if payload != nil {
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			h.t.Fatalf("marshal payload: %v", err)
-		}
-		body = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequest(method, h.stack.Server.URL+path, body)
-	if err != nil {
-		h.t.Fatalf("build request: %v", err)
-	}
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	h.auth(req, userID)
-	res, err := h.stack.Client().Do(req)
-	if err != nil {
-		h.t.Fatalf("%s %s: %v", method, path, err)
-	}
-	return res
+	return h.doAs(h.tenant.TenantID, userID, method, path, payload)
 }
 
-// readAll consumes one response body.
-func readAll(t *testing.T, res *http.Response) []byte {
-	t.Helper()
-	defer res.Body.Close()
-	raw, err := stdio.ReadAll(res.Body)
-	if err != nil {
-		t.Fatalf("read body: %v", err)
-	}
-	return raw
-}
-
-// apiError is the canonical error envelope.
-type apiError struct {
-	Error struct {
-		Code    string         `json:"code"`
-		Message string         `json:"message"`
-		Details map[string]any `json:"details"`
-	} `json:"error"`
-}
-
-// decodeError reads one error response.
-func decodeError(t *testing.T, res *http.Response) apiError {
-	t.Helper()
-	raw := readAll(t, res)
-	var envelope apiError
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		t.Fatalf("decode error envelope: %v (body %s)", err, raw)
-	}
-	return envelope
-}
-
-// jobOf decodes a job from one response.
+// jobOf decodes a job from one accepted submission.
 func jobOf(t *testing.T, res *http.Response) jobs.Job {
 	t.Helper()
 	if res.StatusCode != http.StatusAccepted {
@@ -222,13 +392,13 @@ func jobOf(t *testing.T, res *http.Response) jobs.Job {
 	return job
 }
 
-// waitFor polls one job through the API until the predicate holds.
+// waitFor polls one job through the service until the predicate holds.
 func (h *harness) waitFor(id, userID string, predicate func(jobs.Job) bool) jobs.Job {
 	h.t.Helper()
 	deadline := time.Now().Add(120 * time.Second)
 	var last jobs.Job
 	for time.Now().Before(deadline) {
-		job, err := h.stack.Runtime.Jobs.Get(h.ctx(userID), id)
+		job, err := h.stack.Runtime.Jobs.Get(h.ctxAs(userID), id)
 		if err != nil {
 			h.t.Fatalf("get job %s: %v", id, err)
 		}
@@ -264,14 +434,14 @@ func (h *harness) artifact(job jobs.Job, userID string) string {
 	if job.DownloadURL == "" {
 		h.t.Fatalf("job %s produced no artifact", job.ID)
 	}
-	res := h.do(http.MethodGet, job.DownloadURL, userID, nil)
+	res := h.doAsUser(userID, http.MethodGet, job.DownloadURL, nil)
 	if res.StatusCode != http.StatusOK {
 		h.t.Fatalf("download artifact: %d %s", res.StatusCode, readAll(h.t, res))
 	}
 	return string(readAll(h.t, res))
 }
 
-// anyRecordID returns one active record id of the seeded table.
+// anyRecordID returns one active record id of the import fixture table.
 func (h *harness) anyRecordID() string {
 	h.t.Helper()
 	var id string
@@ -283,7 +453,30 @@ func (h *harness) anyRecordID() string {
 	return id
 }
 
-// countStatus counts the operations of the seeded table in one broadcast state.
+// countRecords counts the active records of the import fixture table.
+func (h *harness) countRecords() int {
+	h.t.Helper()
+	var total int
+	if err := h.stack.Pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM records WHERE table_id=$1 AND deleted_at IS NULL", h.tableID()).Scan(&total); err != nil {
+		h.t.Fatalf("count records: %v", err)
+	}
+	return total
+}
+
+// countOperations counts the operations log rows of the import fixture table.
+func (h *harness) countOperations() int {
+	h.t.Helper()
+	var total int
+	if err := h.stack.Pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM operations WHERE table_id=$1", h.tableID()).Scan(&total); err != nil {
+		h.t.Fatalf("count operations: %v", err)
+	}
+	return total
+}
+
+// countStatus counts the operations of the import fixture table in one
+// broadcast state.
 func (h *harness) countStatus(status string) int {
 	h.t.Helper()
 	var total int
@@ -293,6 +486,17 @@ func (h *harness) countStatus(status string) int {
 		h.t.Fatalf("count %s operations: %v", status, err)
 	}
 	return total
+}
+
+// tableSeq reads the current sequence of the import fixture table.
+func (h *harness) tableSeq() int64 {
+	h.t.Helper()
+	var seq int64
+	if err := h.stack.Pool.QueryRow(context.Background(),
+		"SELECT seq FROM tables WHERE id=$1", h.tableID()).Scan(&seq); err != nil {
+		h.t.Fatalf("read table seq: %v", err)
+	}
+	return seq
 }
 
 // countJobs counts the import jobs of the seeded tenant.
@@ -313,10 +517,10 @@ type jobPage struct {
 	Total int        `json:"total"`
 }
 
-// listImports reads one page of the import list.
+// listImports reads one page of the import list as the administrator.
 func (h *harness) listImports(tableID, query string) jobPage {
 	h.t.Helper()
-	res := h.do(http.MethodGet, "/v1/tables/"+tableID+"/imports"+query, h.tenant.UserID, nil)
+	res := h.do(http.MethodGet, "/v1/tables/"+tableID+"/imports"+query, nil)
 	if res.StatusCode != http.StatusOK {
 		h.t.Fatalf("list imports: %d %s", res.StatusCode, readAll(h.t, res))
 	}
@@ -325,39 +529,6 @@ func (h *harness) listImports(tableID, query string) jobPage {
 		h.t.Fatalf("decode page: %v", err)
 	}
 	return page
-}
-
-// countRecords counts the active records of the seeded table.
-func (h *harness) countRecords() int {
-	h.t.Helper()
-	var total int
-	if err := h.stack.Pool.QueryRow(context.Background(),
-		"SELECT count(*) FROM records WHERE table_id=$1 AND deleted_at IS NULL", h.tableID()).Scan(&total); err != nil {
-		h.t.Fatalf("count records: %v", err)
-	}
-	return total
-}
-
-// countOperations counts the operations log rows of the seeded table.
-func (h *harness) countOperations() int {
-	h.t.Helper()
-	var total int
-	if err := h.stack.Pool.QueryRow(context.Background(),
-		"SELECT count(*) FROM operations WHERE table_id=$1", h.tableID()).Scan(&total); err != nil {
-		h.t.Fatalf("count operations: %v", err)
-	}
-	return total
-}
-
-// tableSeq reads the current table sequence.
-func (h *harness) tableSeq() int64 {
-	h.t.Helper()
-	var seq int64
-	if err := h.stack.Pool.QueryRow(context.Background(),
-		"SELECT seq FROM tables WHERE id=$1", h.tableID()).Scan(&seq); err != nil {
-		h.t.Fatalf("read table seq: %v", err)
-	}
-	return seq
 }
 
 // setLimit overrides one tenant limit through the configuration service, which
@@ -388,10 +559,11 @@ func (h *harness) newUser(username string) string {
 	return id
 }
 
-// grantRole creates one app role and binds it to a user on the seeded table.
+// grantRole creates one app role and binds it to a user on the import fixture
+// table.
 func (h *harness) grantRole(userID string, permissions map[string][]string, predicate, fieldPerms map[string]any) {
 	h.t.Helper()
-	ctx := h.ctx(h.tenant.UserID)
+	ctx := h.ctxAs(h.tenant.UserID)
 	in := policy.RoleInput{Name: "import-" + userID, Permissions: permissions}
 	if predicate != nil {
 		raw, err := json.Marshal(predicate)
@@ -458,11 +630,25 @@ func csvOf(header string, rows ...string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// numberedRows renders n data rows of one two-column file.
+// numberedRows renders n two-column data rows of one file.
 func numberedRows(n int, qty string) []string {
 	rows := make([]string, 0, n)
 	for i := 1; i <= n; i++ {
 		rows = append(rows, fmt.Sprintf("name-%d,%s", i, qty))
 	}
 	return rows
+}
+
+// countGapAlerts counts the collaboration gap alerts recorded so far. The hub
+// emits an unregistered source, so the audit sink stores it as unclassified and
+// the summary is the stable thing to look for.
+func (h *harness) countGapAlerts() int {
+	h.t.Helper()
+	var total int
+	if err := h.stack.Pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM alerts WHERE summary LIKE $1",
+		"%not delivered to subscribers%").Scan(&total); err != nil {
+		h.t.Fatalf("count gap alerts: %v", err)
+	}
+	return total
 }

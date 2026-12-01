@@ -116,6 +116,10 @@ func (s *Service) BulkCreate(ctx context.Context, tableID string, in BulkCreateI
 		batch = DefaultBulkBatch
 	}
 	var out BulkCreateResult
+	// The session is kept outside the transaction closure so the summary frame
+	// can be published after the commit, exactly like the per-cell broadcast of
+	// an ordinary write.
+	var sess *writeSession
 	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		locked, err := s.tables.LockTable(ctx, tx, sub.TenantID, tableID)
 		if err != nil {
@@ -129,10 +133,11 @@ func (s *Service) BulkCreate(ctx context.Context, tableID string, in BulkCreateI
 		for _, fieldID := range desc.WritableFields {
 			writable[fieldID] = struct{}{}
 		}
-		sess := &writeSession{
+		sess = &writeSession{
 			s: s, tx: tx, table: locked, set: newFieldSet(fields), sub: sub, desc: desc,
 			now: s.now(), requestID: reqctx.RequestID(ctx), writable: writable,
-			fieldCheck: check, relations: relations, bulk: true,
+			fieldCheck: check, relations: relations,
+			summary: &TableChangedEvent{TableID: locked.ID, Reason: in.Reason},
 		}
 		index := 0
 		for {
@@ -164,6 +169,7 @@ func (s *Service) BulkCreate(ctx context.Context, tableID string, in BulkCreateI
 		if in.Audit != nil {
 			sess.audits = append(sess.audits, *in.Audit)
 		}
+		sess.summary.RecordsChanged = index
 		if err := sess.commit(ctx); err != nil {
 			return err
 		}
@@ -173,33 +179,8 @@ func (s *Service) BulkCreate(ctx context.Context, tableID string, in BulkCreateI
 	if _, err := db.One("record", Record{}, txErr); err != nil {
 		return BulkCreateResult{}, err
 	}
-	s.publishTableChanged(ctx, TableChanged{
-		TenantID: table.TenantID, TableID: table.ID, Reason: in.Reason, RecordsChanged: out.Created,
-		SeqFrom: out.SeqFrom, SeqTo: out.SeqTo, ActorID: sub.UserID, At: s.now(),
-	})
+	sess.publishSummary(ctx)
 	return out, nil
-}
-
-// publishTableChanged delivers the summary frame of a committed bulk write. A
-// failure never rolls the committed rows back: the client catches up through
-// resume, exactly like a failed per-operation broadcast.
-func (s *Service) publishTableChanged(ctx context.Context, ev TableChanged) {
-	publisher, ok := s.publisher.(TableChangedPublisher)
-	if !ok || ev.RecordsChanged == 0 {
-		return
-	}
-	bctx := context.WithoutCancel(ctx)
-	if err := publisher.PublishTableChanged(bctx, ev); err != nil {
-		s.log.ErrorContext(bctx, "bulk write summary frame was not broadcast",
-			"table_id", ev.TableID, "seq_from", ev.SeqFrom, "seq_to", ev.SeqTo, "error", err)
-		s.alert.Emit(bctx, ports.AlertEvent{
-			TenantID: ev.TenantID, Level: "error", Source: "records.bulk_broadcast",
-			Summary: "a bulk write was committed but its summary frame was not broadcast",
-			Context: map[string]any{
-				"table_id": ev.TableID, "seq_from": ev.SeqFrom, "seq_to": ev.SeqTo,
-			},
-		})
-	}
 }
 
 // BulkValidateInput is one bulk dry run: every row is checked exactly like a

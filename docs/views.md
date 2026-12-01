@@ -14,13 +14,19 @@
 | DELETE | `/v1/views/{id}` | `view:manage` | 软删除；保留至少一个活跃视图 |
 | POST | `/v1/views/{id}/duplicate` | `view:manage` | 复制为独立配置 |
 | GET | `/v1/views/{id}/records` | `view:read` + `record:read` | 按视图取数；分组视图额外返回 `groups` |
+| GET | `/v1/views/{id}/sharing` | `view:manage` | 可见性与主体白名单 |
+| PATCH | `/v1/views/{id}/sharing` | `view:manage` | 设置可见性与主体白名单（10 号票） |
+| POST | `/v1/views/{id}/sharing/tokens` | `view:manage` | 创建共享令牌（明文只返回一次） |
+| DELETE | `/v1/views/{id}/sharing/tokens/{token_id}` | `view:manage` | 撤销共享令牌（即时失效） |
+| GET | `/v1/shared/views/{token}/records` | 登录 + `view:read` + 记录/字段权限 | 用令牌按视图取数 |
 
-`/views/{id}/form` 与 `/views/{id}/sharing` 仍**不挂载**（404）：表单配置端点属 11 号票、
-共享与视图级权限属 10 号票。本票只保证它们要用的配置小节能被保存。
+`/views/{id}/form` 仍**不挂载**（404）：表单配置端点属 11 号票。共享与视图级权限见下文
+「共享与视图级权限」。
 
-视图动作由应用/表绑定继承：判定用的资源是无状态的
-`policy.Resource{Type: view, TableID: <表>}`，因此 `table:manage` 与 `view:manage`
-在系统角色上的既有映射直接生效。
+视图动作由应用/表/视图绑定继承。视图判定的资源是
+`policy.Resource{Type: view, ID: <view_id>, TableID: <表>, ViewID: <view_id>}`（D2.6）：
+应用与表绑定按各自层级覆盖，视图绑定只覆盖它指名的那一个视图；创建与列表没有具体视图，
+资源不带 `ViewID`，因此视图绑定不能授予「建视图」。
 
 ## 类型矩阵
 
@@ -44,7 +50,7 @@
 | `id` / `tenant_id` / `table_id` | ULID；跨租户或已删除的行一律 404 |
 | `name` | 表内活跃视图名唯一（`lower(name)`，迁移 0009） |
 | `type` | `grid` / `kanban` / `calendar` / `gantt` / `form` |
-| `visibility` | `public` / `personal`（`restricted` 属 10 号票） |
+| `visibility` | `public` / `personal` / `restricted`（创建时只接受前两种，`restricted` 由共享端点设置） |
 | `created_by` | 个人视图的可见性判据 |
 | `config` | jsonb：`filter`、`sort`、`group`、`fields`、`row_height`、`date_field`、`start_field`、`end_field`、`form` |
 | `version` | 乐观锁；PATCH 携带不匹配版本返回 409 |
@@ -114,6 +120,52 @@
   不返回 `next_cursor`（键集游标不携带分组维度，不会交给客户端一个用不了的游标）。
 - 分组字段对调用者不可读 → 403 `field.forbidden`。
 
+## 共享与视图级权限（10）
+
+### 可见性矩阵
+
+| `visibility` | 谁可见 | 列表 | 直连 | 绑定能否改变 |
+|---|---|---|---|---|
+| `public` | 对表有 `view:read` 的调用者 | 出现 | 200 | 不需要 |
+| `personal` | 仅创建者 | 只对创建者出现 | 非创建者 404 | **不能**（白名单与视图绑定都不改变） |
+| `restricted` | 创建者 + `view_subjects` 白名单（user/group） | 只对可见者出现 | 非白名单 403 `view.forbidden` | 视图绑定只授予 `view:read`/`view:manage`，不改变可见性 |
+
+- 创建时 `visibility` 只接受 `public`/`personal`；`restricted` 通过
+  `PATCH /views/{id}/sharing` 设置，且**必须至少一个主体**（否则 422 `validation.invalid`，
+  `details.fields[].field=subjects`）。
+- 主体类型 `user`/`group`，必须属于本租户：不存在与跨租户给出**同一答案**（422，
+  不泄露存在性）。`public`/`personal` 会清空白名单。
+- 白名单里的组按当前成员生效（`group_members`）；成员变化走既有 `authz.changed` 使缓存失效。
+- 共享变更写审计 `view.share.update` 并广播 `authz.changed`；**不递增** `views.version`
+  （共享不是配置编辑，在途 PATCH 不会无故 409）。
+- 降级：视图引用的主体被删除后，`restricted` 退化为「仅创建者可见」（创建者恒可见）。
+
+### 视图级绑定（`BindView`）
+
+- 绑定资源类型新增 `view`（`POST /v1/apps/{app_id}/role-bindings` 的 `resource_type=view`）。
+- 角色在视图绑定上**只能声明 `view` 家族**，且不能带行谓词/字段权限；否则 422
+  `validation.permission_scope`。即使库里有历史数据，求值层也只让视图绑定贡献
+  `view:read`/`view:manage`（`grantAllows`/`DescribeGrants` 双保险）。
+- `manage` 蕴含 `read`；撤销绑定后**下一个请求**即 403 `perm.denied`（`authz.changed` +
+  进程内授权缓存失效，无缓存窗口）。
+- 视图绑定不放宽记录权限：`GET /views/{id}/records` 仍要求 `record:read`，行谓词与字段裁剪
+  不变。
+
+### 共享令牌
+
+- `POST /views/{id}/sharing/tokens`：随机 32 字节（base64url 43 字符），**只存 SHA-256**；
+  明文只在 201 响应出现一次（`{id, token, expires_at}`）。`expires_at` 缺省 30 天，
+  过去时间 422 `validation.invalid`。
+- `DELETE /views/{id}/sharing/tokens/{token_id}`：写 `revoked_at`，幂等；未知/跨租户 404。
+- `GET /shared/views/{token}/records`：
+  1. 匿名 → 401（路由要求登录，无匿名读）。
+  2. 令牌不存在/撤销/过期/跨租户 → 403 `view.share_token_invalid`（同一答案，不做存在性预言）。
+  3. 仍要求调用者 `view:read`；取数走与 `/views/{id}/records` **完全相同**的管线：行谓词、
+     字段裁剪、分组摘要、分页一致；无记录读权限 → 403 `perm.denied`。
+  4. 令牌**只解锁视图的可见性与配置**：restricted/personal 视图可被令牌读到，但记录与字段
+     权限不会因此放宽（D8.3）。
+- 撤销/过期即时生效：每个共享请求都查令牌行，没有授权缓存窗口。
+
 ## 降级（warnings）
 
 视图配置引用的字段被删除或类型改变后，取数**不失败**，而是降级并给出 `warnings[]`：
@@ -168,11 +220,15 @@
 
 | 状态 | code | 场景 |
 |---|---|---|
-| 404 | `resource.not_found` | 跨租户、已删除的视图/表、他人的个人视图、未挂载的表单/共享端点 |
+| 404 | `resource.not_found` | 跨租户、已删除的视图/表、他人的个人视图、未挂载的表单端点、未知/跨租户令牌 id |
+| 401 | `auth.token_missing` | 匿名访问 `/shared/views/{token}/records` |
 | 403 | `perm.denied` | 缺少 `view:read`/`view:manage`/`record:read` |
+| 403 | `view.forbidden` | restricted 视图对非白名单主体 |
+| 403 | `view.share_token_invalid` | 共享令牌不存在/撤销/过期/跨租户 |
 | 403 | `field.forbidden` | 视图筛选/排序/分组引用调用者不可读字段 |
 | 422 | `validation.view_type_unsupported` | 类型不在 `grid/kanban/calendar/gantt/form` |
-| 422 | `validation.view_visibility_unsupported` | `restricted`（10 号票） |
+| 422 | `validation.view_visibility_unsupported` | 创建时传 `restricted`（改用共享端点） |
+| 422 | `validation.permission_scope` | 视图绑定携带行谓词/字段权限或非 `view` 家族权限 |
 | 422 | `validation.invalid` | DSL/排序/字段列表/列宽/行高/未知小节/分组与类型小节违规 |
 | 422 | `pagination.cursor_unsupported` | 分组视图携带 `cursor` |
 | 409 | `view.last_view` | 删除最后一个活跃视图 |
@@ -204,6 +260,9 @@ dataSvc.SetHooks(viewsSvc.Hooks()) // 默认视图 + 重排联动，必须在开
   可能使计数与当页行短暂不一致（行谓词与可读性始终一致）。
 - 记录负载是 JSON 对象，字段顺序由 `config.fields` 表达，响应里不重复发送顺序信息。
 - 视图配置只有 PATCH，没有「重置为默认」；客户端可发送完整小节覆盖。
-- 共享、表单端点、视图级权限、视图配置协同分别为 10/11/12 号票；本票只保证配置与取数不挡路。
+- 表单端点、视图配置协同分别为 11/12 号票；共享与视图级权限见「共享与视图级权限」。
+- restricted 视图的管理操作同样要求可见：非白名单的 `view:manage` 持有者看不到该视图，
+  因而也不能改它的共享（只有创建者与白名单主体可以）；个人视图的管理仍只归创建者。
+- 共享令牌没有「列出已签发令牌」的端点：撤销需要创建响应里的 `id`；令牌到期后仍保留行。
 - 取数额外开销是两次主键/索引查询（视图行 + 表行）与一次字段列表查询；分组视图再加一次
   聚合（与 03 的基准同路径），不含行扫描。
