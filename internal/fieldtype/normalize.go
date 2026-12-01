@@ -12,6 +12,13 @@ import (
 const (
 	// MaxMembers bounds a multi-value user cell.
 	MaxMembers = 1000
+	// MaxNumberDigits bounds the decimal digits of one number cell. The number
+	// field is indexed by casting data->>key to numeric and a filter compares
+	// canonical decimals; a value of forty thousand digits would make both
+	// unbounded, and the cast rejects it in the database as a 500 instead of a
+	// 422. 38 is the widest exact decimal the data layer declares, so anything
+	// the API accepts is storable and indexable by construction.
+	MaxNumberDigits = 38
 	// MaxPhoneLength bounds a phone value.
 	MaxPhoneLength = 32
 	// MaxURLLength bounds a hyperlink value.
@@ -53,6 +60,17 @@ func normalizeNumber(raw any, ctx ValueContext) (any, error) {
 	}
 	if int64(decimalPlaces(canonical)) > precision {
 		return nil, valueError(Number, "must have at most "+strconv.FormatInt(precision, 10)+" decimal places")
+	}
+	// The digit cap is enforced here, in the type's own normalizer, so an
+	// over-long value is rejected as a 422 before it can reach the numeric cast
+	// of the index. A field may tighten the default; it may not raise it.
+	digits := int64(decimalDigits(canonical))
+	limit := int64(MaxNumberDigits)
+	if configured, ok := NumberOf(ctx.Property["max_digits"]); ok && configured > 0 && configured < limit {
+		limit = configured
+	}
+	if digits > limit {
+		return nil, valueError(Number, "must have at most "+strconv.FormatInt(limit, 10)+" digits")
 	}
 	if minimum, ok := ctx.Property["min"].(string); ok && compareDecimals(canonical, minimum) < 0 {
 		return nil, valueError(Number, "must be greater than or equal to "+minimum)

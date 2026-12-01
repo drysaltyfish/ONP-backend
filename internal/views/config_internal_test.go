@@ -16,6 +16,11 @@ func field(id string, position int) data.Field {
 
 func width(value int) *int { return &value }
 
+// testRegistry is the declaration set these unit tests validate against. The
+// view helpers take it from the service in production; the rules under test
+// are the M1 declarations.
+func testRegistry() *fieldtype.Registry { return fieldtype.M1() }
+
 // TestApplySectionsReplacesPresentSections pins the PATCH semantics of the
 // configuration: a present section replaces the stored one as a whole, an
 // absent one is untouched and an explicit null clears it.
@@ -112,7 +117,7 @@ func TestApplySectionsDecodesEverySection(t *testing.T) {
 // TestValidateConfigNormalizes checks the defaults and the field-list rules.
 func TestValidateConfigNormalizes(t *testing.T) {
 	fields := []data.Field{field("a", 0), field("b", 1)}
-	cfg, err := validateConfig(fields, TypeGrid, Config{})
+	cfg, err := validateConfig(fields, TypeGrid, Config{}, testRegistry())
 	if err != nil {
 		t.Fatalf("empty config: %v", err)
 	}
@@ -120,16 +125,16 @@ func TestValidateConfigNormalizes(t *testing.T) {
 		t.Fatalf("default row height = %q", cfg.RowHeight)
 	}
 
-	if _, err := validateConfig(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a"}, {Field: "a"}}}); err == nil {
+	if _, err := validateConfig(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a"}, {Field: "a"}}}, testRegistry()); err == nil {
 		t.Fatalf("a duplicate field must be refused")
 	}
-	if _, err := validateConfig(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "unknown"}}}); err == nil {
+	if _, err := validateConfig(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "unknown"}}}, testRegistry()); err == nil {
 		t.Fatalf("a field outside the table must be refused")
 	}
-	if _, err := validateConfig(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a", Width: width(1)}}}); err == nil {
+	if _, err := validateConfig(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a", Width: width(1)}}}, testRegistry()); err == nil {
 		t.Fatalf("a column width below the minimum must be refused")
 	}
-	if _, err := validateConfig(fields, TypeGrid, Config{RowHeight: "huge"}); err == nil {
+	if _, err := validateConfig(fields, TypeGrid, Config{RowHeight: "huge"}, testRegistry()); err == nil {
 		t.Fatalf("an unsupported row height must be refused")
 	}
 }
@@ -143,7 +148,7 @@ func TestRewriteFieldOrderKeepsDisplaySettings(t *testing.T) {
 		{Field: "b", Hidden: true, Width: width(200)},
 		{Field: "gone", Hidden: true},
 		{Field: "a"},
-	}})
+	}}, testRegistry())
 	got := make([]string, 0, len(cfg.Fields))
 	for _, entry := range cfg.Fields {
 		got = append(got, entry.Field)
@@ -175,7 +180,7 @@ func TestEffectiveReadBuildsTheMaskAndWarnings(t *testing.T) {
 		Sort:      []query.SortKey{{Field: "gone", Direction: "asc"}, {Field: "b", Direction: "desc"}},
 		Fields:    []FieldSetting{{Field: "a", Hidden: true}, {Field: "gone"}},
 		RowHeight: RowHeightShort,
-	})
+	}, testRegistry())
 	if plan.Filter != nil {
 		t.Fatalf("a filter over a deleted field must be dropped: %v", plan.Filter)
 	}
@@ -193,14 +198,14 @@ func TestEffectiveReadBuildsTheMaskAndWarnings(t *testing.T) {
 	}
 
 	// An unlisted field stays visible; no warning without a deletion.
-	plan = EffectiveRead(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a"}}})
+	plan = EffectiveRead(fields, TypeGrid, Config{Fields: []FieldSetting{{Field: "a"}}}, testRegistry())
 	if len(plan.Mask) != 2 || len(plan.Warnings) != 0 {
 		t.Fatalf("mask = %v, warnings = %v", plan.Mask, plan.Warnings)
 	}
 
 	// An empty field list means every field is visible (non-nil empty slice
 	// when the table has no field at all).
-	empty := EffectiveRead(nil, TypeGrid, Config{})
+	empty := EffectiveRead(nil, TypeGrid, Config{}, testRegistry())
 	if empty.Mask == nil || len(empty.Mask) != 0 {
 		t.Fatalf("empty project = %v", empty.Mask)
 	}

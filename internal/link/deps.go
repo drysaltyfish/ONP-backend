@@ -17,7 +17,9 @@ type TargetResolver interface {
 
 // Deps is the composition input of the link slice.
 type Deps struct {
-	// Registry is the field type registry; it defaults to fieldtype.Default().
+	// Registry is the field type registry. It is required: the relation value
+	// shapes are read from the same declarations the data layer normalizes
+	// with, so there is no process-wide fallback (ticket 06).
 	Registry *fieldtype.Registry
 	// Targets resolves the target table read scope (row predicate and readable
 	// fields) of the calling user. *records.Service implements it.
@@ -31,10 +33,6 @@ type Deps struct {
 	IDs idgen.Generator
 }
 
-// registryOf returns the configured registry or the process one.
-func (d Deps) registryOf() *fieldtype.Registry {
-	if d.Registry != nil {
-		return d.Registry
-	}
-	return fieldtype.Default()
-}
+// registryOf returns the configured registry, or panics during composition
+// when the caller forgot it.
+func (d Deps) registryOf() *fieldtype.Registry { return fieldtype.Require(d.Registry) }

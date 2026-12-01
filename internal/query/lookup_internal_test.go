@@ -22,7 +22,7 @@ func lookupFixtureCatalog(targetType fieldtype.Type) *catalog {
 		data.Field{ID: lookup, Name: "customer name", Type: fieldtype.Lookup,
 			Property: map[string]any{"link_field_id": relation, "target_field_id": target}},
 	)
-	cat := newCatalog(fields)
+	cat := newTestCatalog(fields)
 	cat.tableID = fid(80)
 	cat.tenantID = fid(81)
 	cat.lookups = map[string]lookupTarget{
