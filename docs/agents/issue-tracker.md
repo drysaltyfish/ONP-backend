@@ -30,7 +30,8 @@
    - 长期有效的工程约定 → `AGENTS.md` 或 `docs/agents/*.md`
 3. 删除之前，先把「最终约定」沉淀到上述位置；不要为了保留历史而留下 `.scratch/` 里的草稿。
 4. `.scratch/` 不入库，所以清理不会产生 git 历史噪音，也不需要额外的「归档」目录。
-5. **里程碑最后一步**：该 milestone 的最后一个 feature 完成后，先跑 `make milestone-check`（spec / harness ratchet / conventions / history / vet），再按 `docs/agents/git-history.md` 的清单线性化历史，并保留 `pre-flatten/<date>` 备份与 `docs/retro/` 留档。
+5. **里程碑文档同步**：按 `docs/agents/documentation.md` 更新 README / ARCHITECTURE / CHANGELOG / 验收记录等；没有变化的项在留档里注明“无变化”。
+6. **里程碑最后一步**：先跑 `make milestone-check`（spec / harness ratchet / conventions / history / vet），再按 `docs/agents/git-history.md` 的清单线性化历史，并保留 `pre-flatten/<date>` 备份与 `docs/retro/` 留档。
 
 ## Wayfinding 操作
 
