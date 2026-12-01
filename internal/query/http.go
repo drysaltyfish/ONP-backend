@@ -20,6 +20,7 @@ func (s *Service) Routes() []httpx.Route {
 		httpx.Get("/tables/{table_id}/records", httpx.Endpoint(s.handleList)),
 		httpx.Post("/tables/{table_id}/records:query", httpx.Endpoint(s.handleQuery)),
 		httpx.Post("/tables/{table_id}/records:aggregate", httpx.Endpoint(s.handleAggregate)),
+		httpx.Get("/tables/{table_id}/records:search", httpx.Endpoint(s.handleSearch)),
 		httpx.Get("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleGetRecord)),
 	}
 }

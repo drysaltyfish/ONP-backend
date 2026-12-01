@@ -14,9 +14,10 @@ import (
 type ValueType string
 
 const (
-	TypeInt  ValueType = "int"
-	TypeBool ValueType = "bool"
-	TypeEnum ValueType = "enum"
+	TypeInt    ValueType = "int"
+	TypeBool   ValueType = "bool"
+	TypeEnum   ValueType = "enum"
+	TypeString ValueType = "string"
 )
 
 // Configuration keys with dedicated limits logic. The limits service and the
@@ -57,6 +58,14 @@ const (
 	// the job framework. Their names are owned by that package.
 	KeyJobsWorkers           = jobs.KeyWorkers
 	KeyJobsTenantConcurrency = jobs.KeyTenantConcurrency
+
+	// KeySearchModel is the token space the full-table search index of one tenant
+	// was built with (M2 ticket 17, spec D7.3). It is a runtime fact, not a knob:
+	// the reindex job writes it, and the search service compares it with the
+	// model of the running process to decide between "search" and "rebuild
+	// required". The value is the versioned token space string
+	// "<tokenizer>+dict/<hash>+rules/<version>".
+	KeySearchModel = "search.model"
 )
 
 // FeatureKey is the configuration key behind a feature switch.
@@ -127,6 +136,11 @@ func NewRegistry() *Registry {
 		{Key: KeyHistoryRetentionDays, Type: TypeInt, Default: int64(180), Min: 1, Max: 3_650, TenantOverridable: true},
 		{Key: KeyRequestTimeout, Type: TypeInt, Default: int64(30), Min: 1, Max: 300},
 		{Key: KeyAppCreatePolicy, Type: TypeEnum, Default: "all_members", Enum: []string{"all_members", "tenant_admins"}, TenantOverridable: true},
+		// The stored search model is per tenant: the index rows of one tenant are
+		// rebuilt by that tenant's reindex job, and a platform-level value could
+		// not describe a tenant halfway through a rebuild. An empty value means
+		// "never needed a rebuild" (see migration 0018).
+		{Key: KeySearchModel, Type: TypeString, Default: "", TenantOverridable: true},
 	}
 	features := []string{"ai", "workflow", "dashboard", "public_form", "spreadsheet_io"}
 	for _, name := range features {
@@ -181,6 +195,12 @@ func (r *Registry) Normalize(key string, raw any) (any, *errs.Error) {
 			}
 		}
 		return nil, invalidValue(key, "value must be one of "+joinEnum(spec.Enum))
+	case TypeString:
+		v, ok := raw.(string)
+		if !ok {
+			return nil, invalidValue(key, "value must be a string")
+		}
+		return v, nil
 	case TypeInt:
 		n, ok := asInt64(raw)
 		if !ok {

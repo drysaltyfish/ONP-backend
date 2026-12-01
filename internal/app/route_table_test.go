@@ -20,6 +20,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
+	"github.com/bitnp/onp-backend/internal/search"
 	"github.com/bitnp/onp-backend/internal/views"
 )
 
@@ -43,6 +44,7 @@ func routeTable(t *testing.T) httpx.Routes {
 		Config:        new(configsvc.Service),
 		Audit:         new(audit.Service),
 		Jobs:          new(jobs.Service),
+		Search:        new(search.Service),
 		IO:            new(io.Service),
 		// The asynchronous audit export is its own endpoint set so the audit
 		// slice keeps the job framework optional; the table still describes it.
@@ -101,6 +103,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /tables/{table_id}/fields",
 		"GET /tables/{table_id}/history",
 		"GET /tables/{table_id}/records",
+		"GET /tables/{table_id}/records:search",
 		"GET /tables/{table_id}/records/{record_id}",
 		"GET /tables/{table_id}/views",
 		"GET /tenants",
@@ -128,6 +131,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"POST /admin/alerts/{alert_id}:ack",
 		"POST /admin/audit/exports",
 		"POST /admin/config:rollback",
+		"POST /admin/search:reindex",
 		"POST /apps",
 		"POST /apps/{app_id}/restore",
 		"POST /apps/{app_id}/role-bindings",
