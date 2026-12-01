@@ -2,15 +2,12 @@ package io
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/cellform"
 	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/fieldtype"
-	"github.com/bitnp/onp-backend/internal/link"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/xuri/excelize/v2"
@@ -121,7 +118,11 @@ func newXlsxStyles(book *excelize.File) (xlsxStyles, error) {
 func (e *xlsxEncoder) row(columns []data.Field, record records.Record) error {
 	cells := make([]any, len(columns))
 	for index, field := range columns {
-		cells[index] = e.cell(field, record.Data[field.ID])
+		cell, err := e.cell(field, record.Data[field.ID])
+		if err != nil {
+			return err
+		}
+		cells[index] = cell
 	}
 	e.measure(cells)
 	if e.started {
@@ -192,113 +193,29 @@ func (e *xlsxEncoder) writeRow(cells []any) error {
 	return nil
 }
 
-// cell renders one stored value as the cell of the file. Numbers are numeric
-// cells, dates and date-times are date cells with their own format, and only a
-// text cell carries text - which is why a text value such as 00123 keeps its
-// leading zeros.
-func (e *xlsxEncoder) cell(field data.Field, value any) any {
-	switch typed := value.(type) {
+// cell renders one stored value as the cell of the file. The wire form of the
+// cell decides the native type: a number is a numeric cell, a date is a date cell
+// with its own display format, and everything else - including a text value such
+// as 00123, which is why it keeps its leading zeros - is a cell of that type.
+func (e *xlsxEncoder) cell(field data.Field, value any) (any, error) {
+	wire, err := cellform.ToWire(field, value, cellform.FormatXLSX)
+	if err != nil {
+		return nil, errs.Internal(fmt.Errorf("encode xlsx: %w", err))
+	}
+	switch typed := wire.(type) {
 	case nil:
-		return nil
-	case link.Summary:
-		// The read pipeline expands a link into a summary; the file carries the
-		// stored target id, like the CSV and JSON exports.
-		return typed.ID
-	case bool:
-		return typed
-	case []any:
-		parts := make([]string, len(typed))
-		for index, item := range typed {
-			parts[index] = csvCell(field, item)
+		return nil, nil
+	case cellform.DateTime:
+		style := e.styles.datetime
+		if typed.DateOnly {
+			style = e.styles.date
 		}
-		return strings.Join(parts, ",")
-	case string:
-		return e.textCell(field, typed)
-	}
-	// A number or a date that reached the file as a typed Go value (an
-	// auto-number counter, a derived cell) is still a native cell.
-	switch fieldtype.Default().Kind(field.Type) {
-	case fieldtype.KindDecimal, fieldtype.KindInteger:
-		return numericCell(value)
-	case fieldtype.KindTimestamp:
-		if at, ok := value.(time.Time); ok {
-			return excelize.Cell{Value: at.UTC(), StyleID: e.styles.datetime}
-		}
-	}
-	return csvCell(field, value)
-}
-
-// textCell renders a text value, or the native cell of a typed field.
-func (e *xlsxEncoder) textCell(field data.Field, text string) any {
-	if text == "" {
-		return nil
-	}
-	switch fieldtype.Default().Kind(field.Type) {
-	case fieldtype.KindDecimal, fieldtype.KindInteger:
-		return numericValue(text)
-	case fieldtype.KindDate:
-		if at, layout, ok := parseDateText(text); ok {
-			style := e.styles.datetime
-			if layout == "date" && !isDateTimeField(field) {
-				style = e.styles.date
-			}
-			return excelize.Cell{Value: at, StyleID: style}
-		}
-	case fieldtype.KindTimestamp:
-		if at, layout, ok := parseDateText(text); ok {
-			style := e.styles.datetime
-			if layout == "date" {
-				style = e.styles.date
-			}
-			return excelize.Cell{Value: at, StyleID: style}
-		}
-	}
-	return text
-}
-
-// numericValue renders a canonical decimal as a numeric cell. An integer is an
-// int64 so its digits reach the cell untouched; anything else is a float64,
-// which is the precision a spreadsheet holds anyway.
-func numericValue(text string) any {
-	if !strings.ContainsAny(text, ".eE") {
-		if parsed, err := strconv.ParseInt(text, 10, 64); err == nil {
-			return parsed
-		}
-	}
-	if parsed, err := strconv.ParseFloat(text, 64); err == nil {
-		return parsed
-	}
-	// A value the sheet cannot hold as a number stays text instead of being
-	// rounded away.
-	return text
-}
-
-// numericCell renders a number another reader already typed.
-func numericCell(value any) any {
-	switch typed := value.(type) {
-	case int:
-		return int64(typed)
-	case int64, float64:
-		return typed
-	case json.Number:
-		return numericValue(typed.String())
+		return excelize.Cell{Value: typed.At, StyleID: style}, nil
+	case bool, int64, float64, string:
+		return typed, nil
 	default:
-		return numericValue(fmt.Sprint(typed))
+		return nil, errs.Internal(fmt.Errorf("encode xlsx: %T is not a cell", wire))
 	}
-}
-
-// parseDateText parses a stored date or date-time. The second result is the
-// kind of the parsed value: a date-only or a date-time cell.
-func parseDateText(text string) (time.Time, string, bool) {
-	for _, layout := range []string{fieldtype.TimestampLayout, fieldtype.DateLayout, time.RFC3339, "2006-01-02 15:04:05"} {
-		if at, err := time.Parse(layout, text); err == nil {
-			if layout == fieldtype.DateLayout {
-				return at.UTC(), "date", true
-			}
-			return at.UTC(), "datetime", true
-		}
-	}
-	return time.Time{}, "", false
 }
 
 // measure widens the column widths with one row of the sample window.
