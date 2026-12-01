@@ -14,6 +14,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/jackc/pgx/v5"
 )
@@ -88,7 +89,7 @@ func (s *Service) Search(ctx context.Context, tableID string, in SearchQuery) (S
 			[]map[string]any{errs.FieldError("limit", "must be a positive integer")})
 	}
 	if limit > searchMaxLimit {
-		return SearchResult{}, errPageSizeExceeded(limit, searchMaxLimit)
+		return SearchResult{}, pagination.PageSizeExceeded(limit, searchMaxLimit)
 	}
 	cat := s.catalog(scope)
 	selection, err := s.selection(cat, in.Fields)

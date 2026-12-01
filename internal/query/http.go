@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
@@ -26,7 +27,7 @@ func (s *Service) Routes() []httpx.Route {
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	both, err := pagination.ForBoth(r, s.limitProvider(), reqctx.TenantID(r.Context()))
+	both, err := pagination.ForBoth(r, configsvc.PageLimitProvider(s.config), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -44,7 +45,7 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) (httpx.Res
 	if err := httpx.Decode(w, r, &body); err != nil {
 		return httpx.Result{}, err
 	}
-	both, err := pagination.ForBoth(r, s.limitProvider(), reqctx.TenantID(r.Context()))
+	both, err := pagination.ForBoth(r, configsvc.PageLimitProvider(s.config), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -201,13 +202,4 @@ func fieldsParam(r *http.Request) []string {
 		return nil
 	}
 	return out
-}
-
-// limitProvider adapts the injected page-size provider to the pagination
-// entry points.
-func (s *Service) limitProvider() pagination.LimitProvider {
-	if s.config == nil {
-		return nil
-	}
-	return s.config
 }

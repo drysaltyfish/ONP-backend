@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/events"
@@ -481,7 +482,7 @@ func (s *Service) handleRevokeShareToken(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Service) handleSharedRecords(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	both, err := pagination.ForBoth(r, s.limitProvider(), reqctx.TenantID(r.Context()))
+	both, err := pagination.ForBoth(r, configsvc.PageLimitProvider(s.config), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}

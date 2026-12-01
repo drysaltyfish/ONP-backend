@@ -109,7 +109,7 @@ func historyLimit(r *http.Request) (int, error) {
 		return 0, errHistoryParam("limit", "limit must be a positive integer")
 	}
 	if limit > pagination.ProtocolMax {
-		return 0, errHistoryLimit(limit)
+		return 0, pagination.PageSizeExceeded(limit, pagination.ProtocolMax)
 	}
 	return limit, nil
 }
@@ -118,12 +118,5 @@ func historyLimit(r *http.Request) (int, error) {
 func errHistoryParam(field, reason string) *errs.Error {
 	e := errs.Invalid(reason)
 	e.Details = map[string]any{"fields": []map[string]any{errs.FieldError(field, reason)}}
-	return e
-}
-
-// errHistoryLimit reports a record-level limit above the protocol page cap.
-func errHistoryLimit(current int) *errs.Error {
-	e := errs.New("limit.page_size_exceeded", http.StatusUnprocessableEntity, "limit exceeds the effective page size")
-	e.Details = map[string]any{"resource": "limit.page_size", "current": current, "limit": pagination.ProtocolMax}
 	return e
 }
