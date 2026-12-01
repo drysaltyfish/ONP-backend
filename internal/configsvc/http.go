@@ -9,23 +9,24 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
-	"github.com/go-chi/chi/v5"
 )
 
-// Mount registers the platform configuration, limits, feature and usage
-// administration endpoints on the versioned router.
-func (s *Service) Mount(r chi.Router) {
-	r.Get("/admin/config", httpx.Endpoint(s.handleReadGlobal))
-	r.Put("/admin/config", httpx.Endpoint(s.handleWriteGlobal))
-	r.Get("/admin/config/versions", httpx.Endpoint(s.handleVersions))
-	r.Post("/admin/config:rollback", httpx.Endpoint(s.handleRollback))
-	r.Get("/admin/tenants/{tenant_id}/config", httpx.Endpoint(s.handleReadTenant))
-	r.Put("/admin/tenants/{tenant_id}/config", httpx.Endpoint(s.handleWriteTenant))
-	r.Get("/admin/features", httpx.Endpoint(s.handleFeatures))
-	r.Put("/admin/features", httpx.Endpoint(s.handleSetFeature))
-	r.Get("/admin/limits", httpx.Endpoint(s.handleReadLimits))
-	r.Put("/admin/limits", httpx.Endpoint(s.handleWriteLimits))
-	r.Get("/admin/usage", httpx.Endpoint(s.handleUsage))
+// Routes describes the platform configuration, limits, feature and usage
+// administration endpoints.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Get("/admin/config", httpx.Endpoint(s.handleReadGlobal)),
+		httpx.Put("/admin/config", httpx.Endpoint(s.handleWriteGlobal)),
+		httpx.Get("/admin/config/versions", httpx.Endpoint(s.handleVersions)),
+		httpx.Post("/admin/config:rollback", httpx.Endpoint(s.handleRollback)),
+		httpx.Get("/admin/tenants/{tenant_id}/config", httpx.Endpoint(s.handleReadTenant)),
+		httpx.Put("/admin/tenants/{tenant_id}/config", httpx.Endpoint(s.handleWriteTenant)),
+		httpx.Get("/admin/features", httpx.Endpoint(s.handleFeatures)),
+		httpx.Put("/admin/features", httpx.Endpoint(s.handleSetFeature)),
+		httpx.Get("/admin/limits", httpx.Endpoint(s.handleReadLimits)),
+		httpx.Put("/admin/limits", httpx.Endpoint(s.handleWriteLimits)),
+		httpx.Get("/admin/usage", httpx.Endpoint(s.handleUsage)),
+	}
 }
 
 type writeRequest struct {
