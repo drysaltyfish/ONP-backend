@@ -172,7 +172,7 @@ func textProperty(input map[string]any) (map[string]any, error) {
 		return nil, invalid
 	}
 	if raw, ok := input["max_length"]; ok {
-		value, ok := intValue(raw)
+		value, ok := NumberOf(raw)
 		if !ok || value < 1 || value > 100000 {
 			return nil, attributeError("property.max_length", "must be an integer between 1 and 100000")
 		}
@@ -187,7 +187,7 @@ func numberProperty(input map[string]any) (map[string]any, error) {
 		return nil, invalid
 	}
 	if raw, ok := input["precision"]; ok {
-		value, ok := intValue(raw)
+		value, ok := NumberOf(raw)
 		if !ok || value < 0 || value > 6 {
 			return nil, attributeError("property.precision", "must be an integer between 0 and 6")
 		}
@@ -311,7 +311,10 @@ func decimalAttribute(raw any) (string, error) {
 	}
 }
 
-func intValue(raw any) (int64, bool) {
+// NumberOf reads an integer out of a decoded JSON number or a typed Go
+// integer. Request bodies decode with json.Number, so every consumer of a
+// numeric map member goes through this helper instead of a bespoke assertion.
+func NumberOf(raw any) (int64, bool) {
 	switch value := raw.(type) {
 	case int:
 		return int64(value), true

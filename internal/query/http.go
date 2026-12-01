@@ -1,9 +1,6 @@
 package query
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strings"
 
@@ -54,7 +51,7 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) {
 	var body queryBody
-	if err := decodeQuery(w, r, &body); err != nil {
+	if err := httpx.Decode(w, r, &body); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -137,28 +134,6 @@ func (b queryBody) checkDuplicates(r *http.Request) error {
 			fields = append(fields, errs.FieldError(name, "appears in both the query string and the body"))
 		}
 		return errs.Fields("a parameter must not appear in both the query string and the body", fields)
-	}
-	return nil
-}
-
-// decodeQuery decodes the query body keeping numbers as json.Number: a decimal
-// filter value must not be rounded through float64 before it reaches the
-// compiler.
-func decodeQuery(w http.ResponseWriter, r *http.Request, dst *queryBody) error {
-	decoder := json.NewDecoder(r.Body)
-	decoder.UseNumber()
-	if err := decoder.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
-			return errs.Invalid("request body is required")
-		}
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return errs.New("request.too_large", http.StatusRequestEntityTooLarge, "request body too large")
-		}
-		return errs.Invalid("invalid JSON body")
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return errs.Invalid("request body must contain a single JSON value")
 	}
 	return nil
 }
