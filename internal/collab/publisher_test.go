@@ -79,12 +79,11 @@ func TestPublishAlertsWhenTheTextUpdateCannotBeAttached(t *testing.T) {
 
 	// The delta belongs to another cell than the committed event: the frame has
 	// no place for it.
-	ctx := withTextBroadcast(context.Background(), &textBroadcast{
-		RecordID: "another-record", FieldID: "f1", Update: []byte{1, 2, 3},
-	})
-	err := svc.Publish(ctx, []records.Event{{
+	err := svc.Publish(context.Background(), []records.Event{{
 		TableID: "t1", Seq: 1, Kind: records.OpCellWrite, RecordID: "r1", FieldID: "f1", Value: "x",
-	}})
+	}}, records.BroadcastHints{
+		TextUpdate: []byte{1, 2, 3}, TextRecordID: "another-record", TextFieldID: "f1",
+	})
 	if err != nil {
 		t.Fatalf("publish: %v", err)
 	}
