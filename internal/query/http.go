@@ -19,6 +19,7 @@ func (s *Service) Routes() []httpx.Route {
 	return []httpx.Route{
 		httpx.Get("/tables/{table_id}/records", httpx.Endpoint(s.handleList)),
 		httpx.Post("/tables/{table_id}/records:query", httpx.Endpoint(s.handleQuery)),
+		httpx.Post("/tables/{table_id}/records:aggregate", httpx.Endpoint(s.handleAggregate)),
 		httpx.Get("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleGetRecord)),
 	}
 }
@@ -71,6 +72,24 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) (httpx.Res
 		return httpx.Result{}, err
 	}
 	return httpx.Result{Status: http.StatusOK, Body: recordPage(page)}, nil
+}
+
+// handleAggregate serves the aggregate endpoint. The body is the only input:
+// the resource has no pagination and no query-string parameters.
+func (s *Service) handleAggregate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	var body aggregateBody
+	if err := httpx.Decode(w, r, &body); err != nil {
+		return httpx.Result{}, err
+	}
+	req, err := body.request()
+	if err != nil {
+		return httpx.Result{}, err
+	}
+	result, err := s.Aggregate(r.Context(), httpx.PathParam(r, "table_id"), req)
+	if err != nil {
+		return httpx.Result{}, err
+	}
+	return httpx.Result{Status: http.StatusOK, Body: result}, nil
 }
 
 func (s *Service) handleGetRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -127,6 +146,38 @@ func (b queryBody) checkDuplicates(r *http.Request) error {
 		return errs.Fields("a parameter must not appear in both the query string and the body", fields)
 	}
 	return nil
+}
+
+// aggregateBody is the request body of records:aggregate. The field of a metric
+// travels as "field" (the member of the frozen schema); "field_id" is accepted
+// as the same member so the documented aggregate fragment keeps working.
+type aggregateBody struct {
+	Filter  map[string]any        `json:"filter"`
+	GroupBy []string              `json:"group_by"`
+	Metrics []aggregateMetricBody `json:"metrics"`
+}
+
+type aggregateMetricBody struct {
+	Field   string `json:"field"`
+	FieldID string `json:"field_id"`
+	Fn      string `json:"fn"`
+}
+
+// request normalizes the body into the service request. Two spellings of the
+// same member with different values is ambiguous, so it is refused.
+func (b aggregateBody) request() (AggregateRequest, error) {
+	metrics := make([]Metric, 0, len(b.Metrics))
+	for _, metric := range b.Metrics {
+		field := metric.Field
+		if metric.FieldID != "" {
+			if field != "" && field != metric.FieldID {
+				return AggregateRequest{}, errAggregateShape("field and field_id disagree")
+			}
+			field = metric.FieldID
+		}
+		metrics = append(metrics, Metric{Field: field, Fn: metric.Fn})
+	}
+	return AggregateRequest{Filter: b.Filter, GroupBy: b.GroupBy, Metrics: metrics}, nil
 }
 
 // fieldsParam reads the explicit field selection of the single-record read. Both
