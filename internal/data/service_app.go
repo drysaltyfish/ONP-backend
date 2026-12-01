@@ -2,11 +2,9 @@ package data
 
 import (
 	"context"
-	"errors"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/db"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -45,41 +43,39 @@ func (s *Service) CreateApp(ctx context.Context, in AppInput) (App, error) {
 		CreatedAt: now, UpdatedAt: now,
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return App{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := s.checkAppQuota(ctx, tx, sub.TenantID); err != nil {
-		return App{}, err
-	}
-	if err := insertApp(ctx, tx, app); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "apps_tenant_name_key" {
-			return App{}, errAppNameConflict()
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := s.checkAppQuota(ctx, tx, sub.TenantID); err != nil {
+			return err
 		}
-		return App{}, errs.Internal(err)
-	}
-	if _, _, err := s.createTableTx(ctx, tx, app, TableInput{Name: DefaultTableName}, true); err != nil {
+		if err := insertApp(ctx, tx, app); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "apps_tenant_name_key" {
+				return errAppNameConflict()
+			}
+			return err
+		}
+		if _, _, err := s.createTableTx(ctx, tx, app, TableInput{Name: DefaultTableName}, true); err != nil {
+			return err
+		}
+		if _, err := s.policy.SeedSystemRoles(ctx, tx, sub.TenantID, app.ID); err != nil {
+			return err
+		}
+		if _, err := s.policy.EnsureOwnerBinding(ctx, tx, sub.TenantID, app.ID, sub.UserID); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "app.create", ResourceType: "app", ResourceID: app.ID,
+			After: map[string]any{"name": app.Name},
+		}); err != nil {
+			return err
+		}
+		if err := s.completeIdempotency(ctx, tx, 201, app); err != nil {
+			return err
+		}
+		return nil
+	})
+	app, err = db.One("app", app, txErr)
+	if err != nil {
 		return App{}, err
-	}
-	if _, err := s.policy.SeedSystemRoles(ctx, tx, sub.TenantID, app.ID); err != nil {
-		return App{}, err
-	}
-	if _, err := s.policy.EnsureOwnerBinding(ctx, tx, sub.TenantID, app.ID, sub.UserID); err != nil {
-		return App{}, err
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "app.create", ResourceType: "app", ResourceID: app.ID,
-		After: map[string]any{"name": app.Name},
-	}); err != nil {
-		return App{}, err
-	}
-	if err := s.completeIdempotency(ctx, tx, 201, app); err != nil {
-		return App{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return App{}, errs.Internal(err)
 	}
 	return app, nil
 }
@@ -101,9 +97,10 @@ func (s *Service) checkAppQuota(ctx context.Context, q db.Querier, tenantID stri
 	if s.limits() == nil {
 		return nil
 	}
-	current, err := countActiveApps(ctx, q, tenantID)
+	total, totalErr := countActiveApps(ctx, q, tenantID)
+	current, err := db.One("app", total, totalErr)
 	if err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	if err := s.limits().CheckAdd(tenantID, configsvc.KindApps, current, 1); err != nil {
 		return err
@@ -128,13 +125,15 @@ func (s *Service) ListApps(ctx context.Context, limit, offset int) ([]App, int, 
 	if len(ids) == 0 {
 		return []App{}, 0, nil
 	}
-	apps, err := appsByIDs(ctx, s.pool, sub.TenantID, ids, limit, offset)
+	listed, listErr := appsByIDs(ctx, s.pool, sub.TenantID, ids, limit, offset)
+	apps, err := db.One("app", listed, listErr)
 	if err != nil {
-		return nil, 0, errs.Internal(err)
+		return nil, 0, err
 	}
-	total, err := countAppsByIDs(ctx, s.pool, sub.TenantID, ids)
+	counted, countErr := countAppsByIDs(ctx, s.pool, sub.TenantID, ids)
+	total, err := db.One("app", counted, countErr)
 	if err != nil {
-		return nil, 0, errs.Internal(err)
+		return nil, 0, err
 	}
 	return apps, total, nil
 }
@@ -160,9 +159,10 @@ func (s *Service) AppsForUser(ctx context.Context, tenantID, userID string) ([]a
 	if len(ids) == 0 {
 		return []any{}, nil
 	}
-	apps, err := appsByIDs(ctx, s.pool, tenantID, ids, 1000, 0)
+	listed, listErr := appsByIDs(ctx, s.pool, tenantID, ids, 1000, 0)
+	apps, err := db.One("app", listed, listErr)
 	if err != nil {
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	out := make([]any, 0, len(apps))
 	for _, app := range apps {
@@ -179,12 +179,10 @@ func (s *Service) GetApp(ctx context.Context, appID string) (App, error) {
 	if err != nil {
 		return App{}, err
 	}
-	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	row, rowErr := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	app, err := db.One("app", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return App{}, errNotFound("app")
-		}
-		return App{}, errs.Internal(err)
+		return App{}, err
 	}
 	decision, err := s.policy.Decide(ctx, sub, appResource(app), policy.PermAppRead)
 	if err != nil {
@@ -202,58 +200,55 @@ func (s *Service) UpdateApp(ctx context.Context, appID string, patch AppPatch) (
 	if err != nil {
 		return App{}, err
 	}
-	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	row, rowErr := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	app, err := db.One("app", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return App{}, errNotFound("app")
-		}
-		return App{}, errs.Internal(err)
+		return App{}, err
 	}
 	if err := s.require(ctx, sub, appResource(app), policy.PermAppManage); err != nil {
 		return App{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return App{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	locked, err := appForUpdate(ctx, tx, sub.TenantID, appID, false)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return App{}, errNotFound("app")
-		}
-		return App{}, errs.Internal(err)
-	}
-	before := map[string]any{"name": locked.Name, "description": locked.Description}
-	if name, ok := patch.Name.Get(); ok && patch.Name.Set {
-		normalized, err := normalizeName(name)
+	var locked App
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := appForUpdate(ctx, tx, sub.TenantID, appID, false)
+		loaded, err := db.One("app", row, rowErr)
 		if err != nil {
-			return App{}, err
+			return err
 		}
-		locked.Name = normalized
-	}
-	if patch.Description.Set {
-		normalized, err := normalizeDescription(patch.Description.Value)
-		if err != nil {
-			return App{}, err
+		before := map[string]any{"name": loaded.Name, "description": loaded.Description}
+		if name, ok := patch.Name.Get(); ok && patch.Name.Set {
+			normalized, err := normalizeName(name)
+			if err != nil {
+				return err
+			}
+			loaded.Name = normalized
 		}
-		locked.Description = normalized
-	}
-	locked.UpdatedAt = s.now()
-	if err := updateApp(ctx, tx, locked); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "apps_tenant_name_key" {
-			return App{}, errAppNameConflict()
+		if patch.Description.Set {
+			normalized, err := normalizeDescription(patch.Description.Value)
+			if err != nil {
+				return err
+			}
+			loaded.Description = normalized
 		}
-		return App{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "app.update", ResourceType: "app", ResourceID: locked.ID,
-		Before: before, After: map[string]any{"name": locked.Name, "description": locked.Description},
-	}); err != nil {
+		loaded.UpdatedAt = s.now()
+		if err := updateApp(ctx, tx, loaded); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "apps_tenant_name_key" {
+				return errAppNameConflict()
+			}
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "app.update", ResourceType: "app", ResourceID: loaded.ID,
+			Before: before, After: map[string]any{"name": loaded.Name, "description": loaded.Description},
+		}); err != nil {
+			return err
+		}
+		locked = loaded
+		return nil
+	})
+	locked, err = db.One("app", locked, txErr)
+	if err != nil {
 		return App{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return App{}, errs.Internal(err)
 	}
 	return locked, nil
 }
@@ -265,33 +260,29 @@ func (s *Service) DeleteApp(ctx context.Context, appID string) error {
 	if err != nil {
 		return err
 	}
-	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	row, rowErr := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	app, err := db.One("app", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound("app")
-		}
-		return errs.Internal(err)
+		return err
 	}
 	if err := s.require(ctx, sub, appResource(app), policy.PermAppManage); err != nil {
 		return err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	now := s.now()
-	if err := softDeleteApp(ctx, tx, sub.TenantID, appID, now); err != nil {
-		return errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "app.delete", ResourceType: "app", ResourceID: appID,
-		Before: map[string]any{"name": app.Name},
-	}); err != nil {
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		now := s.now()
+		if err := softDeleteApp(ctx, tx, sub.TenantID, appID, now); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "app.delete", ResourceType: "app", ResourceID: appID,
+			Before: map[string]any{"name": app.Name},
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if _, err = db.One("app", App{}, txErr); err != nil {
 		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
 	}
 	return nil
 }
@@ -303,12 +294,10 @@ func (s *Service) RestoreApp(ctx context.Context, appID string) (App, error) {
 	if err != nil {
 		return App{}, err
 	}
-	app, err := appByID(ctx, s.pool, sub.TenantID, appID, true)
+	row, rowErr := appByID(ctx, s.pool, sub.TenantID, appID, true)
+	app, err := db.One("app", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return App{}, errNotFound("app")
-		}
-		return App{}, errs.Internal(err)
+		return App{}, err
 	}
 	if app.DeletedAt == nil {
 		return app, nil
@@ -319,34 +308,31 @@ func (s *Service) RestoreApp(ctx context.Context, appID string) (App, error) {
 	if err := s.require(ctx, sub, appResource(app), policy.PermAppManage); err != nil {
 		return App{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return App{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := appForUpdate(ctx, tx, sub.TenantID, appID, true); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return App{}, errNotFound("app")
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := appForUpdate(ctx, tx, sub.TenantID, appID, true)
+		if _, err := db.One("app", row, rowErr); err != nil {
+			return err
 		}
-		return App{}, errs.Internal(err)
-	}
-	if err := s.checkAppQuota(ctx, tx, sub.TenantID); err != nil {
+		if err := s.checkAppQuota(ctx, tx, sub.TenantID); err != nil {
+			return err
+		}
+		now := s.now()
+		if err := restoreAppRow(ctx, tx, sub.TenantID, appID, now); err != nil {
+			return err
+		}
+		app.DeletedAt = nil
+		app.UpdatedAt = now
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "app.restore", ResourceType: "app", ResourceID: appID,
+			After: map[string]any{"name": app.Name},
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	app, err = db.One("app", app, txErr)
+	if err != nil {
 		return App{}, err
-	}
-	now := s.now()
-	if err := restoreAppRow(ctx, tx, sub.TenantID, appID, now); err != nil {
-		return App{}, errs.Internal(err)
-	}
-	app.DeletedAt = nil
-	app.UpdatedAt = now
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "app.restore", ResourceType: "app", ResourceID: appID,
-		After: map[string]any{"name": app.Name},
-	}); err != nil {
-		return App{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return App{}, errs.Internal(err)
 	}
 	return app, nil
 }
@@ -357,12 +343,10 @@ func (s *Service) appForRead(ctx context.Context, appID string) (policy.Subject,
 	if err != nil {
 		return policy.Subject{}, App{}, err
 	}
-	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	row, rowErr := appByID(ctx, s.pool, sub.TenantID, appID, false)
+	app, err := db.One("app", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return policy.Subject{}, App{}, errNotFound("app")
-		}
-		return policy.Subject{}, App{}, errs.Internal(err)
+		return policy.Subject{}, App{}, err
 	}
 	if err := s.require(ctx, sub, appResource(app), policy.PermAppRead); err != nil {
 		return policy.Subject{}, App{}, err
@@ -381,5 +365,3 @@ func (s *Service) require(ctx context.Context, sub policy.Subject, res policy.Re
 	}
 	return nil
 }
-
-var _ = pgx.ErrNoRows

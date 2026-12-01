@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/jackc/pgx/v5"
@@ -16,9 +17,10 @@ import (
 func (s *Service) Login(ctx context.Context, username, password string, meta LoginMeta) (TokenPair, error) {
 	now := s.clock.Now()
 	name := NormalizeUsername(username)
-	candidates, err := s.store.UsersByUsername(ctx, s.pool, name)
+	raw, rawErr := s.store.UsersByUsername(ctx, s.pool, name)
+	candidates, err := db.One("user", raw, rawErr)
 	if err != nil {
-		return TokenPair{}, errs.Internal(err)
+		return TokenPair{}, err
 	}
 	if len(candidates) == 0 {
 		// Spend the same work as a real verification so the response time does
@@ -58,7 +60,8 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Log
 	if user.TenantID != nil {
 		tenant, err := s.store.Tenant(ctx, s.pool, *user.TenantID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return TokenPair{}, errs.Internal(err)
+			_, err = db.One("tenant", tenant, err)
+			return TokenPair{}, err
 		}
 		if err == nil && tenant.Status == TenantSuspended {
 			// The password was correct; no token is issued and the attempt is
@@ -86,7 +89,7 @@ func (s *Service) issuePair(ctx context.Context, q querier, user User, now time.
 		ID: s.ids.New(), TenantID: user.TenantID, UserID: user.ID, FamilyID: familyID,
 		TokenHash: hash, IssuedAt: now, ExpiresAt: now.Add(RefreshTokenTTL),
 	}); err != nil {
-		return TokenPair{}, errs.Internal(err)
+		return TokenPair{}, err
 	}
 	return TokenPair{AccessToken: access, RefreshToken: raw, ExpiresIn: int(AccessTokenTTL.Seconds())}, nil
 }
@@ -98,126 +101,136 @@ func (s *Service) Refresh(ctx context.Context, raw string) (TokenPair, error) {
 		return TokenPair{}, errTokenInvalid()
 	}
 	now := s.clock.Now()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return TokenPair{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	token, err := s.store.RefreshTokenByHash(ctx, tx, HashRefresh(raw), true)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return TokenPair{}, errTokenInvalid()
+	var (
+		pair        TokenPair
+		reused      bool
+		reuseUserID string
+	)
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		token, tokenErr := s.store.RefreshTokenByHash(ctx, tx, HashRefresh(raw), true)
+		if errors.Is(tokenErr, pgx.ErrNoRows) {
+			return errTokenInvalid()
 		}
-		return TokenPair{}, errs.Internal(err)
-	}
-	if token.RevokedAt != nil || !now.Before(token.ExpiresAt) {
-		return TokenPair{}, errTokenExpired()
-	}
-	if token.UsedAt != nil {
-		if _, err := s.store.RevokeFamily(ctx, tx, token.FamilyID, now); err != nil {
-			return TokenPair{}, errs.Internal(err)
+		token, tokenErr = db.One("refresh_token", token, tokenErr)
+		if tokenErr != nil {
+			return tokenErr
 		}
-		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-			TenantID: derefString(token.TenantID), ActorID: token.UserID,
-			Action: "auth.refresh_reused", ResourceType: "refresh_token", ResourceID: token.ID,
+		if token.RevokedAt != nil || !now.Before(token.ExpiresAt) {
+			return errTokenExpired()
+		}
+		if token.UsedAt != nil {
+			if _, err := s.store.RevokeFamily(ctx, tx, token.FamilyID, now); err != nil {
+				return err
+			}
+			if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+				TenantID: derefString(token.TenantID), ActorID: token.UserID,
+				Action: "auth.refresh_reused", ResourceType: "refresh_token", ResourceID: token.ID,
+			}); err != nil {
+				// The replay event is a security record: revoking the family
+				// without recording why would hide a token leak, so the whole
+				// revocation rolls back instead.
+				return err
+			}
+			reused = true
+			reuseUserID = token.UserID
+			return nil
+		}
+		user, userErr := s.store.User(ctx, tx, token.UserID)
+		if errors.Is(userErr, pgx.ErrNoRows) {
+			return errTokenInvalid()
+		}
+		user, userErr = db.One("user", user, userErr)
+		if userErr != nil {
+			return userErr
+		}
+		if user.Status != UserActive {
+			return errAccountDisabled()
+		}
+		if user.TenantID != nil {
+			tenant, tenantErr := s.store.Tenant(ctx, tx, *user.TenantID)
+			if tenantErr != nil && !errors.Is(tenantErr, pgx.ErrNoRows) {
+				_, tenantErr = db.One("tenant", tenant, tenantErr)
+				return tenantErr
+			}
+			if tenantErr == nil && tenant.Status == TenantSuspended {
+				return errTenantSuspended()
+			}
+		}
+		access, _, err := s.signer.Sign(user.ID, user.TenantID, user.Scopes, user.AuthEpoch, now)
+		if err != nil {
+			return errs.Internal(err)
+		}
+		rotatedRaw, rotatedHash, err := NewRefreshToken()
+		if err != nil {
+			return errs.Internal(err)
+		}
+		newID := s.ids.New()
+		if err := s.store.MarkRefreshUsed(ctx, tx, token.ID, newID, now); err != nil {
+			return err
+		}
+		if err := s.store.InsertRefreshToken(ctx, tx, RefreshToken{
+			ID: newID, TenantID: user.TenantID, UserID: user.ID, FamilyID: token.FamilyID,
+			TokenHash: rotatedHash, IssuedAt: now, ExpiresAt: now.Add(RefreshTokenTTL),
 		}); err != nil {
-			// The replay event is a security record: revoking the family
-			// without recording why would hide a token leak, so the whole
-			// revocation rolls back instead.
-			return TokenPair{}, err
+			return err
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return TokenPair{}, errs.Internal(err)
-		}
-		s.invalidateUsers(token.UserID)
-		s.log.WarnContext(ctx, "refresh token replay detected; family revoked", "user_id", token.UserID)
+		pair = TokenPair{AccessToken: access, RefreshToken: rotatedRaw, ExpiresIn: int(AccessTokenTTL.Seconds())}
+		return nil
+	})
+	if _, err := db.One("refresh_token", pair, txErr); err != nil {
+		return TokenPair{}, err
+	}
+	if reused {
+		s.invalidateUsers(reuseUserID)
+		s.log.WarnContext(ctx, "refresh token replay detected; family revoked", "user_id", reuseUserID)
 		return TokenPair{}, errRefreshReused()
 	}
-	user, err := s.store.User(ctx, tx, token.UserID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return TokenPair{}, errTokenInvalid()
-		}
-		return TokenPair{}, errs.Internal(err)
-	}
-	if user.Status != UserActive {
-		return TokenPair{}, errAccountDisabled()
-	}
-	if user.TenantID != nil {
-		tenant, err := s.store.Tenant(ctx, tx, *user.TenantID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return TokenPair{}, errs.Internal(err)
-		}
-		if err == nil && tenant.Status == TenantSuspended {
-			return TokenPair{}, errTenantSuspended()
-		}
-	}
-	access, _, err := s.signer.Sign(user.ID, user.TenantID, user.Scopes, user.AuthEpoch, now)
-	if err != nil {
-		return TokenPair{}, errs.Internal(err)
-	}
-	rotatedRaw, rotatedHash, err := NewRefreshToken()
-	if err != nil {
-		return TokenPair{}, errs.Internal(err)
-	}
-	newID := s.ids.New()
-	if err := s.store.MarkRefreshUsed(ctx, tx, token.ID, newID, now); err != nil {
-		return TokenPair{}, errs.Internal(err)
-	}
-	if err := s.store.InsertRefreshToken(ctx, tx, RefreshToken{
-		ID: newID, TenantID: user.TenantID, UserID: user.ID, FamilyID: token.FamilyID,
-		TokenHash: rotatedHash, IssuedAt: now, ExpiresAt: now.Add(RefreshTokenTTL),
-	}); err != nil {
-		return TokenPair{}, errs.Internal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return TokenPair{}, errs.Internal(err)
-	}
-	return TokenPair{AccessToken: access, RefreshToken: rotatedRaw, ExpiresIn: int(AccessTokenTTL.Seconds())}, nil
+	return pair, nil
 }
 
 // Logout revokes the supplied refresh family when it belongs to the caller and
 // every family of the caller otherwise. It is idempotent.
 func (s *Service) Logout(ctx context.Context, userID, raw string) error {
 	now := s.clock.Now()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	revoked := int64(0)
-	if raw != "" {
-		token, err := s.store.RefreshTokenByHash(ctx, tx, HashRefresh(raw), true)
-		switch {
-		case err == nil && token.UserID == userID:
-			revoked, err = s.store.RevokeFamily(ctx, tx, token.FamilyID, now)
-			if err != nil {
-				return errs.Internal(err)
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if raw != "" {
+			token, tokenErr := s.store.RefreshTokenByHash(ctx, tx, HashRefresh(raw), true)
+			switch {
+			case tokenErr == nil && token.UserID == userID:
+				n, err := s.store.RevokeFamily(ctx, tx, token.FamilyID, now)
+				if err != nil {
+					return err
+				}
+				revoked = n
+			case tokenErr != nil && !errors.Is(tokenErr, pgx.ErrNoRows):
+				_, tokenErr = db.One("refresh_token", token, tokenErr)
+				return tokenErr
+			default:
+				n, err := s.store.RevokeUserTokens(ctx, tx, userID, now)
+				if err != nil {
+					return err
+				}
+				revoked = n
 			}
-		case err != nil && !errors.Is(err, pgx.ErrNoRows):
-			return errs.Internal(err)
-		default:
-			revoked, err = s.store.RevokeUserTokens(ctx, tx, userID, now)
+		} else {
+			n, err := s.store.RevokeUserTokens(ctx, tx, userID, now)
 			if err != nil {
-				return errs.Internal(err)
+				return err
 			}
+			revoked = n
 		}
-	} else {
-		revoked, err = s.store.RevokeUserTokens(ctx, tx, userID, now)
-		if err != nil {
-			return errs.Internal(err)
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: "", ActorID: userID, Action: "auth.logout",
+			ResourceType: "user", ResourceID: userID,
+			After: map[string]any{"revoked": revoked},
+		}); err != nil {
+			return err
 		}
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: "", ActorID: userID, Action: "auth.logout",
-		ResourceType: "user", ResourceID: userID,
-		After: map[string]any{"revoked": revoked},
-	}); err != nil {
+		return nil
+	})
+	if _, err := db.One("refresh_token", RefreshToken{}, txErr); err != nil {
 		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
 	}
 	return nil
 }
@@ -225,15 +238,17 @@ func (s *Service) Logout(ctx context.Context, userID, raw string) error {
 // Me returns the caller identity, groups and effective scopes.
 func (s *Service) Me(ctx context.Context, userID string) (Me, error) {
 	user, err := s.store.User(ctx, s.pool, userID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Me{}, errTokenInvalid()
-		}
-		return Me{}, errs.Internal(err)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Me{}, errTokenInvalid()
 	}
-	groups, err := s.store.GroupsForUser(ctx, s.pool, userID)
+	user, err = db.One("user", user, err)
 	if err != nil {
-		return Me{}, errs.Internal(err)
+		return Me{}, err
+	}
+	listed, listErr := s.store.GroupsForUser(ctx, s.pool, userID)
+	groups, err := db.One("group", listed, listErr)
+	if err != nil {
+		return Me{}, err
 	}
 	apps := []any{}
 	if s.apps != nil && user.TenantID != nil {
@@ -279,29 +294,30 @@ func (s *Service) loginAttempt(tenantID, userID *string, username string, meta L
 // refresh family in one transaction. A failure anywhere rolls the whole login
 // back, so no session exists without the audit that explains it.
 func (s *Service) issueSession(ctx context.Context, user User, attempt LoginAttempt, meta LoginMeta, now time.Time) (TokenPair, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return TokenPair{}, errs.Internal(err)
+	var pair TokenPair
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := s.store.RecordAttempt(ctx, tx, attempt); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: derefString(user.TenantID), ActorID: user.ID,
+			Action: "auth.login", ResourceType: "user", ResourceID: user.ID,
+			After: map[string]any{"username": user.Username, "outcome": "success", "ip_hash": meta.IPHash},
+		}); err != nil {
+			return err
+		}
+		issued, err := s.issuePair(ctx, tx, user, now)
+		if err != nil {
+			return err
+		}
+		pair = issued
+		return nil
+	})
+	issued, issueErr := db.One("access_token", pair, txErr)
+	if issueErr != nil {
+		return TokenPair{}, issueErr
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := s.store.RecordAttempt(ctx, tx, attempt); err != nil {
-		return TokenPair{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: derefString(user.TenantID), ActorID: user.ID,
-		Action: "auth.login", ResourceType: "user", ResourceID: user.ID,
-		After: map[string]any{"username": user.Username, "outcome": "success", "ip_hash": meta.IPHash},
-	}); err != nil {
-		return TokenPair{}, err
-	}
-	pair, err := s.issuePair(ctx, tx, user, now)
-	if err != nil {
-		return TokenPair{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return TokenPair{}, errs.Internal(err)
-	}
-	return pair, nil
+	return issued, nil
 }
 
 // rejectLogin commits a rejected attempt and its audit entry in one
@@ -311,25 +327,23 @@ func (s *Service) issueSession(ctx context.Context, user User, attempt LoginAtte
 // status and code and never degrades into a 500.
 func (s *Service) rejectLogin(ctx context.Context, rejected error, attempt LoginAttempt, reason string) error {
 	userID := derefString(attempt.UserID)
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		s.logAttemptFailure(ctx, err, reason)
-		return rejected
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := s.store.RecordAttempt(ctx, tx, attempt); err != nil {
-		s.logAttemptFailure(ctx, err, reason)
-		return rejected
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: derefString(attempt.TenantID), ActorID: userID,
-		Action: "auth.login_failed", ResourceType: "user", ResourceID: userID,
-		After: map[string]any{"username": attempt.Username, "reason": reason, "ip_hash": attempt.IPHash},
-	}); err != nil {
-		return rejected
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.logAttemptFailure(ctx, err, reason)
+	auditRejected := false
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := s.store.RecordAttempt(ctx, tx, attempt); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: derefString(attempt.TenantID), ActorID: userID,
+			Action: "auth.login_failed", ResourceType: "user", ResourceID: userID,
+			After: map[string]any{"username": attempt.Username, "reason": reason, "ip_hash": attempt.IPHash},
+		}); err != nil {
+			auditRejected = true
+			return err
+		}
+		return nil
+	})
+	if txErr != nil && !auditRejected {
+		s.logAttemptFailure(ctx, txErr, reason)
 	}
 	return rejected
 }

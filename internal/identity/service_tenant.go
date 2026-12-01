@@ -2,7 +2,6 @@ package identity
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -47,47 +46,46 @@ func (s *Service) CreateTenant(ctx context.Context, actor Actor, req CreateTenan
 		ID: s.ids.New(), TenantID: &tenant.ID, Username: name, Email: email, Status: UserActive,
 		PasswordHash: hash, Scopes: []string{ScopeTenantAdmin}, CreatedAt: now, UpdatedAt: now,
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Tenant{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := s.store.CreateTenant(ctx, tx, tenant); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tenants_name_key" {
-			return Tenant{}, errs.Conflict("tenant.name_conflict", "tenant name already exists")
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := s.store.CreateTenant(ctx, tx, tenant); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "tenants_name_key" {
+				return errs.Conflict("tenant.name_conflict", "tenant name already exists")
+			}
+			return err
 		}
-		return Tenant{}, errs.Internal(err)
-	}
-	if err := s.store.CreateUser(ctx, tx, admin); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok {
-			switch constraint {
-			case "users_username_key":
-				return Tenant{}, errs.Conflict("user.username_conflict", "username already exists")
-			case "users_email_key":
-				return Tenant{}, errs.Conflict("user.email_conflict", "email already exists")
+		if err := s.store.CreateUser(ctx, tx, admin); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok {
+				switch constraint {
+				case "users_username_key":
+					return errs.Conflict("user.username_conflict", "username already exists")
+				case "users_email_key":
+					return errs.Conflict("user.email_conflict", "email already exists")
+				}
+			}
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: tenant.ID, Action: "tenant.create", ResourceType: "tenant", ResourceID: tenant.ID,
+			After: map[string]any{"name": tenant.Name},
+		}); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: tenant.ID, Action: "user.create", ResourceType: "user", ResourceID: admin.ID,
+			After: map[string]any{"username": admin.Username, "email": admin.Email, "scopes": admin.Scopes},
+		}); err != nil {
+			return err
+		}
+		if complete != nil {
+			if err := complete(ctx, tx, tenant); err != nil {
+				return err
 			}
 		}
-		return Tenant{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: tenant.ID, Action: "tenant.create", ResourceType: "tenant", ResourceID: tenant.ID,
-		After: map[string]any{"name": tenant.Name},
-	}); err != nil {
+		return nil
+	})
+	tenant, err = db.One("tenant", tenant, txErr)
+	if err != nil {
 		return Tenant{}, err
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: tenant.ID, Action: "user.create", ResourceType: "user", ResourceID: admin.ID,
-		After: map[string]any{"username": admin.Username, "email": admin.Email, "scopes": admin.Scopes},
-	}); err != nil {
-		return Tenant{}, err
-	}
-	if complete != nil {
-		if err := complete(ctx, tx, tenant); err != nil {
-			return Tenant{}, errs.Internal(err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Tenant{}, errs.Internal(err)
 	}
 	return tenant, nil
 }
@@ -97,9 +95,10 @@ func (s *Service) ListTenants(ctx context.Context, actor Actor, limit, offset in
 	if !actor.IsPlatformAdmin() {
 		return nil, 0, errScopeInsufficient()
 	}
-	items, total, err := s.store.ListTenants(ctx, s.pool, limit, offset)
-	if err != nil {
-		return nil, 0, errs.Internal(err)
+	items, total, listErr := s.store.ListTenants(ctx, s.pool, limit, offset)
+	items, listErr = db.One("tenant", items, listErr)
+	if listErr != nil {
+		return nil, 0, listErr
 	}
 	return items, total, nil
 }
@@ -109,12 +108,10 @@ func (s *Service) GetTenant(ctx context.Context, actor Actor, tenantID string) (
 	if !s.canReadTenant(actor, tenantID) {
 		return Tenant{}, errNotFound("tenant")
 	}
-	tenant, err := s.store.Tenant(ctx, s.pool, tenantID)
+	loaded, loadErr := s.store.Tenant(ctx, s.pool, tenantID)
+	tenant, err := db.One("tenant", loaded, loadErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Tenant{}, errNotFound("tenant")
-		}
-		return Tenant{}, errs.Internal(err)
+		return Tenant{}, err
 	}
 	return tenant, nil
 }
@@ -146,44 +143,43 @@ func (s *Service) UpdateTenant(ctx context.Context, actor Actor, tenantID string
 	if req.Status != nil && !validStatus(*req.Status, TenantActive, TenantSuspended) {
 		return Tenant{}, fieldInvalid("status", "status must be active or suspended")
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Tenant{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	tenant, err := s.store.TenantForUpdate(ctx, tx, tenantID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Tenant{}, errNotFound("tenant")
+	var tenant Tenant
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.TenantForUpdate(ctx, tx, tenantID)
+		loaded, err := db.One("tenant", row, rowErr)
+		if err != nil {
+			return err
 		}
-		return Tenant{}, errs.Internal(err)
-	}
-	before := map[string]any{"name": tenant.Name, "status": tenant.Status}
-	if req.Name != nil {
-		tenant.Name = strings.TrimSpace(*req.Name)
-	}
-	if req.Status != nil {
-		tenant.Status = *req.Status
-	}
-	tenant.UpdatedAt = s.clock.Now()
-	if err := s.store.UpdateTenant(ctx, tx, tenant); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tenants_name_key" {
-			return Tenant{}, errs.Conflict("tenant.name_conflict", "tenant name already exists")
+		before := map[string]any{"name": loaded.Name, "status": loaded.Status}
+		if req.Name != nil {
+			loaded.Name = strings.TrimSpace(*req.Name)
 		}
-		return Tenant{}, errs.Internal(err)
+		if req.Status != nil {
+			loaded.Status = *req.Status
+		}
+		loaded.UpdatedAt = s.clock.Now()
+		if err := s.store.UpdateTenant(ctx, tx, loaded); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "tenants_name_key" {
+				return errs.Conflict("tenant.name_conflict", "tenant name already exists")
+			}
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: loaded.ID, Action: "tenant.update", ResourceType: "tenant", ResourceID: loaded.ID,
+			Before: before, After: map[string]any{"name": loaded.Name, "status": loaded.Status},
+		}); err != nil {
+			return err
+		}
+		s.publishChange(ctx, tx, loaded.ID)
+		tenant = loaded
+		return nil
+	})
+	updated, updatedErr := db.One("tenant", tenant, txErr)
+	if updatedErr != nil {
+		return Tenant{}, updatedErr
 	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: tenant.ID, Action: "tenant.update", ResourceType: "tenant", ResourceID: tenant.ID,
-		Before: before, After: map[string]any{"name": tenant.Name, "status": tenant.Status},
-	}); err != nil {
-		return Tenant{}, err
-	}
-	s.publishChange(ctx, tx, tenant.ID)
-	if err := tx.Commit(ctx); err != nil {
-		return Tenant{}, errs.Internal(err)
-	}
-	s.invalidateTenant(tenant.ID)
-	return tenant, nil
+	s.invalidateTenant(updated.ID)
+	return updated, nil
 }
 
 func (s *Service) canReadTenant(actor Actor, tenantID string) bool {

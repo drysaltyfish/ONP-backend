@@ -7,6 +7,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/jackc/pgx/v5"
 )
 
 const fieldSelectColumns = "id, tenant_id, table_id, name, type, description, \"position\", is_primary, " +
@@ -84,15 +85,14 @@ func fieldsByTable(ctx context.Context, q db.Querier, tableID string) ([]Field, 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Field
-	for rows.Next() {
-		field, err := scanField(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, field)
+	out, err := db.Collect(rows, func(r pgx.Rows) (Field, error) {
+		return scanField(r)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+
+	return out, nil
 }
 
 func maxFieldPosition(ctx context.Context, q db.Querier, tableID string) (int, error) {
