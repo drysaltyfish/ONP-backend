@@ -16,6 +16,9 @@ type Error struct {
 	Status  int            `json:"-"`
 	Message string         `json:"message"`
 	Details map[string]any `json:"details,omitempty"`
+	// Header carries response headers that belong to this error (for example
+	// Retry-After). Write applies it before the status code is written.
+	Header http.Header `json:"-"`
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -95,6 +98,11 @@ func Write(w http.ResponseWriter, r *http.Request, err error) {
 	status := e.Status
 	if status < 400 || status > 599 {
 		status = http.StatusInternalServerError
+	}
+	for key, values := range e.Header {
+		for _, value := range values {
+			w.Header().Add(key, value)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
