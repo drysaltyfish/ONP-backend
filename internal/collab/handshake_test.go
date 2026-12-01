@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -11,7 +13,46 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 )
 
-const wait = 5 * time.Second
+// waitBudget sizes the window in which one asynchronous result — a frame on the
+// socket, or a row the server writes just after it acknowledges — has to show
+// up. It grows with the parallelism the default gate creates, so a busy machine
+// cannot turn a late frame into a protocol failure. No assertion moves: only the
+// deadline that used to be a flat 5s.
+//
+// The real premise of these tests is the gate's own load.
+// `go test ./...` runs with the default -p = GOMAXPROCS, so up to GOMAXPROCS
+// test binaries execute at once, and each of them starts its own PostgreSQL
+// server (internal/testutil starts one per test binary) and migrates a fresh
+// database per harness. This package's tests are already sequential — there is
+// no t.Parallel anywhere in internal/collab — so the contention is strictly
+// cross-process and serialising inside the package would change nothing.
+// Measured on a 16-core box at b521874: this package alone takes 73.1s, inside
+// the default `go test ./...` 196.0s (2.7x), and the gate report recorded these
+// frame waits timing out where an otherwise idle run needs ~1.1s for them.
+// Hence base × GOMAXPROCS: the budget tracks the number of PostgreSQL servers
+// the gate has running at the same time.
+//
+// ONP_COLLAB_WAIT_TIMEOUT overrides it, for a machine slower than its core
+// count suggests or for a hand-picked -p:
+//
+//	ONP_COLLAB_WAIT_TIMEOUT=2m go test ./internal/collab -count=1
+func waitBudget(base time.Duration) time.Duration {
+	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			panic("ONP_COLLAB_WAIT_TIMEOUT must be a positive duration, got " + raw)
+		}
+		return parsed
+	}
+	concurrency := runtime.GOMAXPROCS(0)
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	return base * time.Duration(concurrency)
+}
+
+// wait is the budget of one frame, or of one write that becomes observable.
+var wait = waitBudget(5 * time.Second)
 
 // newTable builds a tenant, an owner, an application and one text field.
 func newTable(t testing.TB, h *harness) (tenantID, ownerID, tableID string, title data.Field) {
