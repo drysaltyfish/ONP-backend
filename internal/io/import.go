@@ -88,6 +88,9 @@ func (s *Service) Submit(ctx context.Context, tableID string, r *http.Request) (
 	if countErr != nil {
 		return jobs.Job{}, countErr
 	}
+	if rows == 0 {
+		return jobs.Job{}, errs.Invalid("the file contains no data row")
+	}
 	job, err := s.jobs.Submit(ctx, jobs.SubmitInput{
 		Type: jobs.KindImport,
 		Params: map[string]any{
@@ -336,6 +339,21 @@ func (s *Service) sweepStaging(dir string) {
 	}
 }
 
+// underStaging reports whether a path is inside the staging root. Every path a
+// worker opens or deletes goes through it, so a corrupted job parameter cannot
+// point the slice at an arbitrary file.
+func (s *Service) underStaging(path string) bool {
+	if path == "" {
+		return false
+	}
+	root := filepath.Join(s.dir, "staging")
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // removeStaged deletes one staged file, ignoring a missing one.
 func (s *Service) removeStaged(path string) {
 	if path == "" {
@@ -451,6 +469,11 @@ func (s *Service) runImport(ctx context.Context, run *jobs.Run) (map[string]any,
 		return nil, err
 	}
 	ctx = jobContext(ctx, run.Job)
+	// The path was written by Submit, but a job parameter is data: the worker
+	// only ever opens a file inside its own staging root.
+	if !s.underStaging(params.Path) {
+		return nil, errs.Internal(errors.New("io: the staged upload is outside the staging root"))
+	}
 	defer s.removeStaged(params.Path)
 	if params.Format != FormatCSV {
 		return nil, errFormatUnsupported(params.Format)
