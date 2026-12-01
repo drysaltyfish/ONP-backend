@@ -99,11 +99,14 @@ const (
 )
 
 // Broadcast states of an operation. A committed write is always inserted as
-// pending; the post-commit broadcast moves it to broadcast or failed.
+// pending; the post-commit broadcast moves it to broadcast or failed. A bulk
+// write (import, table-level restore) inserts its operations as suppressed and
+// publishes one summary frame instead of replaying them.
 const (
-	BroadcastPending   = "pending"
-	BroadcastBroadcast = "broadcast"
-	BroadcastFailed    = "failed"
+	BroadcastPending    = "pending"
+	BroadcastBroadcast  = "broadcast"
+	BroadcastFailed     = "failed"
+	BroadcastSuppressed = "suppressed"
 )
 
 // Operation is one row of the operations log: the unit of collaboration replay

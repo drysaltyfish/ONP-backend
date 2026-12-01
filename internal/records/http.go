@@ -12,7 +12,7 @@ import (
 // version prefix, so several slices share the /tables prefix on the same
 // router.
 func (s *Service) Routes() []httpx.Route {
-	return []httpx.Route{
+	routes := []httpx.Route{
 		httpx.Post("/tables/{table_id}/records", httpx.Endpoint(s.handleCreateRecord)),
 		httpx.Patch("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleUpdateRecord)),
 		httpx.Delete("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleDeleteRecord)),
@@ -23,6 +23,7 @@ func (s *Service) Routes() []httpx.Route {
 		httpx.Post("/tables/{table_id}/records:batchDelete", httpx.Endpoint(s.handleBatchDelete)),
 		httpx.Post("/tables/{table_id}/records:validate", httpx.Endpoint(s.handleValidateRecords)),
 	}
+	return append(routes, s.historyRoutes()...)
 }
 
 func (s *Service) handleCreateRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
