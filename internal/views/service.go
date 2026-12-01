@@ -9,7 +9,6 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -50,10 +49,6 @@ type Deps struct {
 	Config *configsvc.Service
 	// Records is the read pipeline of ticket 08.
 	Records RecordReader
-	// Registry is the field type registry. It is required: the form config
-	// validates the required flag against the same declarations the field was
-	// created with (ticket 06).
-	Registry *fieldtype.Registry
 	// Sink receives the committed view changes of the configuration channel
 	// (ticket 12). Absent in tools and in the package tests that do not need
 	// the channel; SetEventSink installs it after construction because the
@@ -63,16 +58,18 @@ type Deps struct {
 
 // Service is the table view service.
 type Service struct {
-	pool     *pgxpool.Pool
-	log      *slog.Logger
-	clock    clock.Clock
-	ids      idgen.Generator
-	auditor  ports.Auditor
-	policy   *policy.Service
-	config   *configsvc.Service
-	records  RecordReader
-	sink     EventSink
-	registry *fieldtype.Registry
+	pool    *pgxpool.Pool
+	log     *slog.Logger
+	clock   clock.Clock
+	ids     idgen.Generator
+	auditor ports.Auditor
+	policy  *policy.Service
+	config  *configsvc.Service
+	records RecordReader
+	sink    EventSink
+	// outbox carries the committed view changes to the channel off the
+	// request thread (ticket 18).
+	outbox viewOutbox
 }
 
 // New builds the service with production defaults for anything omitted.
@@ -87,7 +84,6 @@ func New(d Deps) *Service {
 	return &Service{
 		pool: d.Pool, log: log, clock: clk, ids: ids, auditor: auditor,
 		policy: d.Policy, config: d.Config, records: d.Records, sink: d.Sink,
-		registry: fieldtype.Require(d.Registry),
 	}
 }
 
@@ -183,14 +179,14 @@ func (s *Service) Create(ctx context.Context, tableID string, in Input) (View, e
 	if err != nil {
 		return View{}, err
 	}
-	cfg := defaultConfig(fields, s.registry)
+	cfg := defaultConfig(fields)
 	if in.Config != nil {
 		cfg, err = applySections(Config{RowHeight: DefaultRowHeight}, in.Config)
 		if err != nil {
 			return View{}, err
 		}
 	}
-	cfg, err = validateConfig(fields, viewType, cfg, s.registry)
+	cfg, err = validateConfig(fields, viewType, cfg)
 	if err != nil {
 		return View{}, err
 	}
@@ -258,7 +254,7 @@ func (s *Service) Get(ctx context.Context, viewID string) (View, error) {
 	if err := requireVisible(located, sub); err != nil {
 		return View{}, err
 	}
-	return s.withWarnings(located, located.view), nil
+	return withWarnings(located, located.view), nil
 }
 
 // Update changes the name and/or the present configuration sections of a view.
@@ -311,7 +307,7 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 			if err != nil {
 				return err
 			}
-			cfg, err = validateConfig(fields, current.Type, cfg, s.registry)
+			cfg, err = validateConfig(fields, current.Type, cfg)
 			if err != nil {
 				return err
 			}
@@ -345,14 +341,14 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 	// version and the whole stored configuration (ticket 12, D2.9).
 	located.view = updated
 	s.publishView(ctx, s.viewEvent(EventViewOp, located, reqctx.UserID(ctx)))
-	return s.withWarnings(located, updated), nil
+	return withWarnings(located, updated), nil
 }
 
 // withWarnings resolves the degradations of one stored configuration against
 // the active fields of its table, so the view detail and the view update answer
 // with the same warnings the record read reports (spec D2.9).
-func (s *Service) withWarnings(located viewContext, view View) View {
-	view.Warnings = EffectiveRead(located.fields, view.Type, view.Config, s.registry).Warnings
+func withWarnings(located viewContext, view View) View {
+	view.Warnings = EffectiveRead(located.fields, view.Type, view.Config).Warnings
 	return view
 }
 
@@ -514,7 +510,7 @@ func (s *Service) readPage(ctx context.Context, located viewContext, params Page
 	if s.records == nil {
 		return Page{}, errs.Internal(errors.New("views: the record read pipeline is not configured"))
 	}
-	plan := EffectiveRead(located.fields, located.view.Type, located.view.Config, s.registry)
+	plan := EffectiveRead(located.fields, located.view.Type, located.view.Config)
 	// A whitelist entry whose principal was deleted degrades the view to its
 	// surviving audience; the read keeps working and reports what to repair.
 	whitelistWarnings, err := s.subjectWarnings(ctx, located)
