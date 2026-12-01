@@ -62,8 +62,10 @@ func TestFormCarriesTheResolvedRequest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if form := both.Form(); form.Offset != nil || form.Keyset {
-			t.Fatalf("form = %+v, want no offset and no keyset", form)
+		// Neither parameter is the keyset first page: the resource has no total
+		// to count, so the form must not look like an offset window.
+		if form := both.Form(); form.Offset != nil || !form.Keyset {
+			t.Fatalf("form = %+v, want the keyset first page", form)
 		}
 
 		r = httptest.NewRequest(http.MethodGet, "/?offset=0", nil)

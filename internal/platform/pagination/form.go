@@ -17,9 +17,11 @@ type Form struct {
 	// "start on the keyset first page".
 	Offset *int
 	Cursor string
-	// Keyset reports that the resolved form is the cursor walk. An offset
-	// resource never sets it, a keyset resource always does, and a both-form
-	// resource sets it when the request carried a cursor.
+	// Keyset reports that the resolved form is the cursor walk: the resource
+	// pages by keyset, so it has no total to report. An offset resource never
+	// sets it, a keyset resource always does, and a both-form resource sets it
+	// unless the request named an offset window — a both-form request carrying
+	// neither parameter stays on its keyset first page (ADR-0007).
 	Keyset bool
 }
 
@@ -38,9 +40,13 @@ func (k KeysetRequest) Form() Form {
 
 // Form renders the both-form entry as the service input. The absent-offset
 // distinction is carried through OffsetPointer, so the service sees the same
-// nil versus zero the request expressed.
+// nil versus zero the request expressed. A request that named no offset window
+// — neither parameter, or a cursor — is the keyset walk, including its first
+// page: that is how a both-form resource reports total only when asked to page
+// by offset.
 func (b Both) Form() Form {
-	return Form{Limit: b.Limit, Offset: b.OffsetPointer(), Cursor: b.Cursor, Keyset: b.Keyset}
+	offset := b.OffsetPointer()
+	return Form{Limit: b.Limit, Offset: offset, Cursor: b.Cursor, Keyset: offset == nil}
 }
 
 // OffsetValue reports the offset window start, treating an absent offset as the
