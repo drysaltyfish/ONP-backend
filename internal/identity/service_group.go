@@ -2,7 +2,6 @@ package identity
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -21,28 +20,27 @@ func (s *Service) CreateGroup(ctx context.Context, actor Actor, name string) (Gr
 	}
 	now := s.clock.Now()
 	group := Group{ID: s.ids.New(), TenantID: actor.TenantID, Name: strings.TrimSpace(name), CreatedAt: now}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Group{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := s.store.CreateGroup(ctx, tx, group); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "groups_tenant_name_key" {
-			return Group{}, errs.Conflict("group.name_conflict", "group name already exists")
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := s.store.CreateGroup(ctx, tx, group); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "groups_tenant_name_key" {
+				return errs.Conflict("group.name_conflict", "group name already exists")
+			}
+			return err
 		}
-		return Group{}, errs.Internal(err)
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: actor.TenantID, Action: "group.create", ResourceType: "group", ResourceID: group.ID,
+			After: map[string]any{"name": group.Name},
+		}); err != nil {
+			return err
+		}
+		s.publishAuthzChange(ctx, tx, actor.TenantID)
+		return nil
+	})
+	created, createdErr := db.One("group", group, txErr)
+	if createdErr != nil {
+		return Group{}, createdErr
 	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: actor.TenantID, Action: "group.create", ResourceType: "group", ResourceID: group.ID,
-		After: map[string]any{"name": group.Name},
-	}); err != nil {
-		return Group{}, err
-	}
-	s.publishAuthzChange(ctx, tx, actor.TenantID)
-	if err := tx.Commit(ctx); err != nil {
-		return Group{}, errs.Internal(err)
-	}
-	return group, nil
+	return created, nil
 }
 
 // ListGroups pages the caller's tenant groups.
@@ -50,9 +48,10 @@ func (s *Service) ListGroups(ctx context.Context, actor Actor, limit, offset int
 	if err := s.requireTenantAdmin(actor); err != nil {
 		return nil, 0, err
 	}
-	items, total, err := s.store.ListGroups(ctx, s.pool, actor.TenantID, limit, offset)
-	if err != nil {
-		return nil, 0, errs.Internal(err)
+	items, total, listErr := s.store.ListGroups(ctx, s.pool, actor.TenantID, limit, offset)
+	items, listErr = db.One("group", items, listErr)
+	if listErr != nil {
+		return nil, 0, listErr
 	}
 	return items, total, nil
 }
@@ -62,12 +61,10 @@ func (s *Service) GetGroup(ctx context.Context, actor Actor, groupID string) (Gr
 	if err := s.requireTenantAdmin(actor); err != nil {
 		return Group{}, err
 	}
-	group, err := s.store.Group(ctx, s.pool, groupID)
+	loaded, loadErr := s.store.Group(ctx, s.pool, groupID)
+	group, err := db.One("group", loaded, loadErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Group{}, errNotFound("group")
-		}
-		return Group{}, errs.Internal(err)
+		return Group{}, err
 	}
 	if group.TenantID != actor.TenantID {
 		return Group{}, errNotFound("group")
@@ -83,43 +80,42 @@ func (s *Service) RenameGroup(ctx context.Context, actor Actor, groupID, name st
 	if err := ValidateGroupName(name); err != nil {
 		return Group{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Group{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	group, err := s.store.GroupForUpdate(ctx, tx, groupID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Group{}, errNotFound("group")
+	var group Group
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.GroupForUpdate(ctx, tx, groupID)
+		updated, err := db.One("group", row, rowErr)
+		if err != nil {
+			return err
 		}
-		return Group{}, errs.Internal(err)
-	}
-	if group.TenantID != actor.TenantID {
-		return Group{}, errNotFound("group")
-	}
-	before := map[string]any{"name": group.Name}
-	group.Name = strings.TrimSpace(name)
-	if err := s.store.RenameGroup(ctx, tx, group.ID, group.Name); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "groups_tenant_name_key" {
-			return Group{}, errs.Conflict("group.name_conflict", "group name already exists")
+		if updated.TenantID != actor.TenantID {
+			return errNotFound("group")
 		}
-		return Group{}, errs.Internal(err)
+		before := map[string]any{"name": updated.Name}
+		updated.Name = strings.TrimSpace(name)
+		if err := s.store.RenameGroup(ctx, tx, updated.ID, updated.Name); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "groups_tenant_name_key" {
+				return errs.Conflict("group.name_conflict", "group name already exists")
+			}
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: actor.TenantID, Action: "group.rename", ResourceType: "group", ResourceID: updated.ID,
+			Before: before, After: map[string]any{"name": updated.Name},
+		}); err != nil {
+			return err
+		}
+		s.publishAuthzChange(ctx, tx, actor.TenantID)
+		group = updated
+		return nil
+	})
+	renamed, renamedErr := db.One("group", group, txErr)
+	if renamedErr != nil {
+		return Group{}, renamedErr
 	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: actor.TenantID, Action: "group.rename", ResourceType: "group", ResourceID: group.ID,
-		Before: before, After: map[string]any{"name": group.Name},
-	}); err != nil {
-		return Group{}, err
+	if full, err := s.store.Group(ctx, s.pool, renamed.ID); err == nil {
+		renamed = full
 	}
-	s.publishAuthzChange(ctx, tx, actor.TenantID)
-	if err := tx.Commit(ctx); err != nil {
-		return Group{}, errs.Internal(err)
-	}
-	if full, err := s.store.Group(ctx, s.pool, group.ID); err == nil {
-		group = full
-	}
-	return group, nil
+	return renamed, nil
 }
 
 // DeleteGroup removes a group; memberships cascade and authorization consumers
@@ -128,38 +124,34 @@ func (s *Service) DeleteGroup(ctx context.Context, actor Actor, groupID string) 
 	if err := s.requireTenantAdmin(actor); err != nil {
 		return err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	group, err := s.store.GroupForUpdate(ctx, tx, groupID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound("group")
-		}
-		return errs.Internal(err)
-	}
-	if group.TenantID != actor.TenantID {
-		return errNotFound("group")
-	}
-	if s.groupGuard != nil {
-		if err := s.groupGuard(ctx, actor.TenantID, group.ID); err != nil {
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.GroupForUpdate(ctx, tx, groupID)
+		group, err := db.One("group", row, rowErr)
+		if err != nil {
 			return err
 		}
-	}
-	if _, err := s.store.DeleteGroup(ctx, tx, group.ID); err != nil {
-		return errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: actor.TenantID, Action: "group.delete", ResourceType: "group", ResourceID: group.ID,
-		Before: map[string]any{"name": group.Name},
-	}); err != nil {
+		if group.TenantID != actor.TenantID {
+			return errNotFound("group")
+		}
+		if s.groupGuard != nil {
+			if err := s.groupGuard(ctx, actor.TenantID, group.ID); err != nil {
+				return err
+			}
+		}
+		if _, err := s.store.DeleteGroup(ctx, tx, group.ID); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: actor.TenantID, Action: "group.delete", ResourceType: "group", ResourceID: group.ID,
+			Before: map[string]any{"name": group.Name},
+		}); err != nil {
+			return err
+		}
+		s.publishAuthzChange(ctx, tx, actor.TenantID)
+		return nil
+	})
+	if _, err := db.One("group", Group{}, txErr); err != nil {
 		return err
-	}
-	s.publishAuthzChange(ctx, tx, actor.TenantID)
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
 	}
 	return nil
 }
@@ -170,9 +162,10 @@ func (s *Service) GroupMembers(ctx context.Context, actor Actor, groupID string)
 	if err != nil {
 		return nil, err
 	}
-	members, err := s.store.GroupMembers(ctx, s.pool, group.ID)
-	if err != nil {
-		return nil, errs.Internal(err)
+	listed, listErr := s.store.GroupMembers(ctx, s.pool, group.ID)
+	members, listErr := db.One("user", listed, listErr)
+	if listErr != nil {
+		return nil, listErr
 	}
 	return members, nil
 }
@@ -192,58 +185,58 @@ func (s *Service) AddGroupMembers(ctx context.Context, actor Actor, groupID stri
 		return BatchWriteResult{}, fieldInvalid("user_ids", "at most 100 users per batch")
 	}
 	now := s.clock.Now()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return BatchWriteResult{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	group, err := s.store.GroupForUpdate(ctx, tx, groupID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return BatchWriteResult{}, errNotFound("group")
+	var result BatchWriteResult
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.GroupForUpdate(ctx, tx, groupID)
+		group, err := db.One("group", row, rowErr)
+		if err != nil {
+			return err
 		}
-		return BatchWriteResult{}, errs.Internal(err)
-	}
-	if group.TenantID != actor.TenantID {
-		return BatchWriteResult{}, errNotFound("group")
-	}
-	users, err := s.store.UsersByIDs(ctx, tx, actor.TenantID, ids)
-	if err != nil {
-		return BatchWriteResult{}, errs.Internal(err)
-	}
-	known := make(map[string]struct{}, len(users))
-	for _, u := range users {
-		known[u.ID] = struct{}{}
-	}
-	results := make([]BatchItem, 0, len(ids))
-	missing := false
-	for i, id := range ids {
-		if _, ok := known[id]; ok {
-			results = append(results, BatchItem{Index: i, Status: "ok"})
-			continue
+		if group.TenantID != actor.TenantID {
+			return errNotFound("group")
 		}
-		missing = true
-		results = append(results, BatchItem{Index: i, Status: "error",
-			Error: &itemError{Code: "resource.not_found", Message: "user not found"}})
-	}
-	if missing {
-		return BatchWriteResult{Succeeded: false, Applied: 0, Results: results}, nil
-	}
-	applied, err := s.store.AddGroupMembers(ctx, tx, group.ID, actor.TenantID, ids, now)
-	if err != nil {
-		return BatchWriteResult{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: actor.TenantID, Action: "group.member_add", ResourceType: "group", ResourceID: group.ID,
-		After: map[string]any{"user_ids": ids, "applied": applied},
-	}); err != nil {
+		users, err := s.store.UsersByIDs(ctx, tx, actor.TenantID, ids)
+		if err != nil {
+			users, err = db.One("user", users, err)
+			return err
+		}
+		known := make(map[string]struct{}, len(users))
+		for _, u := range users {
+			known[u.ID] = struct{}{}
+		}
+		results := make([]BatchItem, 0, len(ids))
+		missing := false
+		for i, id := range ids {
+			if _, ok := known[id]; ok {
+				results = append(results, BatchItem{Index: i, Status: "ok"})
+				continue
+			}
+			missing = true
+			results = append(results, BatchItem{Index: i, Status: "error",
+				Error: &itemError{Code: "resource.not_found", Message: "user not found"}})
+		}
+		if missing {
+			result = BatchWriteResult{Succeeded: false, Applied: 0, Results: results}
+			return nil
+		}
+		applied, err := s.store.AddGroupMembers(ctx, tx, group.ID, actor.TenantID, ids, now)
+		if err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: actor.TenantID, Action: "group.member_add", ResourceType: "group", ResourceID: group.ID,
+			After: map[string]any{"user_ids": ids, "applied": applied},
+		}); err != nil {
+			return err
+		}
+		s.publishAuthzChange(ctx, tx, actor.TenantID, ids...)
+		result = BatchWriteResult{Succeeded: true, Applied: int(applied), Results: results}
+		return nil
+	})
+	if _, err := db.One("group", Group{}, txErr); err != nil {
 		return BatchWriteResult{}, err
 	}
-	s.publishAuthzChange(ctx, tx, actor.TenantID, ids...)
-	if err := tx.Commit(ctx); err != nil {
-		return BatchWriteResult{}, errs.Internal(err)
-	}
-	return BatchWriteResult{Succeeded: true, Applied: int(applied), Results: results}, nil
+	return result, nil
 }
 
 // RemoveGroupMembers removes up to 100 members in one transaction.
@@ -258,31 +251,30 @@ func (s *Service) RemoveGroupMembers(ctx context.Context, actor Actor, groupID s
 	if len(ids) > MaxBatchMembers {
 		return fieldInvalid("user_ids", "at most 100 users per batch")
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	group, err := s.store.GroupForUpdate(ctx, tx, groupID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.GroupForUpdate(ctx, tx, groupID)
+		group, err := db.One("group", row, rowErr)
+		if err != nil {
+			return err
+		}
+		if group.TenantID != actor.TenantID {
 			return errNotFound("group")
 		}
-		return errs.Internal(err)
-	}
-	if group.TenantID != actor.TenantID {
-		return errNotFound("group")
-	}
-	removed, err := s.store.RemoveGroupMembers(ctx, tx, group.ID, ids)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: actor.TenantID, Action: "group.member_remove", ResourceType: "group", ResourceID: group.ID,
-		After: map[string]any{"user_ids": ids, "removed": removed},
-	}); err != nil {
+		removed, err := s.store.RemoveGroupMembers(ctx, tx, group.ID, ids)
+		if err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: actor.TenantID, Action: "group.member_remove", ResourceType: "group", ResourceID: group.ID,
+			After: map[string]any{"user_ids": ids, "removed": removed},
+		}); err != nil {
+			return err
+		}
+		s.publishAuthzChange(ctx, tx, actor.TenantID, ids...)
+		return nil
+	})
+	if _, err := db.One("group", Group{}, txErr); err != nil {
 		return err
 	}
-	s.publishAuthzChange(ctx, tx, actor.TenantID, ids...)
-	return tx.Commit(ctx)
+	return nil
 }

@@ -2,7 +2,6 @@ package identity
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -38,36 +37,35 @@ func (s *Service) CreateUser(ctx context.Context, actor Actor, req CreateUserReq
 		Email: email, Status: UserActive, PasswordHash: hash, Scopes: []string{ScopeMember},
 		CreatedAt: now, UpdatedAt: now,
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return User{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := s.requireGroupsInTenant(ctx, tx, tenantID, groupIDs); err != nil {
-		return User{}, err
-	}
-	if err := s.store.CreateUser(ctx, tx, user); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok {
-			switch constraint {
-			case "users_username_key":
-				return User{}, errs.Conflict("user.username_conflict", "username already exists")
-			case "users_email_key":
-				return User{}, errs.Conflict("user.email_conflict", "email already exists")
-			}
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := s.requireGroupsInTenant(ctx, tx, tenantID, groupIDs); err != nil {
+			return err
 		}
-		return User{}, errs.Internal(err)
-	}
-	if err := s.store.ReplaceUserGroups(ctx, tx, user.ID, tenantID, groupIDs, now); err != nil {
-		return User{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: tenantID, Action: "user.create", ResourceType: "user", ResourceID: user.ID,
-		After: map[string]any{"username": user.Username, "email": user.Email, "scopes": user.Scopes},
-	}); err != nil {
+		if err := s.store.CreateUser(ctx, tx, user); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok {
+				switch constraint {
+				case "users_username_key":
+					return errs.Conflict("user.username_conflict", "username already exists")
+				case "users_email_key":
+					return errs.Conflict("user.email_conflict", "email already exists")
+				}
+			}
+			return err
+		}
+		if err := s.store.ReplaceUserGroups(ctx, tx, user.ID, tenantID, groupIDs, now); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: tenantID, Action: "user.create", ResourceType: "user", ResourceID: user.ID,
+			After: map[string]any{"username": user.Username, "email": user.Email, "scopes": user.Scopes},
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	user, err = db.One("user", user, txErr)
+	if err != nil {
 		return User{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return User{}, errs.Internal(err)
 	}
 	return user, nil
 }
@@ -77,9 +75,10 @@ func (s *Service) ListUsers(ctx context.Context, actor Actor, limit, offset int)
 	if err := s.requireTenantAdmin(actor); err != nil {
 		return nil, 0, err
 	}
-	items, total, err := s.store.ListUsers(ctx, s.pool, actor.TenantID, limit, offset)
-	if err != nil {
-		return nil, 0, errs.Internal(err)
+	items, total, listErr := s.store.ListUsers(ctx, s.pool, actor.TenantID, limit, offset)
+	items, listErr = db.One("user", items, listErr)
+	if listErr != nil {
+		return nil, 0, listErr
 	}
 	return items, total, nil
 }
@@ -89,12 +88,10 @@ func (s *Service) GetUser(ctx context.Context, actor Actor, userID string) (User
 	if err := s.requireTenantAdmin(actor); err != nil {
 		return User{}, err
 	}
-	user, err := s.store.User(ctx, s.pool, userID)
+	loaded, loadErr := s.store.User(ctx, s.pool, userID)
+	user, err := db.One("user", loaded, loadErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return User{}, errNotFound("user")
-		}
-		return User{}, errs.Internal(err)
+		return User{}, err
 	}
 	if derefString(user.TenantID) != actor.TenantID {
 		return User{}, errNotFound("user")
@@ -129,69 +126,68 @@ func (s *Service) UpdateUser(ctx context.Context, actor Actor, userID string, re
 		groupIDs = dedupe(*req.GroupIDs)
 	}
 	now := s.clock.Now()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return User{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	user, err := s.store.UserForUpdate(ctx, tx, userID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return User{}, errNotFound("user")
+	var updated User
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.UserForUpdate(ctx, tx, userID)
+		user, err := db.One("user", row, rowErr)
+		if err != nil {
+			return err
 		}
-		return User{}, errs.Internal(err)
-	}
-	if derefString(user.TenantID) != actor.TenantID {
-		return User{}, errNotFound("user")
-	}
-	if req.GroupIDs != nil {
-		if err := s.requireGroupsInTenant(ctx, tx, actor.TenantID, groupIDs); err != nil {
-			return User{}, err
+		if derefString(user.TenantID) != actor.TenantID {
+			return errNotFound("user")
 		}
-	}
-	before := map[string]any{"email": user.Email, "status": user.Status, "scopes": user.Scopes}
-	bumpEpoch := false
-	if req.Email != nil {
-		user.Email = NormalizeEmail(*req.Email)
-	}
-	if req.Status != nil && *req.Status != user.Status {
-		user.Status = *req.Status
-		bumpEpoch = true
-	}
-	if req.Scopes != nil && !sameStrings(scopes, user.Scopes) {
-		user.Scopes = scopes
-		bumpEpoch = true
-	}
-	if bumpEpoch {
-		user.AuthEpoch++
-	}
-	user.UpdatedAt = now
-	if err := s.store.UpdateUser(ctx, tx, user); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "users_email_key" {
-			return User{}, errs.Conflict("user.email_conflict", "email already exists")
+		if req.GroupIDs != nil {
+			if err := s.requireGroupsInTenant(ctx, tx, actor.TenantID, groupIDs); err != nil {
+				return err
+			}
 		}
-		return User{}, errs.Internal(err)
-	}
-	if req.GroupIDs != nil {
-		if err := s.store.ReplaceUserGroups(ctx, tx, user.ID, actor.TenantID, groupIDs, now); err != nil {
-			return User{}, errs.Internal(err)
+		before := map[string]any{"email": user.Email, "status": user.Status, "scopes": user.Scopes}
+		bumpEpoch := false
+		if req.Email != nil {
+			user.Email = NormalizeEmail(*req.Email)
 		}
+		if req.Status != nil && *req.Status != user.Status {
+			user.Status = *req.Status
+			bumpEpoch = true
+		}
+		if req.Scopes != nil && !sameStrings(scopes, user.Scopes) {
+			user.Scopes = scopes
+			bumpEpoch = true
+		}
+		if bumpEpoch {
+			user.AuthEpoch++
+		}
+		user.UpdatedAt = now
+		if err := s.store.UpdateUser(ctx, tx, user); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "users_email_key" {
+				return errs.Conflict("user.email_conflict", "email already exists")
+			}
+			return err
+		}
+		if req.GroupIDs != nil {
+			if err := s.store.ReplaceUserGroups(ctx, tx, user.ID, actor.TenantID, groupIDs, now); err != nil {
+				return err
+			}
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: actor.TenantID, Action: "user.update", ResourceType: "user", ResourceID: user.ID,
+			Before: before, After: map[string]any{"email": user.Email, "status": user.Status, "scopes": user.Scopes},
+		}); err != nil {
+			return err
+		}
+		s.publishChange(ctx, tx, actor.TenantID, user.ID)
+		if req.GroupIDs != nil {
+			s.publishAuthzChange(ctx, tx, actor.TenantID, user.ID)
+		}
+		updated = user
+		return nil
+	})
+	updated, updatedErr := db.One("user", updated, txErr)
+	if updatedErr != nil {
+		return User{}, updatedErr
 	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: actor.TenantID, Action: "user.update", ResourceType: "user", ResourceID: user.ID,
-		Before: before, After: map[string]any{"email": user.Email, "status": user.Status, "scopes": user.Scopes},
-	}); err != nil {
-		return User{}, err
-	}
-	s.publishChange(ctx, tx, actor.TenantID, user.ID)
-	if req.GroupIDs != nil {
-		s.publishAuthzChange(ctx, tx, actor.TenantID, user.ID)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return User{}, errs.Internal(err)
-	}
-	s.invalidateUsers(user.ID)
-	return user, nil
+	s.invalidateUsers(updated.ID)
+	return updated, nil
 }
 
 // ResetPassword sets a new password, bumps auth_epoch and revokes every refresh
@@ -208,39 +204,37 @@ func (s *Service) ResetPassword(ctx context.Context, actor Actor, userID, newPas
 		return errs.Internal(err)
 	}
 	now := s.clock.Now()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	user, err := s.store.UserForUpdate(ctx, tx, userID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+	var updated User
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.UserForUpdate(ctx, tx, userID)
+		user, err := db.One("user", row, rowErr)
+		if err != nil {
+			return err
+		}
+		if derefString(user.TenantID) != actor.TenantID {
 			return errNotFound("user")
 		}
-		return errs.Internal(err)
-	}
-	if derefString(user.TenantID) != actor.TenantID {
-		return errNotFound("user")
-	}
-	if err := s.store.UpdatePassword(ctx, tx, user.ID, hash, user.AuthEpoch+1, now); err != nil {
-		return errs.Internal(err)
-	}
-	revoked, err := s.store.RevokeUserTokens(ctx, tx, user.ID, now)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: actor.TenantID, Action: "user.password_reset", ResourceType: "user", ResourceID: user.ID,
-		After: map[string]any{"revoked_refresh_tokens": revoked},
-	}); err != nil {
+		if err := s.store.UpdatePassword(ctx, tx, user.ID, hash, user.AuthEpoch+1, now); err != nil {
+			return err
+		}
+		revoked, err := s.store.RevokeUserTokens(ctx, tx, user.ID, now)
+		if err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: actor.TenantID, Action: "user.password_reset", ResourceType: "user", ResourceID: user.ID,
+			After: map[string]any{"revoked_refresh_tokens": revoked},
+		}); err != nil {
+			return err
+		}
+		s.publishChange(ctx, tx, actor.TenantID, user.ID)
+		updated = user
+		return nil
+	})
+	if _, err := db.One("user", updated, txErr); err != nil {
 		return err
 	}
-	s.publishChange(ctx, tx, actor.TenantID, user.ID)
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
-	}
-	s.invalidateUsers(user.ID)
+	s.invalidateUsers(updated.ID)
 	return nil
 }
 
@@ -249,9 +243,10 @@ func (s *Service) requireGroupsInTenant(ctx context.Context, q querier, tenantID
 	if len(groupIDs) == 0 {
 		return nil
 	}
-	found, err := s.store.GroupsByIDs(ctx, q, tenantID, groupIDs)
-	if err != nil {
-		return errs.Internal(err)
+	found, foundErr := s.store.GroupsByIDs(ctx, q, tenantID, groupIDs)
+	found, foundErr = db.One("group", found, foundErr)
+	if foundErr != nil {
+		return foundErr
 	}
 	if len(found) == len(groupIDs) {
 		return nil
