@@ -132,6 +132,16 @@ func errFileMissing() *errs.Error {
 	return errs.New("internal.error", http.StatusInternalServerError, "the staged upload is no longer available")
 }
 
+// errStagedFileMissing refuses a retry of an import whose staged upload is gone.
+// It is a 409, not a 500: the retry re-runs the same file_path, so the only way
+// forward is to upload the file again, which the message says.
+func errStagedFileMissing() *errs.Error {
+	e := errs.New("job.not_retryable", http.StatusConflict,
+		"the staged import file is no longer available; upload the file again")
+	e.Details = map[string]any{"reason": "staged_file_missing"}
+	return e
+}
+
 // sortedDiagnostics orders a field diagnostic list so an error response is
 // byte-identical for the same request.
 func sortedDiagnostics(items []map[string]any) []map[string]any {

@@ -49,7 +49,11 @@ const (
 	// The milestone close re-froze the measured number of legitimate construction
 	// seams: 32, each carrying a "// seam:" annotation with the reason the shared
 	// Stack cannot express it.
-	ctorExemptBaseline = 32
+	//
+	// Refactor ticket 04 (job run identity and lease) lowered it to 30: the lease
+	// recovery case no longer builds two jobs.Service instances, because ownership
+	// is a fact of the row and the workers of one pool carry distinct worker ids.
+	ctorExemptBaseline = 30
 )
 
 // serviceConstructors are the packages whose New() assembles a slice.

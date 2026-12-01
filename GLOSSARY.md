@@ -114,6 +114,18 @@ _Avoid_: 作业、后台进程、Job 队列、异步请求
 代码标识：jobs.Artifact，落盘在 ARTIFACT_DIR/<tenant>/<job>/<artifact>。
 _Avoid_: 附件、临时文件、导出结果、下载链接
 
+**租约（Lease）**：
+worker 认领任务时写下的所有权窗口（worker_id 与 lease_until）。续约、进度与终态写入都以它为准：
+租约过期即视为可能已被回收，旧 attempt 不再写任何东西；维护扫描只回收「已过期」的租约。
+代码标识：jobs.Lease（Renew / Owned / Progress / Release / Artifacts）。
+_Avoid_: 锁、心跳锁、任务进程
+
+**任务执行（Run）**：
+一次 attempt 的进程内句柄，携带任务行、执行身份（租户/操作者/request_id）、租约与产物存储；
+handler 只通过它工作，不再自己从任务行重建身份。
+代码标识：jobs.Run（Context / Lease / Artifact / Progress / KeepStaging）。
+_Avoid_: 作业上下文、后台 ctx
+
 **关系边（Relation Edge）**：
 「某条记录的某个关联字段指向某条目标记录」的一条持久化事实，是关系数据的唯一事实源；`records.data` 里的关联值是它的派生快照。
 代码标识：record_links（详见 [ADR-0011](docs/adr/0011-record-links-source-of-truth.md)）。
