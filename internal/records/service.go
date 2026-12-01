@@ -83,22 +83,13 @@ func (s *Service) SetPublisher(p Publisher) {
 
 // New builds the service with production defaults for anything omitted.
 func New(d Deps) *Service {
-	clk := d.Clock
-	if clk == nil {
-		clk = clock.System{}
-	}
-	ids := d.IDs
-	if ids == nil {
-		ids = idgen.NewULID()
-	}
+	clk := clock.Or(d.Clock)
+	ids := idgen.Or(d.IDs)
 	log := d.Log
 	if log == nil {
 		log = slog.Default()
 	}
-	audit := d.Audit
-	if audit == nil {
-		audit = ports.LogAudit{Log: log}
-	}
+	audit := ports.AuditOr(d.Audit, log)
 	alert := d.Alert
 	if alert == nil {
 		alert = ports.LogAlert{Log: log}
