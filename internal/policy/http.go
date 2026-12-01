@@ -6,20 +6,21 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
-	"github.com/go-chi/chi/v5"
 )
 
-// Mount registers the role and role-binding endpoints under /v1. The root
-// composition mounts this next to the other slices.
-func (s *Service) Mount(r chi.Router) {
-	r.Get("/apps/{app_id}/roles", httpx.Endpoint(s.handleListRoles))
-	r.Post("/apps/{app_id}/roles", httpx.Endpoint(s.handleCreateRole))
-	r.Get("/apps/{app_id}/roles/{role_id}", httpx.Endpoint(s.handleGetRole))
-	r.Patch("/apps/{app_id}/roles/{role_id}", httpx.Endpoint(s.handleUpdateRole))
-	r.Delete("/apps/{app_id}/roles/{role_id}", httpx.Endpoint(s.handleDeleteRole))
-	r.Get("/apps/{app_id}/role-bindings", httpx.Endpoint(s.handleListBindings))
-	r.Post("/apps/{app_id}/role-bindings", httpx.Endpoint(s.handleCreateBinding))
-	r.Delete("/apps/{app_id}/role-bindings/{binding_id}", httpx.Endpoint(s.handleDeleteBinding))
+// Routes describes the role and role-binding endpoints. The root composition
+// mounts the table next to the other slices.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Get("/apps/{app_id}/roles", httpx.Endpoint(s.handleListRoles)),
+		httpx.Post("/apps/{app_id}/roles", httpx.Endpoint(s.handleCreateRole)),
+		httpx.Get("/apps/{app_id}/roles/{role_id}", httpx.Endpoint(s.handleGetRole)),
+		httpx.Patch("/apps/{app_id}/roles/{role_id}", httpx.Endpoint(s.handleUpdateRole)),
+		httpx.Delete("/apps/{app_id}/roles/{role_id}", httpx.Endpoint(s.handleDeleteRole)),
+		httpx.Get("/apps/{app_id}/role-bindings", httpx.Endpoint(s.handleListBindings)),
+		httpx.Post("/apps/{app_id}/role-bindings", httpx.Endpoint(s.handleCreateBinding)),
+		httpx.Delete("/apps/{app_id}/role-bindings/{binding_id}", httpx.Endpoint(s.handleDeleteBinding)),
+	}
 }
 
 // --- roles ---
