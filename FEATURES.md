@@ -610,7 +610,7 @@ gantt
 - 里程碑：M2
 - 行为：把记录或整表恢复到指定时间点/操作序号；恢复本身是一次新写入并留审计，不物理回滚日志。
 - 验收：Given 恢复到 T 时刻，Then 记录值等于 T 时刻状态且 `version` 继续递增；Given 期间字段被删除，Then 恢复跳过该字段并给出警告。
-- API：`POST /v1/records/{record_id}/restore`、`POST /v1/tables/{table_id}/restore`｜数据：`operations`、`records`｜权限：`record:update` / `table:manage`
+- API：`POST /v1/records/{record_id}/restore`、`POST /v1/tables/{table_id}/history:restore`｜数据：`operations`、`records`｜权限：`record:update` / `table:manage`
 
 ### F-CLB-006 通知
 - 里程碑：M4
@@ -626,7 +626,7 @@ gantt
 - 里程碑：M2
 - 行为：上传 CSV，按表头映射字段，先干跑给出错误报告（类型不匹配、必填缺失、重复），确认后写入；支持大文件分批。
 - 验收：Given 第 500 行类型错误，Then 干跑报告指出行号与原因且不写入；Given 确认写入 5 万行，Then 分批提交且任一批失败可回滚整次导入。
-- API：`POST /v1/tables/{table_id}/imports`（multipart）、`GET /v1/imports/{import_id}`｜数据：`import_jobs`、`records`｜权限：`record:create`
+- API：`GET|POST /v1/tables/{table_id}/imports`（POST 为 multipart）、`GET /v1/imports/{import_id}`｜数据：`import_jobs`、`records`｜权限：`record:create`
 
 ### F-IOF-002 导出（CSV / JSON）
 - 里程碑：M2
@@ -805,7 +805,7 @@ gantt
 - API：`GET /v1/admin/usage`、`GET|PUT /v1/admin/limits`｜数据：`usage_counters`｜权限：`tenant_admin` / `platform_admin`
 
 ### F-PLT-005 审计查询
-- 里程碑：M1
+- 里程碑：M2（审计查询与同步 CSV 导出已随 M1 提供；异步导出依赖 M2 任务框架）
 - 行为：按时间、操作者、资源、动作查询审计；导出为 CSV；审计不可修改、不可删除（仅按保留期归档）。
 - 验收：Given 查询某记录的全部改动，Then 返回完整链路且包含 `request_id`；Given 尝试删除审计，Then 无接口可用。
 - API：`GET /v1/admin/audit`、`POST /v1/admin/audit/exports`｜数据：`audit_logs`｜权限：`tenant_admin` / `platform_admin`
@@ -858,7 +858,7 @@ gantt
 | DSH 仪表盘 | | | | ● | |
 | AIX 智能 | | | | | ● |
 | PGE 页面 | | | | | ● |
-| PLT 平台管理 | ●(配置/审计/告警/诊断) | | ●(用量/备份/订阅) | | ●(扩展点) |
+| PLT 平台管理 | ●(配置/审计查询/告警/诊断) | ○(审计导出) | ●(用量/备份/订阅) | | ●(扩展点) |
 
 ## 22. 端点总览
 

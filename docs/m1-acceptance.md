@@ -56,7 +56,7 @@ go test ./internal/policy -run '^$' -bench BenchmarkDecideCacheHit -benchtime 1x
 - 查询：嵌套 DSL、类型算子、行谓词强制注入、字段裁剪、3 键排序、offset/cursor、签名游标、只读快照入口。
 - 视图：grid 视图、默认视图、筛选/排序/字段显隐与列宽、个人视图、复制、最后视图保护、删除字段告警、权限交集。
 - 协同：WebSocket 握手、hello、逐单元格广播、LWW/段落三段合并、幂等 op、断线补齐与快照、presence/cursor、背压、撤权关闭。
-- 平台：配置热更新/版本回滚、功能开关、限额与用量、限流、审计查询/CSV、告警聚合、健康检查。
+- 平台：配置热更新/版本回滚、功能开关、限额与用量、限流、审计查询/同步 CSV 导出、告警聚合、健康检查。
 - 关联字段：link 类型注册、目标表/记录校验、悬空摘要、批量 label 补齐、筛选。
 
 ## 已知限制
@@ -67,6 +67,7 @@ go test ./internal/policy -run '^$' -bench BenchmarkDecideCacheHit -benchtime 1x
 - 本地 Windows 已装 gcc（MSYS2，D:\Programs\msys2\ucrt64\bin）：把该目录加入 PATH 后 `make test-race` 可本地运行；Docker 守护进程在开发机未启动，镜像构建仍由 CI 验证。
 - 审计/告警清理开关是纵深防御，生产应分离应用与迁移数据库账号。
 - 限流为进程内，多实例为实例数倍。
+- 审计导出仅同步 CSV（`GET /v1/admin/audit/export`）；异步导出任务 `POST /v1/admin/audit/exports` 依赖 M2 任务框架，未实现（F-PLT-005 因此记为 M2）。
 
 ## 收尾
 
