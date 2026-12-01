@@ -24,12 +24,11 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Resu
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	items, total, err := s.List(r.Context(), httpx.PathParam(r, "record_id"),
-		PageParams{Limit: params.Limit, Offset: params.Offset})
+	page, err := s.List(r.Context(), httpx.PathParam(r, "record_id"), params.Form())
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(items, total)}, nil
+	return httpx.Result{Status: http.StatusOK, Body: page}, nil
 }
 
 func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {

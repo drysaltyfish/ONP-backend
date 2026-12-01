@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/audit"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 )
 
@@ -28,7 +29,7 @@ func TestRecordCommitsWithCallerTransaction(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, audit.PageParams{Limit: 10})
+	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: "tenant-a"}, pagination.Form{Limit: 10, Keyset: true})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -244,7 +245,7 @@ func TestSystemActionsAllowEmptyTenant(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	page, err := h.svc.ListAudit(ctx, audit.Filter{}, audit.PageParams{Limit: 10, Offset: new(int)})
+	page, err := h.svc.ListAudit(ctx, audit.Filter{}, pagination.Form{Limit: 10, Offset: new(int)})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

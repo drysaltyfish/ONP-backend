@@ -7,7 +7,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
-	"github.com/bitnp/onp-backend/internal/views"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 )
 
 // benchRows is the seeded table size of the grouped read target in spec 7.3.
@@ -60,7 +60,7 @@ func BenchmarkViewGrouped100k(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		page, err := h.Runtime.Views.Records(svcCtx, viewID, views.PageParams{Limit: 100})
+		page, err := h.Runtime.Views.Records(svcCtx, viewID, pagination.Form{Limit: 100})
 		if err != nil {
 			b.Fatalf("grouped read: %v", err)
 		}
