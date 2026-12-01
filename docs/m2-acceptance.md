@@ -38,7 +38,7 @@
 | `py scripts/validate_openapi.py` | 通过：`paths=115 operations=168 schemas=46 refs=423` |
 | `py scripts/check_conventions.py` | 通过（含 `docs-required`、`readme-length`、`readme-sections`、`docs-links`、`file-length` 等全部检查） |
 | `go test ./internal/app -run 'TestRoutes' -count=1` | 通过（路由表与 openapi 差集为零） |
-| `go run ./scripts/harnessmetrics` | `support=116,218 B`（基线 153,600 B）、`construction sites=30`（基线 30）、`duplicates=0` → OK |
+| `go run ./scripts/harnessmetrics` | `support=116,019 B`（基线 153,600 B）、`construction sites=30`（基线 30）、`duplicates=0` → OK |
 
 ### 契约
 
@@ -52,7 +52,7 @@ M2 的十八张工单把共享 harness 从「M1 fixtures」扩成「M1 + M2 fixt
 
 | 指标 | 实测 | 重冻结基线 |
 |---|---|---|
-| support | 116,218 B | 153,600 B（口径变更，基线不随之下调） |
+| support | 116,019 B | 153,600 B（口径变更，基线不随之下调） |
 | construction seams | 30（0 处未标注） | 30 |
 
 口径在 refactor-07 票 29 变更（按跨测试文件引用度量）；门禁不能靠改口径变松，所以基线仍保留 M2 收尾的 153,600 B，只降不升。
@@ -366,7 +366,7 @@ go test ./internal/views  -run '^$' -bench BenchmarkViewGrouped100k -benchtime=1
 
 门禁与基线（本分支实跑）：`gofmt -l .` 无输出；`go vet ./...`、`go build ./...` 通过；
 `py scripts/validate_openapi.py` 通过（`paths=115 operations=168 schemas=46 refs=423`）；
-`py scripts/check_conventions.py` 全 OK；`go run ./scripts/harnessmetrics` 通过——support 116,218 B
+`py scripts/check_conventions.py` 全 OK；`go run ./scripts/harnessmetrics` 通过——support 116,019 B
 （基线 153,600，未上调）、构造点 30（基线 30，未上调）。新增的两处 harness 变更是签名放宽
 （`newHarness` 接受 `testing.TB`、`readAll`/`decodeJSON`/`jobOf`/`lastID` 接受 `testing.TB`），
 让 §7.3 的三条基准复用同一份 `testutil.NewStackWith` 装配，没有新增构造点。
@@ -399,4 +399,4 @@ go test ./internal/views  -run '^$' -bench BenchmarkViewGrouped100k -benchtime=1
 | 存储 | `records.data` 单一事实源 | 边表与 CRDT 是事实源，`records.data` 的关联值与文本是派生快照 |
 | 保留 | 协同 168 小时 | `collab.resume_max_ops`（补齐）+ `history.retention_days`（历史）两个窗口 |
 | 契约 | 158 operations | 168 operations（115 paths），M2 占位全部翻转，无 `x-reason` 残留 |
-| harness | support 101,356 B / 28 构造点 | support 116,218 B（基线 153,600）/ 30 构造点 |
+| harness | support 101,356 B / 28 构造点 | support 116,019 B（基线 153,600）/ 30 构造点 |

@@ -72,7 +72,7 @@
 
 调用方只需要知道「我是哪种写入」：它不再需要知道这个入口会不会写 `operations`、行谓词在关系派生
 之前还是之后、干跑和真写差在哪。`writeRecord` 返回的结果里带新的 version、真正变了的字段以及它们原来的值，
-干跑报的就是真写会做的那份 diff（批量干跑 `BulkValidate` 因此与真实写入同一判定，含 `limit.record_count`）。
+干跑报的就是真写会做的那份 diff（批量干跑 `BulkValidate` 与 `POST .../records:validate` 因此与真实写入同一判定，含 `limit.record_count`）。资源上限类错误不走 200-envelope：它们按真写的 typed 错误原样返回（例如 `409 limit.record_count_exceeded`），只有字段级校验问题进 200 的 `errors[]`。
 删除与「撤销删除」是记录生命周期转换，不是单元格写入，留在 `deleteOne` / `restoreOne`。
 
 ## 序号与自动编号
@@ -250,7 +250,7 @@ type FieldValueCheck interface {
    `field.deleted`（字段已删除）、`field.readonly`（服务端维护字段）、`field.forbidden`（调用者不可写）、
    `field.required`（目标为空但字段必填）、`field.invalid`（历史值对当前字段定义不合法，例如改过类型或收紧上限）。
 6. **历史不完整的记录整条跳过**（`history.incomplete`）：`operations` 只保留 `history.retention_days`（默认 180 天），
-   清理任务按天删除过期行，所以重放前要逐条检查「该记录最早一条仍保留的 `cell_write` 是否还在窗口内」。
+   清理任务按天删除过期行，所以重放前要做两级检查：记录级看「该记录最早一条仍保留的 `cell_write` 是否还在窗口内」，字段级看「每个当前非空的单元格是否都有仍保留的写入」。任一级不满足就整条跳过并返回 `history.incomplete`——宁可少恢复一条，也不能把读不到的历史读成空值（2026-12 评审修复：只有记录级判据时，A 字段的写入在窗口外、B 字段今天写过，A 会被静默清空）。
    不完整时该记录**不写任何单元格**并进 `warnings`——「没有保留的写入」不等于「目标值为空」，否则一次合法请求
    就会把 180 天没被写过的记录清空。目标点在窗口内只说明请求合法，不说明每条记录都答得出来。
 
