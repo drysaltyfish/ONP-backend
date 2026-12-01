@@ -87,16 +87,18 @@ func New(d Deps) *Service {
 // Page is one page of a view read plus the degradations it reported and, for a
 // grouped view, the group summary of the whole read scope.
 type Page struct {
-	Items      []records.Record
-	Total      *int
-	NextCursor string
-	Warnings   []Warning
+	// Page is the shared list envelope. The members are promoted, so the wire
+	// shape stays flat (items, total while paging by offset, next_cursor while
+	// another page exists) and the slice cannot drift from pagination.
+	pagination.Page[records.Record]
+	// Warnings reports a stored configuration member that was ignored.
+	Warnings []Warning `json:"warnings,omitempty"`
 	// Groups is the summary of a grouped read: one entry per group in the same
 	// order as the first appearance of each group key in the page.
-	Groups []Group
+	Groups []Group `json:"groups,omitempty"`
 	// GroupsTruncated reports that the scope has more groups than the aggregate
 	// bucket limit: the summary is cut, the page is not.
-	GroupsTruncated bool
+	GroupsTruncated bool `json:"groups_truncated,omitempty"`
 }
 
 // viewContext is one located view with the table, the fields and the subject
@@ -481,7 +483,7 @@ func (s *Service) Duplicate(ctx context.Context, viewID string) (View, error) {
 }
 
 // Records reads one page of the records a view shows (F-VEW-005).
-func (s *Service) Records(ctx context.Context, viewID string, params PageParams) (Page, error) {
+func (s *Service) Records(ctx context.Context, viewID string, form pagination.Form) (Page, error) {
 	sub, err := s.subject(ctx)
 	if err != nil {
 		return Page{}, err
@@ -496,14 +498,15 @@ func (s *Service) Records(ctx context.Context, viewID string, params PageParams)
 	if err := requireVisible(located, sub); err != nil {
 		return Page{}, err
 	}
-	return s.readPage(ctx, located, params)
+	return s.readPage(ctx, located, form)
 }
 
 // readPage is the record read shared by the view endpoint and the share-token
-// endpoint. The record pipeline applies the record action, the row predicate,
-// the field trimming and the pagination of the caller, so a share token can
-// never widen what the caller may read.
-func (s *Service) readPage(ctx context.Context, located viewContext, params PageParams) (Page, error) {
+// endpoint. It takes the resolved pagination form and returns the shared page
+// envelope plus the view members. The record pipeline applies the record
+// action, the row predicate, the field trimming and the pagination of the
+// caller, so a share token can never widen what the caller may read.
+func (s *Service) readPage(ctx context.Context, located viewContext, form pagination.Form) (Page, error) {
 	if s.records == nil {
 		return Page{}, errs.Internal(errors.New("views: the record read pipeline is not configured"))
 	}
@@ -515,7 +518,7 @@ func (s *Service) readPage(ctx context.Context, located viewContext, params Page
 		return Page{}, err
 	}
 	plan.Warnings = append(plan.Warnings, whitelistWarnings...)
-	if len(plan.Group) > 0 && params.Cursor != "" {
+	if len(plan.Group) > 0 && form.Cursor != "" {
 		// A grouped read is offset-only: the keyset tuple would have to carry the
 		// group dimensions, and the summary describes the whole scope, so a cursor
 		// would promise a continuation the response cannot honour.
@@ -523,7 +526,7 @@ func (s *Service) readPage(ctx context.Context, located viewContext, params Page
 	}
 	request := query.Request{
 		Filter: plan.Filter, Sort: plan.Sort, Mask: plan.Mask,
-		Limit: params.Limit, Offset: params.Offset, Cursor: params.Cursor,
+		Limit: form.Limit, Offset: form.Offset, Cursor: form.Cursor,
 	}
 	if len(plan.Group) > 0 {
 		request.GroupOrder = groupFieldIDs(plan.Group)
@@ -532,7 +535,10 @@ func (s *Service) readPage(ctx context.Context, located viewContext, params Page
 	if err != nil {
 		return Page{}, err
 	}
-	out := Page{Items: page.Items, Total: page.Total, NextCursor: page.NextCursor, Warnings: plan.Warnings}
+	out := Page{
+		Page:     pagination.NewBothPage(page.Items, page.Total, page.NextCursor),
+		Warnings: plan.Warnings,
+	}
 	if len(plan.Group) == 0 {
 		return out, nil
 	}

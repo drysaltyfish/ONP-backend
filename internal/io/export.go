@@ -291,7 +291,7 @@ type viewPager struct {
 }
 
 func (p viewPager) page(ctx context.Context, offset *int, cursor string, limit int) (pageResult, error) {
-	page, err := p.views.Records(ctx, p.viewID, views.PageParams{
+	page, err := p.views.Records(ctx, p.viewID, pagination.Form{
 		Limit: limit, Offset: offset, Cursor: cursor,
 	})
 	if err != nil {

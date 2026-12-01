@@ -48,7 +48,7 @@ type PageReader interface {
 // (views.Service).
 type ViewReader interface {
 	Get(ctx context.Context, viewID string) (views.View, error)
-	Records(ctx context.Context, viewID string, params views.PageParams) (views.Page, error)
+	Records(ctx context.Context, viewID string, form pagination.Form) (views.Page, error)
 }
 
 // JobRunner is the task framework the export submits to and registers its

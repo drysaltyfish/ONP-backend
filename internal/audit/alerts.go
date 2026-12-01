@@ -12,6 +12,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -262,19 +263,19 @@ func (s *Service) writeAlerts(ctx context.Context, items []alertItem) {
 	}
 }
 
-// ListAlerts returns one page of aggregated alerts.
-func (s *Service) ListAlerts(ctx context.Context, f AlertFilter, p PageParams) (AlertPage, error) {
-	limit := p.Limit
+// ListAlerts returns one page of aggregated alerts. Like ListAudit it takes the
+// resolved pagination form and returns the shared page envelope.
+func (s *Service) ListAlerts(ctx context.Context, f AlertFilter, form pagination.Form) (pagination.Page[AlertEntry], error) {
+	limit := form.Limit
 	if limit <= 0 {
-		limit = 100
+		limit = pagination.DefaultSize
 	}
 	where, args := alertWhere(f, nil)
-	page := AlertPage{Items: []AlertEntry{}}
 
-	if p.Offset == nil {
-		at, id, err := decodeAuditCursor(s.codec, p.Cursor)
+	if form.Keyset {
+		at, id, err := decodeAuditCursor(s.codec, form.Cursor)
 		if err != nil {
-			return AlertPage{}, err
+			return pagination.Page[AlertEntry]{}, err
 		}
 		cursorWhere := where
 		if !at.IsZero() {
@@ -283,36 +284,30 @@ func (s *Service) ListAlerts(ctx context.Context, f AlertFilter, p PageParams) (
 		}
 		items, err := queryAlerts(ctx, s.pool, cursorWhere, args, limit+1, 0)
 		if err != nil {
-			return AlertPage{}, err
+			return pagination.Page[AlertEntry]{}, err
 		}
+		next := ""
 		if len(items) > limit {
 			last := items[limit-1]
-			next, err := encodeAuditCursor(s.codec, last.LastSeenAt, last.ID)
+			encoded, err := encodeAuditCursor(s.codec, last.LastSeenAt, last.ID)
 			if err != nil {
-				return AlertPage{}, err
+				return pagination.Page[AlertEntry]{}, err
 			}
-			page.NextCursor = next
+			next = encoded
 			items = items[:limit]
 		}
-		page.Items = items
-		return page, nil
+		return pagination.NewKeysetPage(items, next, next != ""), nil
 	}
 
 	var total int
 	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM alerts "+where, args...).Scan(&total); err != nil {
-		return AlertPage{}, err
+		return pagination.Page[AlertEntry]{}, err
 	}
-	offset := 0
-	if p.Offset != nil {
-		offset = *p.Offset
-	}
-	items, err := queryAlerts(ctx, s.pool, where, args, limit, offset)
+	items, err := queryAlerts(ctx, s.pool, where, args, limit, form.OffsetValue())
 	if err != nil {
-		return AlertPage{}, err
+		return pagination.Page[AlertEntry]{}, err
 	}
-	page.Items = items
-	page.Total = &total
-	return page, nil
+	return pagination.NewOffsetPage(items, total), nil
 }
 
 func alertWhere(f AlertFilter, args []any) (string, []any) {

@@ -56,9 +56,11 @@ func purgeBefore(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time, batc
 	return removed, err
 }
 
-// ListAudit returns one page of audit rows.
-func (s *Service) ListAudit(ctx context.Context, f Filter, p PageParams) (Page, error) {
-	return listAudit(ctx, s.pool, s.codec, f, p)
+// ListAudit returns one page of audit rows. It takes the resolved pagination
+// form and returns the shared page envelope, so the slice declares neither a
+// request shape nor a response wrapper of its own.
+func (s *Service) ListAudit(ctx context.Context, f Filter, form pagination.Form) (pagination.Page[Entry], error) {
+	return listAudit(ctx, s.pool, s.codec, f, form)
 }
 
 // auditWhere renders the shared filter and appends to args.
@@ -91,18 +93,17 @@ func auditWhere(f Filter, args []any) (string, []any) {
 	return where, args
 }
 
-func listAudit(ctx context.Context, pool *pgxpool.Pool, codec pagination.Codec, f Filter, p PageParams) (Page, error) {
-	limit := p.Limit
+func listAudit(ctx context.Context, pool *pgxpool.Pool, codec pagination.Codec, f Filter, form pagination.Form) (pagination.Page[Entry], error) {
+	limit := form.Limit
 	if limit <= 0 {
-		limit = 100
+		limit = pagination.DefaultSize
 	}
 	where, args := auditWhere(f, nil)
-	page := Page{Items: []Entry{}}
 
-	if p.Offset == nil {
-		at, id, err := decodeAuditCursor(codec, p.Cursor)
+	if form.Keyset {
+		at, id, err := decodeAuditCursor(codec, form.Cursor)
 		if err != nil {
-			return Page{}, err
+			return pagination.Page[Entry]{}, err
 		}
 		cursorWhere := where
 		if !at.IsZero() {
@@ -111,36 +112,30 @@ func listAudit(ctx context.Context, pool *pgxpool.Pool, codec pagination.Codec, 
 		}
 		items, err := queryAudit(ctx, pool, cursorWhere, args, limit+1, 0)
 		if err != nil {
-			return Page{}, err
+			return pagination.Page[Entry]{}, err
 		}
+		next := ""
 		if len(items) > limit {
 			last := items[limit-1]
-			next, err := encodeAuditCursor(codec, last.At, last.ID)
+			encoded, err := encodeAuditCursor(codec, last.At, last.ID)
 			if err != nil {
-				return Page{}, err
+				return pagination.Page[Entry]{}, err
 			}
-			page.NextCursor = next
+			next = encoded
 			items = items[:limit]
 		}
-		page.Items = items
-		return page, nil
+		return pagination.NewKeysetPage(items, next, next != ""), nil
 	}
 
 	var total int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs "+where, args...).Scan(&total); err != nil {
-		return Page{}, err
+		return pagination.Page[Entry]{}, err
 	}
-	offset := 0
-	if p.Offset != nil {
-		offset = *p.Offset
-	}
-	items, err := queryAudit(ctx, pool, where, args, limit, offset)
+	items, err := queryAudit(ctx, pool, where, args, limit, form.OffsetValue())
 	if err != nil {
-		return Page{}, err
+		return pagination.Page[Entry]{}, err
 	}
-	page.Items = items
-	page.Total = &total
-	return page, nil
+	return pagination.NewOffsetPage(items, total), nil
 }
 
 func queryAudit(ctx context.Context, pool *pgxpool.Pool, where string, args []any, limit, offset int) ([]Entry, error) {
