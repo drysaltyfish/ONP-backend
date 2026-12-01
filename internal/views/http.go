@@ -3,7 +3,6 @@ package views
 import (
 	"net/http"
 
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -91,48 +90,20 @@ func (s *Service) handleDuplicate(w http.ResponseWriter, r *http.Request) (httpx
 }
 
 func (s *Service) handleRecords(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	tenantID := reqctx.TenantID(r.Context())
-	limit, offset, cursor, err := s.pageInput(r, tenantID)
+	both, err := pagination.ForBoth(r, s.limitProvider(), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
 	page, err := s.Records(r.Context(), httpx.PathParam(r, "view_id"), PageParams{
-		Limit: limit, Offset: offset, Cursor: cursor,
+		Limit: both.Limit, Offset: both.OffsetPointer(), Cursor: both.Cursor,
 	})
 	if err != nil {
 		return httpx.Result{}, err
 	}
 	return httpx.Result{Status: http.StatusOK, Body: viewRecordsResponse{
-		Page: pagination.Page[records.Record]{
-			Items: page.Items, Total: page.Total, NextCursor: page.NextCursor,
-		},
+		Page:     pagination.NewBothPage(page.Items, page.Total, page.NextCursor),
 		Warnings: page.Warnings,
 	}}, nil
-}
-
-// pageInput resolves the paging form of a view read. A view read follows the
-// records pipeline, so it serves both forms; asking for both at once stays the
-// validation failure clients already know.
-func (s *Service) pageInput(r *http.Request, tenantID string) (limit int, offset *int, cursor string, err error) {
-	q := r.URL.Query()
-	if q.Has("offset") && q.Has("cursor") {
-		return 0, nil, "", errs.Invalid("offset and cursor are mutually exclusive")
-	}
-	if q.Has("cursor") {
-		keyset, err := pagination.Keyset(r, s.limitProvider(), tenantID)
-		if err != nil {
-			return 0, nil, "", err
-		}
-		return keyset.Limit, nil, keyset.Cursor, nil
-	}
-	offsetPage, err := pagination.Offset(r, s.limitProvider(), tenantID)
-	if err != nil {
-		return 0, nil, "", err
-	}
-	if q.Get("offset") == "" {
-		return offsetPage.Limit, nil, "", nil
-	}
-	return offsetPage.Limit, &offsetPage.Offset, "", nil
 }
 
 // limitProvider adapts the configured page cap to the pagination entry points.

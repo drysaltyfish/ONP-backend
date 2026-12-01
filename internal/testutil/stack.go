@@ -21,6 +21,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/app"
 	"github.com/bitnp/onp-backend/internal/identity"
+	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/config"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
@@ -64,26 +65,66 @@ type Stack struct {
 	next   atomic.Uint32
 }
 
+// StackOptions carries the assembly seams a package needs from the application
+// graph. A zero option keeps the NewStack defaults. The seams exist because
+// they are construction-time inputs of app.Build, not runtime knobs: a test
+// that asserts exact timestamps needs the clock every service receives, and a
+// test that captures log lines needs the logger the services were built with.
+// Neither can be replaced after Build.
+type StackOptions struct {
+	// Clock pins the clock every service uses; nil keeps the system clock.
+	Clock clock.Clock
+	// Log receives the application logs; nil keeps a discard logger at error level.
+	Log *slog.Logger
+	// KeepAuditIdle leaves the alert consumer and the retention loop stopped so
+	// a test owns the alert queue and drives it with FlushAlerts. The audit
+	// service itself is the same one app.Build assembles; only the background
+	// consumer is paused.
+	KeepAuditIdle bool
+}
+
 // NewStack assembles the full application and serves it from an httptest
 // server. The pool (and the database behind it) is dropped when the test
 // finishes. The constructor cannot be named Stack: a package cannot declare a
 // type and a function with the same name.
 func NewStack(t *testing.T) *Stack {
 	t.Helper()
-	pool := Pool(t)
-	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	return newStack(t, StackOptions{})
+}
+
+// NewStackWith assembles the same application as NewStack with the supplied
+// assembly seams. It accepts testing.TB so benchmarks can use the assembled
+// graph as well; NewStack stays the plain testing.T entry point.
+func NewStackWith(tb testing.TB, opts StackOptions) *Stack {
+	tb.Helper()
+	return newStack(tb, opts)
+}
+
+// newStack is the single assembly of a test application: one migrated
+// database, app.Build with the requested seams, and an httptest server whose
+// middleware chain is the production one. NewStack and NewStackWith are thin
+// entry points over it.
+func newStack(tb testing.TB, opts StackOptions) *Stack {
+	tb.Helper()
+	log := opts.Log
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	}
+	pool := Pool(tb)
 	runtime, err := app.Build(context.Background(), app.Deps{
-		Pool: pool, Log: log, IDs: idgen.NewULID(),
+		Pool: pool, Log: log, Clock: opts.Clock, IDs: idgen.Or(nil),
 		CursorSecret: []byte(testSecret), JWTSecret: testSecret,
 	})
 	if err != nil {
-		t.Fatalf("build application: %v", err)
+		tb.Fatalf("build application: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	// The production composition root starts the same loops; tests must not
 	// observe a half-running graph.
 	runtime.Bus.Start(ctx)
-	runtime.Audit.Start(ctx)
+	if !opts.KeepAuditIdle {
+		runtime.Audit.Start(ctx)
+	}
 	runtime.Config.Start(ctx)
 
 	auth := testAuthenticator{real: runtime.Authenticator}
@@ -96,10 +137,10 @@ func NewStack(t *testing.T) *Stack {
 	srv.Handler = withTestAuth(srv.Handler)
 	stack := &Stack{
 		Pool: pool, Runtime: runtime, Server: httptest.NewServer(srv.Handler),
-		t:      t,
+		t:      tb,
 		client: &http.Client{Timeout: 60 * time.Second},
 	}
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		stack.Server.Close()
 		runtime.Audit.Close()
 		runtime.Close()

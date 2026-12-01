@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/app"
@@ -39,6 +40,18 @@ func TestBuildAssemblesServicesFromPoolOnly(t *testing.T) {
 func TestBuildRequiresPool(t *testing.T) {
 	if _, err := app.Build(context.Background(), app.Deps{JWTSecret: testSecret}); err == nil {
 		t.Fatal("Build with a nil pool must fail")
+	}
+}
+
+// TestBuildRefusesCancelledContext: Build is the assembly entry point, so an
+// already-cancelled context stops it before it constructs anything. The check
+// comes first, which is why a nil pool is not the reported failure here.
+func TestBuildRefusesCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := app.Build(ctx, app.Deps{JWTSecret: testSecret})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Build with a cancelled context = %v, want context.Canceled", err)
 	}
 }
 

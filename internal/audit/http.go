@@ -63,7 +63,7 @@ func (s *Service) handleListAudit(w http.ResponseWriter, r *http.Request) (httpx
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: page}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewBothPage(page.Items, page.Total, page.NextCursor)}, nil
 }
 
 // handleExportAudit streams a CSV attachment and therefore stays a bare
@@ -114,7 +114,7 @@ func (s *Service) handleListAlerts(w http.ResponseWriter, r *http.Request) (http
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: page}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewBothPage(page.Items, page.Total, page.NextCursor)}, nil
 }
 
 func (s *Service) handleAckAlert(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -194,29 +194,14 @@ func scopedTenant(requested string, caller adminCaller) (string, error) {
 }
 
 // pageParams resolves the paging form of an audit or alert list. Both lists
-// serve offset and cursor paging, so the request picks one of the two entry
-// points; asking for both at once stays the validation failure clients know.
+// serve offset and cursor paging, so the shared both-form entry decides which
+// one the request picked; pageParams only maps it onto the service input.
 func pageParams(r *http.Request, tenantID string) (PageParams, error) {
-	q := r.URL.Query()
-	if q.Has("offset") && q.Has("cursor") {
-		return PageParams{}, errs.Invalid("offset and cursor are mutually exclusive")
-	}
-	if q.Has("cursor") {
-		keyset, err := pagination.Keyset(r, nil, tenantID)
-		if err != nil {
-			return PageParams{}, err
-		}
-		return PageParams{Limit: keyset.Limit, Cursor: keyset.Cursor}, nil
-	}
-	offsetPage, err := pagination.Offset(r, nil, tenantID)
+	both, err := pagination.ForBoth(r, nil, tenantID)
 	if err != nil {
 		return PageParams{}, err
 	}
-	params := PageParams{Limit: offsetPage.Limit}
-	if q.Get("offset") != "" {
-		params.Offset = &offsetPage.Offset
-	}
-	return params, nil
+	return PageParams{Limit: both.Limit, Offset: both.OffsetPointer(), Cursor: both.Cursor}, nil
 }
 
 func parseTimeParam(value, field string) (time.Time, error) {

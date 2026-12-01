@@ -172,3 +172,115 @@ func TestEntriesResolveLimit(t *testing.T) {
 		})
 	}
 }
+
+type bothWant struct {
+	limit  int
+	offset int
+	cursor string
+	keyset bool
+}
+
+// TestForBothRejectsBothForms pins the both-form entry: asking for offset and
+// cursor at once is the validation failure clients already know. There is no
+// priority rule.
+func TestForBothRejectsBothForms(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/?offset=1&cursor=abc", nil)
+	_, err := pagination.ForBoth(r, nil, "")
+	e, ok := errs.As(err)
+	if !ok {
+		t.Fatalf("expected typed error, got %v", err)
+	}
+	if e.Code != "validation.invalid" || e.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("error = %s/%d, want validation.invalid/422", e.Code, e.Status)
+	}
+	if e.Message != "offset and cursor are mutually exclusive" {
+		t.Fatalf("message = %q", e.Message)
+	}
+}
+
+// TestForBothSelectsThePaginationForm pins the form the request picked: a
+// cursor selects the keyset entry, everything else the offset entry.
+func TestForBothSelectsThePaginationForm(t *testing.T) {
+	cases := []struct {
+		name        string
+		query       string
+		want        bothWant
+		offsetGiven bool
+	}{
+		{name: "neither", query: "/", want: bothWant{limit: 100}},
+		{name: "offset", query: "/?offset=7&limit=5", want: bothWant{limit: 5, offset: 7}, offsetGiven: true},
+		{name: "offset zero", query: "/?offset=0", want: bothWant{limit: 100, offset: 0}, offsetGiven: true},
+		{name: "cursor", query: "/?cursor=abc&limit=5", want: bothWant{limit: 5, cursor: "abc", keyset: true}},
+		{name: "empty cursor", query: "/?cursor=", want: bothWant{limit: 100, keyset: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, tc.query, nil)
+			got, err := pagination.ForBoth(r, nil, "")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.Limit != tc.want.limit || got.Offset != tc.want.offset ||
+				got.Cursor != tc.want.cursor || got.Keyset != tc.want.keyset {
+				t.Fatalf("both = %+v, want %+v", got, tc.want)
+			}
+			// The service layer takes an optional offset: nil when the request
+			// carried none, so a both-form resource stays on its keyset first
+			// page, and a pointer to zero when it carried ?offset=0.
+			pointer := got.OffsetPointer()
+			if tc.offsetGiven {
+				if pointer == nil || *pointer != tc.want.offset {
+					t.Fatalf("offset pointer = %v, want %d", pointer, tc.want.offset)
+				}
+			} else if pointer != nil {
+				t.Fatalf("offset pointer = %d, want nil", *pointer)
+			}
+		})
+	}
+}
+
+// TestForBothDelegatesEntryValidation keeps the page-size and cursor rules of
+// the two shared entries behind the both-form entry.
+func TestForBothDelegatesEntryValidation(t *testing.T) {
+	cases := []struct {
+		name  string
+		query string
+		code  string
+	}{
+		{name: "cursor bad limit", query: "/?cursor=abc&limit=0", code: "validation.invalid"},
+		{name: "offset over cap", query: "/?offset=1&limit=1001", code: "limit.page_size_exceeded"},
+		{name: "cursor bad offset", query: "/?limit=1", code: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, tc.query, nil)
+			_, err := pagination.ForBoth(r, nil, "")
+			if tc.code == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			assertCode(t, err, tc.code)
+		})
+	}
+}
+
+// TestCursorUnsupportedCarriesTheParam pins ADR-0007: refusing a pagination
+// form names the offending parameter in details.fields.
+func TestCursorUnsupportedCarriesTheParam(t *testing.T) {
+	e := pagination.CursorUnsupported("offset")
+	if e.Code != "pagination.cursor_unsupported" || e.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("error = %s/%d", e.Code, e.Status)
+	}
+	fields, ok := e.Details["fields"].([]map[string]any)
+	if !ok || len(fields) != 1 {
+		t.Fatalf("details.fields = %#v, want one entry", e.Details["fields"])
+	}
+	if fields[0]["field"] != "offset" {
+		t.Fatalf("field = %v, want offset", fields[0]["field"])
+	}
+	if reason, _ := fields[0]["reason"].(string); reason == "" {
+		t.Fatal("details.fields must carry a reason")
+	}
+}

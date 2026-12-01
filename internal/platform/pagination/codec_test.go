@@ -1,6 +1,8 @@
 package pagination_test
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -23,7 +25,7 @@ const wireToken = "v1.eyJ2IjoidjEiLCJ0IjoiMDFIWDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLC
 // the query slice already issued: v1.<base64url(payload)>.<base64url(hmac)>.
 func TestCodecMatchesTheExistingWireFormat(t *testing.T) {
 	codec := pagination.NewCodec(codecSecret)
-	token, err := codec.Encode([]byte(wirePayload))
+	token, err := codec.Encode(json.RawMessage(wirePayload))
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
@@ -51,7 +53,7 @@ func TestCodecRejectsTampering(t *testing.T) {
 
 	// A body signed with another key is rejected as well.
 	other := pagination.NewCodec([]byte("ffffffffffffffffffffffffffffffff"))
-	foreign, err := other.Encode([]byte(wirePayload))
+	foreign, err := other.Encode(json.RawMessage(wirePayload))
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
@@ -70,7 +72,7 @@ func TestCodecRejectsMalformedTokens(t *testing.T) {
 // back the bytes it was given and never interprets them.
 func TestCodecDecodeReturnsTheSignedBody(t *testing.T) {
 	codec := pagination.NewCodec(codecSecret)
-	token, err := codec.Encode([]byte(`{"k":"v"}`))
+	token, err := codec.Encode(json.RawMessage(`{"k":"v"}`))
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
@@ -80,6 +82,34 @@ func TestCodecDecodeReturnsTheSignedBody(t *testing.T) {
 	}
 	if string(body) != `{"k":"v"}` {
 		t.Fatalf("payload = %q", body)
+	}
+}
+
+// TestCodecEncodeAcceptsAnyPayload pins the single marshal point: callers hand
+// their payload value over and the codec owns the JSON encoding, so an
+// unencodable payload is one internal error and every resource shares it.
+func TestCodecEncodeAcceptsAnyPayload(t *testing.T) {
+	codec := pagination.NewCodec(codecSecret)
+	token, err := codec.Encode(map[string]any{"i": "01HX0000000000000000000002"})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	body, err := codec.Decode(token)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("payload is not JSON: %v", err)
+	}
+	if payload["i"] != "01HX0000000000000000000002" {
+		t.Fatalf("payload = %v", payload)
+	}
+
+	_, err = codec.Encode(make(chan int))
+	typed, ok := errs.As(err)
+	if !ok || typed.Code != "internal.error" || typed.Status != http.StatusInternalServerError {
+		t.Fatalf("unencodable payload error = %v, want 500 internal.error", err)
 	}
 }
 

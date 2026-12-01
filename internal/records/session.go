@@ -8,6 +8,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -211,7 +212,7 @@ func (sess *writeSession) commit(ctx context.Context) error {
 			return err
 		}
 	}
-	return s.completeIdempotency(ctx, sess.tx, sess.status, sess.payload)
+	return idempotency.CompleteJSONInTx(ctx, sess.tx, sess.status, sess.payload)
 }
 
 // broadcast delivers the committed operations to the collaboration centre.

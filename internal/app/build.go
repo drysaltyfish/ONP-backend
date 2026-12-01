@@ -86,10 +86,12 @@ type Runtime struct {
 // no signal handling, and it does not start background loops: the caller owns
 // Bus/Audit/Config startup and shutdown.
 func Build(ctx context.Context, d Deps) (*Runtime, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if d.Pool == nil {
 		return nil, errors.New("app: Deps.Pool is required")
 	}
-	_ = ctx
 	pool, log, clk, ids := d.Pool, d.Log, d.Clock, d.IDs
 
 	// Audit retention and config reference each other: the audit service needs

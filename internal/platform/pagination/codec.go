@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -30,9 +31,15 @@ func NewCodec(secret []byte) Codec {
 	return Codec{secret: append([]byte(nil), secret...)}
 }
 
-// Encode renders the signed token of one payload.
-func (c Codec) Encode(payload []byte) (string, error) {
-	encoded := base64.RawURLEncoding.EncodeToString(payload)
+// Encode renders the signed token of one payload. The payload is JSON encoded
+// here, so a resource cannot sign bytes it did not encode, and every marshal
+// failure lands in one place as an internal error.
+func (c Codec) Encode(payload any) (string, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", errs.Internal(err)
+	}
+	encoded := base64.RawURLEncoding.EncodeToString(body)
 	signed := CursorVersion + "." + encoded
 	return signed + "." + base64.RawURLEncoding.EncodeToString(c.sign(signed)), nil
 }
