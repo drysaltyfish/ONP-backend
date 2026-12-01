@@ -21,6 +21,12 @@ type helloFrame struct {
 }
 
 // opFrame is one client cell-write intent.
+//
+// A text field may carry TextUpdate instead of Value: it is a Yjs V1 update, so
+// the server merges it character by character against the document of that cell
+// instead of replacing the value (spec D5.1). Both members may be present, which
+// is what lets the server fall back to the paragraph merge when the document
+// cannot integrate the update.
 type opFrame struct {
 	Type        string `json:"type"`
 	ID          string `json:"id,omitempty"`
@@ -28,6 +34,30 @@ type opFrame struct {
 	FieldID     string `json:"field_id"`
 	BaseVersion *int64 `json:"base_version"`
 	Value       any    `json:"value"`
+	TextUpdate  []byte `json:"text_update,omitempty"`
+}
+
+// textStateFrame asks for what this peer is missing from one text document. An
+// absent or empty state vector asks for the whole document.
+type textStateFrame struct {
+	Type        string `json:"type"`
+	RecordID    string `json:"record_id"`
+	FieldID     string `json:"field_id"`
+	StateVector []byte `json:"state_vector,omitempty"`
+}
+
+// textSyncFrame is the answer to a textStateFrame: an incremental update
+// (text_update) or the whole document (text_snapshot). Update is base64 in JSON;
+// an empty update means the peer is already up to date.
+type textSyncFrame struct {
+	Type        string   `json:"type"`
+	RecordID    string   `json:"record_id"`
+	FieldID     string   `json:"field_id"`
+	Update      []byte   `json:"update"`
+	StateVector []byte   `json:"state_vector"`
+	Seq         int64    `json:"seq"`
+	Version     int64    `json:"version"`
+	Warnings    []string `json:"warnings,omitempty"`
 }
 
 // resumeFrame asks for the operations committed after Since.
@@ -59,11 +89,15 @@ type mergeConflict struct {
 }
 
 // mergeReport describes a text merge (or its degradation to last-write-wins).
+// Warnings is the human-readable form of DegradedReason; a degraded text write
+// still succeeds, so this is how the client learns that the character history of
+// the cell was rebuilt (spec D5.4).
 type mergeReport struct {
 	Conflicts      []mergeConflict `json:"conflicts"`
 	ConflictCount  int             `json:"conflict_count"`
 	Degraded       bool            `json:"degraded,omitempty"`
 	DegradedReason string          `json:"degraded_reason,omitempty"`
+	Warnings       []string        `json:"warnings,omitempty"`
 }
 
 // opAppliedFrame announces one committed cell write, to every subscriber
@@ -81,7 +115,11 @@ type opAppliedFrame struct {
 	OpID          string       `json:"op_id,omitempty"`
 	Duplicate     bool         `json:"duplicate,omitempty"`
 	MergeReport   *mergeReport `json:"merge_report,omitempty"`
-	At            time.Time    `json:"at"`
+	// TextUpdate is the Yjs update of a text operation, so the other peers of the
+	// table can integrate the same characters instead of replacing their whole
+	// value with the rendered one.
+	TextUpdate []byte    `json:"text_update,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 // recordEventFrame announces a record deletion or restore.
