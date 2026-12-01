@@ -523,9 +523,11 @@ func (sess *writeSession) collectWarnings(result *TableRestoreResult, recordID s
 // A record whose retained operations no longer cover its history is skipped
 // whole and reported as RestoreHistoryIncomplete: the replay cannot tell "the
 // cell was empty at the target point" from "the write that set it was purged",
-// and guessing empty is how a restore clears a record nobody touched.
+// and guessing empty is how a restore clears a record nobody touched. Coverage
+// is decided per cell, not only per record: the record's oldest retained write
+// can be recent while a single field was last written before the cutoff.
 func (s *Service) replayChanges(ctx context.Context, q db.Querier, scope restoreScope, record Record, state map[string]any, history historySpan) (map[string]any, []RestoreWarning, error) {
-	if !history.completeSince(s.historyCutoff(scope.table.TenantID)) {
+	if !history.completeSince(s.historyCutoff(scope.table.TenantID)) || !s.cellsCovered(scope, record.Data, history) {
 		if !s.holdsRestorableCells(scope, record.Data) {
 			// Nothing the replay could clear: skipping is not worth a warning.
 			return nil, nil, nil
@@ -593,6 +595,29 @@ func (s *Service) replayChanges(ctx context.Context, q db.Querier, scope restore
 	}
 	sortRestoreWarnings(warnings)
 	return changed, warnings, nil
+}
+
+// cellsCovered reports whether the retained log still holds a write of every
+// cell that currently carries a value. It is the field-level half of the
+// completeness check: a record whose oldest retained write is inside the window
+// can still hold a cell whose only write the purge removed, and the replay would
+// read "no retained write for that cell" as "the target value is empty". The
+// cell is what has to be answered for, so the evidence is per cell.
+func (s *Service) cellsCovered(scope restoreScope, data map[string]any, history historySpan) bool {
+	for fieldID, value := range data {
+		field, known := scope.set.byID[fieldID]
+		if !known || field.System || s.registry.IsServerAssigned(field.Type) {
+			continue
+		}
+		if isEmptyValue(value) {
+			// An empty cell loses nothing when the replay reads it as empty.
+			continue
+		}
+		if !history.covers(fieldID) {
+			return false
+		}
+	}
+	return true
 }
 
 // holdsRestorableCells reports whether one record holds a value a replay would

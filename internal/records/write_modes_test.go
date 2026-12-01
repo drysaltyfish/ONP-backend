@@ -27,6 +27,19 @@ func (h *harness) ageOperations(recordID string) {
 	}
 }
 
+// ageFieldOperations moves the operations of one cell outside the retention
+// window. It reproduces the state the daily purge leaves behind for a field
+// that was written once and never again while the rest of the record kept
+// being written.
+func (h *harness) ageFieldOperations(recordID, fieldID string) {
+	h.t.Helper()
+	if _, err := h.pool.Exec(context.Background(),
+		"UPDATE operations SET created_at = created_at - interval '200 days' WHERE record_id=$1 AND field_id=$2",
+		recordID, fieldID); err != nil {
+		h.t.Fatalf("age the operations of %s/%s: %v", recordID, fieldID, err)
+	}
+}
+
 // purgeOperations runs the retention purge the daily app loop runs.
 func (h *harness) purgeOperations(deleted int64) {
 	h.t.Helper()
@@ -96,6 +109,59 @@ func TestRecordRestoreKeepsCellsWhoseHistoryWasPurged(t *testing.T) {
 	}
 	if got := restored.number("version"); got != 1 {
 		t.Fatalf("version = %d, want 1: the record must not be written", got)
+	}
+	if got := h.operationCount(tableID); got != before {
+		t.Fatalf("the restore wrote %d operations", got-before)
+	}
+	codes := warningCodes(restored)
+	if len(codes) != 1 || codes[0] != records.RestoreHistoryIncomplete {
+		t.Fatalf("warnings = %v, want one %q: %s", codes, records.RestoreHistoryIncomplete, restored.raw)
+	}
+}
+
+// TestRecordRestoreKeepsCellsWithoutRetainedWrites is the P0 of the review, at
+// field granularity: a record may keep its history inside the window through
+// one field while another field's only write was purged. The record-level span
+// (its oldest retained write) then read as "complete" and the replay cleared
+// the field whose write was gone. A cell the retained log cannot answer for
+// must leave the whole record untouched instead of being read as "empty".
+func TestRecordRestoreKeepsCellsWithoutRetainedWrites(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	_, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+	beta := h.addField(tenant, owner, tableID, data.FieldInput{Name: "乙", Type: fieldtype.Text})
+
+	created := h.mustCreate(tableID, map[string]any{title.ID: "t", alpha.ID: "old", beta.ID: "y"}, tenant, owner)
+	id := created.str("id")
+	// 甲 was written once, 200 days ago, and never again; 乙 and 标题 keep the
+	// record's retained span inside the window, which is exactly what the
+	// record-level check mistook for "the whole record is recoverable".
+	h.ageFieldOperations(id, alpha.ID)
+	h.purgeOperations(1)
+	if res := h.patch("/v1/tables/"+tableID+"/records/"+id,
+		map[string]any{"data": map[string]any{beta.ID: "y2"}, "version": 1}, tenant, owner); res.status != http.StatusOK {
+		t.Fatalf("update status = %d body %s", res.status, res.raw)
+	}
+	target := h.maxSeq(tableID)
+	before := h.operationCount(tableID)
+
+	restored := h.post("/v1/records/"+id+"/history:restore",
+		map[string]any{"to_seq": target}, tenant, owner)
+	if restored.status != http.StatusOK {
+		t.Fatalf("restore status = %d body %s", restored.status, restored.raw)
+	}
+	stored := h.recordData(id)
+	if stored[alpha.ID] != "old" {
+		t.Fatalf("a cell without a retained write was cleared: %v", stored)
+	}
+	if stored[beta.ID] != "y2" || stored[title.ID] != "t" {
+		t.Fatalf("the retained cells changed: %v", stored)
+	}
+	if got := restored.number("version"); got != 2 {
+		t.Fatalf("version = %d, want 2: the record must not be written", got)
 	}
 	if got := h.operationCount(tableID); got != before {
 		t.Fatalf("the restore wrote %d operations", got-before)
