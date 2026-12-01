@@ -2,14 +2,12 @@ package records
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"sort"
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
-	"github.com/jackc/pgx/v5"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 )
 
 // createOne validates one record, assigns its server values, checks the unique
@@ -59,7 +57,7 @@ func (sess *writeSession) createOne(ctx context.Context, writes map[string]any) 
 		CreatedBy: &actor, UpdatedBy: &actor,
 	}
 	if err := insertRecord(ctx, sess.tx, record); err != nil {
-		return Record{}, errs.Internal(err)
+		return Record{}, err
 	}
 	for _, field := range sess.set.list {
 		if field.System || sess.s.registry.IsServerAssigned(field.Type) {
@@ -96,12 +94,10 @@ func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes
 			fieldDiagnostic("version", "version is required"),
 		})
 	}
-	record, err := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, false)
+	row, rowErr := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, false)
+	record, err := db.One("record", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Record{}, errNotFound("record")
-		}
-		return Record{}, errs.Internal(err)
+		return Record{}, err
 	}
 	if record.Version != *expected {
 		return Record{}, errVersionConflict(*expected, record.Version, recordSummary(record))
@@ -168,7 +164,7 @@ func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes
 	record.UpdatedBy = &actor
 	sess.injectUpdateValues(record.Data)
 	if err := updateRecordRow(ctx, sess.tx, record); err != nil {
-		return Record{}, errs.Internal(err)
+		return Record{}, err
 	}
 	for _, fieldID := range changed {
 		sess.addOp(Operation{
@@ -186,12 +182,10 @@ func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes
 // deleteOne soft deletes one record. Deleting an already deleted record is
 // idempotent and produces neither an operation nor an audit entry.
 func (sess *writeSession) deleteOne(ctx context.Context, recordID string, expected *int64) (Record, bool, error) {
-	record, err := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, true)
+	row, rowErr := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, true)
+	record, err := db.One("record", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Record{}, false, errNotFound("record")
-		}
-		return Record{}, false, errs.Internal(err)
+		return Record{}, false, err
 	}
 	if record.DeletedAt != nil {
 		return record, false, nil
@@ -208,11 +202,11 @@ func (sess *writeSession) deleteOne(ctx context.Context, recordID string, expect
 	actor := sess.sub.UserID
 	record.UpdatedBy = &actor
 	if err := softDeleteRecordRow(ctx, sess.tx, record, sess.now); err != nil {
-		return Record{}, false, errs.Internal(err)
+		return Record{}, false, err
 	}
 	record.DeletedAt = &sess.now
 	if err := data.DeleteUniqueValuesForRecord(ctx, sess.tx, sess.table.ID, record.ID); err != nil {
-		return Record{}, false, errs.Internal(err)
+		return Record{}, false, err
 	}
 	sess.addOp(Operation{
 		RecordID: record.ID, BaseVersion: oldVersion, ResultVersion: record.Version,
@@ -229,12 +223,10 @@ func (sess *writeSession) deleteOne(ctx context.Context, recordID string, expect
 // restoreOne clears the deletion mark of a record deleted within the restore
 // window. The version stays continuous across delete and restore.
 func (sess *writeSession) restoreOne(ctx context.Context, recordID string) (Record, bool, error) {
-	record, err := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, true)
+	row, rowErr := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, recordID, true)
+	record, err := db.One("record", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Record{}, false, errNotFound("record")
-		}
-		return Record{}, false, errs.Internal(err)
+		return Record{}, false, err
 	}
 	if record.DeletedAt == nil {
 		return record, false, nil
@@ -254,7 +246,7 @@ func (sess *writeSession) restoreOne(ctx context.Context, recordID string) (Reco
 	actor := sess.sub.UserID
 	record.UpdatedBy = &actor
 	if err := restoreRecordRow(ctx, sess.tx, record, sess.now); err != nil {
-		return Record{}, false, errs.Internal(err)
+		return Record{}, false, err
 	}
 	record.DeletedAt = nil
 	sess.addOp(Operation{
@@ -303,7 +295,7 @@ func (sess *writeSession) applyUnique(ctx context.Context, recordID string, valu
 			continue
 		}
 		if err := data.DeleteUniqueValue(ctx, sess.tx, sess.table.ID, field.ID, recordID); err != nil {
-			return errs.Internal(err)
+			return err
 		}
 		canonical, ok := data.CanonicalUniqueValue(sess.s.registry, field, values[fieldID])
 		if !ok {
@@ -314,14 +306,14 @@ func (sess *writeSession) applyUnique(ctx context.Context, recordID string, valu
 			RecordID: recordID, Value: canonical,
 		})
 		if err != nil {
-			return errs.Internal(err)
+			return err
 		}
 		if inserted {
 			continue
 		}
 		owner, err := uniqueRecordID(ctx, sess.tx, sess.table.ID, field.ID, data.UniqueValueHash(canonical))
 		if err != nil {
-			return errs.Internal(err)
+			return err
 		}
 		if owner == recordID {
 			continue
@@ -352,12 +344,12 @@ func (sess *writeSession) restoreUnique(ctx context.Context, record Record) erro
 			RecordID: record.ID, Value: canonical,
 		})
 		if err != nil {
-			return errs.Internal(err)
+			return err
 		}
 		if !inserted {
 			owner, err := uniqueRecordID(ctx, sess.tx, sess.table.ID, field.ID, data.UniqueValueHash(canonical))
 			if err != nil {
-				return errs.Internal(err)
+				return err
 			}
 			return errDuplicateValue(field.ID, owner)
 		}
@@ -379,7 +371,7 @@ func (sess *writeSession) nextAutoNumber(ctx context.Context) (int64, error) {
 	}
 	first, err := allocateAutoNumbers(ctx, sess.tx, sess.table.ID, 1)
 	if err != nil {
-		return 0, errs.Internal(err)
+		return 0, err
 	}
 	return first, nil
 }
@@ -391,7 +383,7 @@ func (sess *writeSession) preallocateAutoNumbers(ctx context.Context, n int) err
 	}
 	first, err := allocateAutoNumbers(ctx, sess.tx, sess.table.ID, int64(n))
 	if err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	for i := 0; i < n; i++ {
 		sess.autoPool = append(sess.autoPool, first+int64(i))
