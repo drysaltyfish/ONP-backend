@@ -8,6 +8,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/testutil"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,7 +59,7 @@ func (h *harness) record(ev ports.AuditEvent) audit.Entry {
 	if err := tx.Commit(ctx); err != nil {
 		h.t.Fatalf("commit: %v", err)
 	}
-	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: ev.TenantID}, audit.PageParams{Limit: 100})
+	page, err := h.svc.ListAudit(ctx, audit.Filter{TenantID: ev.TenantID}, pagination.Form{Limit: 100, Keyset: true})
 	if err != nil {
 		h.t.Fatalf("list: %v", err)
 	}

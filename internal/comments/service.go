@@ -13,6 +13,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/records"
@@ -182,32 +183,34 @@ func (s *Service) Create(ctx context.Context, recordID string, in CreateInput) (
 	return created, nil
 }
 
-// List reads one page of the comments of a record the caller may read. The
-// total is the number of active comments of the record, so a client can page
-// through the thread without a second count.
-func (s *Service) List(ctx context.Context, recordID string, params PageParams) ([]Comment, int, error) {
+// List reads one page of the comments of a record the caller may read. It takes
+// the resolved pagination form and returns the shared page envelope, so the
+// slice owns neither the request shape nor the response wrapper. The total is
+// the number of active comments of the record, so a client can page through the
+// thread without a second count.
+func (s *Service) List(ctx context.Context, recordID string, form pagination.Form) (pagination.Page[Comment], error) {
 	sub, err := s.subject(ctx)
 	if err != nil {
-		return nil, 0, err
+		return pagination.Page[Comment]{}, err
 	}
 	target, err := s.target(ctx, s.pool, sub.TenantID, recordID)
 	if err != nil {
-		return nil, 0, err
+		return pagination.Page[Comment]{}, err
 	}
 	if err := s.readable(ctx, target, recordID); err != nil {
-		return nil, 0, err
+		return pagination.Page[Comment]{}, err
 	}
-	listed, listErr := commentsByRecord(ctx, s.pool, sub.TenantID, recordID, params.Limit, params.Offset)
+	listed, listErr := commentsByRecord(ctx, s.pool, sub.TenantID, recordID, form.Limit, form.OffsetValue())
 	items, err := db.One("comment", listed, listErr)
 	if err != nil {
-		return nil, 0, err
+		return pagination.Page[Comment]{}, err
 	}
 	counted, countErr := countActiveComments(ctx, s.pool, recordID)
 	total, err := db.One("comment", counted, countErr)
 	if err != nil {
-		return nil, 0, err
+		return pagination.Page[Comment]{}, err
 	}
-	return items, int(total), nil
+	return pagination.NewOffsetPage(items, int(total)), nil
 }
 
 // Update changes the body and/or the resolve flag of one comment. The author

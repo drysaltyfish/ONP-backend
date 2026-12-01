@@ -19,7 +19,7 @@ func (s *Service) handleListFields(w http.ResponseWriter, r *http.Request) (http
 	}
 	// total keeps a page from silently hiding fields beyond limit (a table may
 	// hold up to 200 of them).
-	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(pageOf(fields, p), len(fields))}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.Slice(fields, p.Form())}, nil
 }
 
 func (s *Service) handleCreateField(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
