@@ -2,6 +2,7 @@ package records
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"time"
 
@@ -25,6 +26,18 @@ type HistoryEntry struct {
 	At        time.Time `json:"at"`
 }
 
+// HistoryQuery filters one history read. A zero From means "inside the retention
+// window", which the store applies as the lower bound; To, ActorID and RecordID
+// are optional narrowings.
+type HistoryQuery struct {
+	From     time.Time
+	To       *time.Time
+	ActorID  string
+	RecordID string
+	Limit    int
+	Offset   int
+}
+
 // RecordHistory is the record-level history response. It is an items-only page
 // (x-pagination: none) plus the fields the caller may not read: those entries
 // are omitted entirely, so their old and new values never leave the server.
@@ -33,10 +46,17 @@ type RecordHistory struct {
 	FieldsOmitted []string `json:"fields_omitted,omitempty"`
 }
 
+// TableHistory is the table-level history response: an offset page plus the
+// fields the caller may not read.
+type TableHistory struct {
+	pagination.Page[HistoryEntry]
+	FieldsOmitted []string `json:"fields_omitted,omitempty"`
+}
+
 // RecordHistory reads the field-level history of one record. The caller must be
 // able to read the record: a record outside the read scope is a 404, exactly
 // like the record read path, so history never becomes an existence oracle.
-func (s *Service) RecordHistory(ctx context.Context, recordID string, limit int) (RecordHistory, error) {
+func (s *Service) RecordHistory(ctx context.Context, recordID string, query HistoryQuery) (RecordHistory, error) {
 	sub, err := s.subject(ctx)
 	if err != nil {
 		return RecordHistory{}, err
@@ -57,12 +77,37 @@ func (s *Service) RecordHistory(ctx context.Context, recordID string, limit int)
 	if !matchesPredicate(s.registry, newFieldSet(scope.Fields).byID, record.Data, scope.Desc.RowPredicate) {
 		return RecordHistory{}, errNotFound("record")
 	}
-	entries, err := historyForRecord(ctx, s.pool, tableID, recordID, limit)
+	filter := historyFilter{tableID: scope.Table.ID, recordID: recordID, actorID: query.ActorID, from: query.From, to: query.To}
+	entries, _, err := readHistory(ctx, s.pool, filter, query.Limit, 0)
 	if err != nil {
 		return RecordHistory{}, err
 	}
 	kept, omitted := trimHistory(scope, entries)
 	return RecordHistory{Page: pagination.NewItemsPage(kept), FieldsOmitted: omitted}, nil
+}
+
+// TableHistory reads the operation log of one table. The row predicate is
+// applied to the records the entries belong to: an entry of a row outside the
+// caller's read scope is never returned, and neither is its value.
+func (s *Service) TableHistory(ctx context.Context, tableID string, query HistoryQuery) (TableHistory, error) {
+	scope, err := s.ReadScope(ctx, tableID)
+	if err != nil {
+		return TableHistory{}, err
+	}
+	visible, err := s.visibleRecordIDs(ctx, s.pool, scope)
+	if err != nil {
+		return TableHistory{}, err
+	}
+	filter := historyFilter{
+		tableID: scope.Table.ID, recordID: query.RecordID, actorID: query.ActorID,
+		from: query.From, to: query.To, recordIDs: visible,
+	}
+	entries, total, err := readHistory(ctx, s.pool, filter, query.Limit, query.Offset)
+	if err != nil {
+		return TableHistory{}, err
+	}
+	kept, omitted := trimHistory(scope, entries)
+	return TableHistory{Page: pagination.NewOffsetPage(kept, total), FieldsOmitted: omitted}, nil
 }
 
 // trimHistory drops the entries of fields the caller may not read and reports
@@ -103,35 +148,55 @@ func recordTableID(ctx context.Context, q db.Querier, tenantID, recordID string)
 	return tableID, nil
 }
 
-// historyForRecord reads the newest operations of one record.
-func historyForRecord(ctx context.Context, q db.Querier, tableID, recordID string, limit int) ([]HistoryEntry, error) {
-	rows, err := q.Query(ctx, "SELECT "+historyColumns+" FROM operations WHERE table_id=$1 AND record_id=$2 "+
-		"ORDER BY created_at DESC, seq DESC LIMIT $3", tableID, recordID, limit)
-	if _, err := db.One("operation", []HistoryEntry{}, err); err != nil {
+// visibleRecordIDs resolves the rows of one read scope. A scope without a row
+// predicate resolves no IDs at all: the filter stays empty and the history query
+// is not narrowed.
+//
+// The predicate is interpreted in process, by the same interpreter the write
+// path uses, so a scoped caller never sees an entry of a row it could not read.
+// The cost is one pass over the table's active rows, which is why an unscoped
+// caller never pays it.
+func (s *Service) visibleRecordIDs(ctx context.Context, q db.Querier, scope ReadScope) ([]string, error) {
+	if len(scope.Desc.RowPredicate) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, "SELECT id, data FROM records WHERE table_id=$1 AND tenant_id=$2 AND deleted_at IS NULL",
+		scope.Table.ID, scope.Sub.TenantID)
+	if _, err := db.One("record", []string{}, err); err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out, err := db.Collect(rows, scanHistoryEntry)
-	if _, err := db.One("operation", out, err); err != nil {
+	listed, err := db.Collect(rows, func(row pgx.Rows) (recordRow, error) {
+		var (
+			scan recordRow
+			raw  []byte
+		)
+		if err := row.Scan(&scan.ID, &raw); err != nil {
+			return recordRow{}, err
+		}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &scan.Data); err != nil {
+				return recordRow{}, err
+			}
+		}
+		return scan, nil
+	})
+	if _, err := db.One("record", listed, err); err != nil {
 		return nil, err
 	}
-	return out, nil
+	fields := newFieldSet(scope.Fields)
+	ids := make([]string, 0, len(listed))
+	for _, record := range listed {
+		if matchesPredicate(s.registry, fields.byID, record.Data, scope.Desc.RowPredicate) {
+			ids = append(ids, record.ID)
+		}
+	}
+	return ids, nil
 }
 
-// historyColumns is the column list of one history entry, in scan order.
-const historyColumns = "seq, record_id, COALESCE(field_id,''), actor_id, kind, before_value, after_value, request_id, created_at"
-
-// scanHistoryEntry decodes one operations row into a history entry.
-func scanHistoryEntry(row pgx.Rows) (HistoryEntry, error) {
-	var (
-		entry         HistoryEntry
-		before, after []byte
-	)
-	if err := row.Scan(&entry.Seq, &entry.RecordID, &entry.FieldID, &entry.ActorID, &entry.Kind,
-		&before, &after, &entry.RequestID, &entry.At); err != nil {
-		return HistoryEntry{}, err
-	}
-	entry.Before = decodeJSON(before)
-	entry.After = decodeJSON(after)
-	return entry, nil
+// recordRow is one records row as the row-scope resolver reads it: the id plus
+// the stored data the predicate is evaluated against.
+type recordRow struct {
+	ID   string
+	Data map[string]any
 }
