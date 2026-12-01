@@ -1,0 +1,13 @@
+# 仓库内统一 LF：Windows 检出不再把整棵树标成 modified，
+# harnessmetrics 的字节口径也不会因 CRLF 虚高（M2 期间踩过：104260 vs 101356）。
+* text=auto eol=lf
+
+# 二进制产物不参与换行与文本 diff
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.xlsx binary
+*.pdf binary
