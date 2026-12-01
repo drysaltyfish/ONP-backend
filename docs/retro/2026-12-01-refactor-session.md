@@ -78,3 +78,11 @@
 - 分支：`refactor-integration` 与 `m1-integration` 均指向线性化后的 tip；备份见 tag/branch。
 - 文档：`docs/agents/{http-layer,test-harness,persistence,git-history}.md`、`docs/adr/0006`、`0007`、`docs/api/routes.md`、`docs/m1-acceptance.md` 已同步。
 - 过程文档：`.scratch/refactor-01…06` 已按 issue-tracker 约定清理；本留档与原始会话在 `.scratch/archive/`。
+
+## 7. 已采纳的复盘改进（1 / 3 / 5）
+
+- **1 机械约定门禁**：新增 `scripts/check_conventions.py`，把本轮手工执行的验收 grep 固化为 12 项检查（`fail()`、私有解码器、legacy `pagination.Parse`、响应封装副本、重复 DB helper、`Service.Mount`/`PublicPaths`、audit 助手、直接默认构造、`chi.URLParam`、`Querier interface`、`hmac.New`、`X-Test-Tenant`、`errs.Internal(err)` 预算）。`make conventions` 与 CI 的 `Convention gate` 都跑它；负例（新增 `s.fail`）已验证会失败。
+- **3 milestone 收尾清单**：`docs/agents/git-history.md` 新增强制执行清单，入口是 `make milestone-check`（spec + harness ratchet + conventions + history + vet）；`docs/agents/issue-tracker.md` 生命周期第 5 步改为先过闸门再线性化。
+- **5 代理派单模板**：新增 `docs/agents/agent-delegation.md`，固定携带 `tree=<id>; task=<id>`、worktree/分支、写范围、验收命令与合并协议；`AGENTS.md` 增加指针。
+
+未采纳（保留为待办）：2（测试反馈循环：`make test-pkg`、`TEST_LOG=1`）与 4（spec 验收条款附测量命令）。
