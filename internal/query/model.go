@@ -130,7 +130,8 @@ type Request struct {
 	// flat page and its group summary walk the keys in the same order. It is
 	// offset-only: a grouped read refuses a cursor.
 	GroupOrder []string
-	// Limit is the requested page size; zero means the default of 100.
+	// Limit is the requested page size; zero means the default of 100, and a
+	// default converges to the tenant cap instead of being judged against it.
 	Limit  int
 	Offset *int
 	Cursor string

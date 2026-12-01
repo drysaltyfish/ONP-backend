@@ -134,15 +134,22 @@ func (s *Service) pageParams(tenantID string, req Request) (int, *int, error) {
 	if req.Offset != nil && req.Cursor != "" {
 		return 0, nil, errs.Invalid("offset and cursor are mutually exclusive")
 	}
+	effective := s.pageLimit(tenantID)
 	limit := req.Limit
 	if limit == 0 {
+		// The request carried no limit, so this is the server default rather
+		// than a requested value: it converges to the tenant cap instead of
+		// being judged against it (ticket 12). Only an explicit limit can
+		// exceed the cap.
 		limit = defaultLimit
+		if limit > effective {
+			limit = effective
+		}
 	}
 	if limit < 1 {
 		return 0, nil, errs.Fields("limit must be a positive integer",
 			[]map[string]any{errs.FieldError("limit", "must be a positive integer")})
 	}
-	effective := s.pageLimit(tenantID)
 	if limit > effective {
 		return 0, nil, pagination.PageSizeExceeded(limit, effective)
 	}
