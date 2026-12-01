@@ -190,6 +190,23 @@ func TestEndpointHooksAreConcurrencySafe(t *testing.T) {
 	wg.Wait()
 }
 
+func TestEndpointNilBodyWritesStatusOnly(t *testing.T) {
+	h := httpx.Endpoint(func(http.ResponseWriter, *http.Request) (httpx.Result, error) {
+		return httpx.Result{Status: http.StatusNoContent}, nil
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "" {
+		t.Fatalf("Content-Type = %q, want empty for nil body", ct)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("body = %q, want empty", rec.Body.String())
+	}
+}
+
 func TestEndpointNilAlertHookIsSafe(t *testing.T) {
 	httpx.SetAlert(nil)
 	httpx.SetLogger(nil)

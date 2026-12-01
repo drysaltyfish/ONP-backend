@@ -83,6 +83,12 @@ func Endpoint(fn func(w http.ResponseWriter, r *http.Request) (Result, error)) h
 			errs.Write(w, r, errs.New("internal.error", http.StatusInternalServerError, "internal server error"))
 			return
 		}
+		if res.Body == nil {
+			// A nil body writes the status only, matching the previous
+			// httpx.NoContent behaviour (no Content-Type, empty body).
+			w.WriteHeader(res.Status)
+			return
+		}
 		JSON(w, res.Status, res.Body)
 	}
 }
