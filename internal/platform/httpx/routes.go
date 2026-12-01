@@ -270,17 +270,29 @@ func segmentsMatch(pattern, path []string) bool {
 }
 
 // PublicPaths reports the requests that skip bearer authentication: exactly
-// the AuthNone entries of the table, matched by method and full path.
+// the AuthNone entries of the table, matched by method and by route pattern.
+//
+// The comparison is against the pattern, not the registration key: a path
+// parameter stands for any concrete segment, so a public "/public/{share_id}"
+// is public for the request "/v1/public/abc123". Comparing the literal key
+// instead answered 401 for every parameterised public route; the three public
+// routes of the current table are static, which is why the defect stayed
+// invisible until the first parameterised one was declared.
 func (rs Routes) PublicPaths() func(*http.Request) bool {
-	public := make(map[string]struct{}, len(rs))
+	public := make(map[string][][]string, len(rs))
 	for _, route := range rs {
 		if route.Auth == AuthNone {
-			public[route.Method+" "+route.RequestPath()] = struct{}{}
+			public[route.Method] = append(public[route.Method], splitPath(route.RequestPath()))
 		}
 	}
 	return func(r *http.Request) bool {
-		_, ok := public[r.Method+" "+r.URL.Path]
-		return ok
+		segments := splitPath(r.URL.Path)
+		for _, pattern := range public[r.Method] {
+			if segmentsMatch(pattern, segments) {
+				return true
+			}
+		}
+		return false
 	}
 }
 
