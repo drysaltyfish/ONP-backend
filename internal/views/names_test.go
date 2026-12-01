@@ -12,9 +12,9 @@ import (
 // conflict code, and the default view name is already taken.
 func TestViewNameUniqueness(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	appID, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	appID, tableID := h.workTable(tnt)
 
 	dup := h.createView(tableID, tenant, owner, map[string]any{"name": "表格", "type": "grid"})
 	if dup.status != http.StatusConflict || dup.code() != "view.name_conflict" {
@@ -36,7 +36,7 @@ func TestViewNameUniqueness(t *testing.T) {
 	}
 
 	// Views do not leak between tables of the same application.
-	other, err := h.data.CreateTable(h.ctx(tenant, owner), appID, data.TableInput{Name: "Other"})
+	other, err := h.Runtime.Data.CreateTable(h.ctx(tenant, owner), appID, data.TableInput{Name: "Other"})
 	if err != nil {
 		t.Fatalf("create second table: %v", err)
 	}
