@@ -10,6 +10,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
@@ -181,7 +182,7 @@ func (s *Service) Create(ctx context.Context, tableID string, in Input) (View, e
 		Version: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := insertView(ctx, tx, view); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "views_table_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "views_table_name_key" {
 			return View{}, errNameConflict()
 		}
 		return View{}, errs.Internal(err)
@@ -282,7 +283,7 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 	current.Version++
 	current.UpdatedAt = s.now()
 	if err := updateViewRow(ctx, tx, current); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "views_table_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "views_table_name_key" {
 			return View{}, errNameConflict()
 		}
 		return View{}, errs.Internal(err)
@@ -401,7 +402,7 @@ func (s *Service) Duplicate(ctx context.Context, viewID string) (View, error) {
 		CreatedBy: actorID(ctx), Config: cfg, Version: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := insertView(ctx, tx, copied); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "views_table_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "views_table_name_key" {
 			return View{}, errNameConflict()
 		}
 		return View{}, errs.Internal(err)

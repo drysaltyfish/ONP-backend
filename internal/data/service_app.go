@@ -2,8 +2,10 @@ package data
 
 import (
 	"context"
+	"errors"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -53,7 +55,7 @@ func (s *Service) CreateApp(ctx context.Context, in AppInput) (App, error) {
 		return App{}, err
 	}
 	if err := insertApp(ctx, tx, app); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "apps_tenant_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "apps_tenant_name_key" {
 			return App{}, errAppNameConflict()
 		}
 		return App{}, errs.Internal(err)
@@ -95,7 +97,7 @@ func (s *Service) checkAppCreatePolicy(ctx context.Context, sub policy.Subject) 
 	return nil
 }
 
-func (s *Service) checkAppQuota(ctx context.Context, q Querier, tenantID string) error {
+func (s *Service) checkAppQuota(ctx context.Context, q db.Querier, tenantID string) error {
 	if s.limits() == nil {
 		return nil
 	}
@@ -179,7 +181,7 @@ func (s *Service) GetApp(ctx context.Context, appID string) (App, error) {
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -202,7 +204,7 @@ func (s *Service) UpdateApp(ctx context.Context, appID string, patch AppPatch) (
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -217,7 +219,7 @@ func (s *Service) UpdateApp(ctx context.Context, appID string, patch AppPatch) (
 	defer func() { _ = tx.Rollback(ctx) }()
 	locked, err := appForUpdate(ctx, tx, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -239,7 +241,7 @@ func (s *Service) UpdateApp(ctx context.Context, appID string, patch AppPatch) (
 	}
 	locked.UpdatedAt = s.now()
 	if err := updateApp(ctx, tx, locked); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "apps_tenant_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "apps_tenant_name_key" {
 			return App{}, errAppNameConflict()
 		}
 		return App{}, errs.Internal(err)
@@ -265,7 +267,7 @@ func (s *Service) DeleteApp(ctx context.Context, appID string) error {
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("app")
 		}
 		return errs.Internal(err)
@@ -303,7 +305,7 @@ func (s *Service) RestoreApp(ctx context.Context, appID string) (App, error) {
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, true)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -323,7 +325,7 @@ func (s *Service) RestoreApp(ctx context.Context, appID string) (App, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := appForUpdate(ctx, tx, sub.TenantID, appID, true); err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return App{}, errNotFound("app")
 		}
 		return App{}, errs.Internal(err)
@@ -357,7 +359,7 @@ func (s *Service) appForRead(ctx context.Context, appID string) (policy.Subject,
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return policy.Subject{}, App{}, errNotFound("app")
 		}
 		return policy.Subject{}, App{}, errs.Internal(err)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -26,7 +27,7 @@ func (s *Service) ListFields(ctx context.Context, tableID string) ([]Field, erro
 
 // FieldsForTable loads the active fields of a table. Ticket 07 uses it on the
 // write path to validate and normalize submitted values.
-func (s *Service) FieldsForTable(ctx context.Context, q Querier, tableID string) ([]Field, error) {
+func (s *Service) FieldsForTable(ctx context.Context, q db.Querier, tableID string) ([]Field, error) {
 	fields, err := fieldsByTable(ctx, q, tableID)
 	if err != nil {
 		return nil, errs.Internal(err)
@@ -38,10 +39,10 @@ func (s *Service) FieldsForTable(ctx context.Context, q Querier, tableID string)
 }
 
 // Field loads one active field of a table.
-func (s *Service) Field(ctx context.Context, q Querier, tenantID, tableID, fieldID string) (Field, error) {
+func (s *Service) Field(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) (Field, error) {
 	field, err := fieldByID(ctx, q, tenantID, tableID, fieldID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Field{}, errNotFound("field")
 		}
 		return Field{}, errs.Internal(err)
@@ -51,16 +52,16 @@ func (s *Service) Field(ctx context.Context, q Querier, tenantID, tableID, field
 
 // LockTable locks a table row and validates that the table and its application
 // are active. It is the first step of every schema or record mutation.
-func (s *Service) LockTable(ctx context.Context, q Querier, tenantID, tableID string) (Table, error) {
+func (s *Service) LockTable(ctx context.Context, q db.Querier, tenantID, tableID string) (Table, error) {
 	table, err := tableForUpdate(ctx, q, tenantID, tableID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Table{}, errNotFound("table")
 		}
 		return Table{}, errs.Internal(err)
 	}
 	if _, err := appByID(ctx, q, tenantID, table.AppID, false); err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Table{}, errNotFound("table")
 		}
 		return Table{}, errs.Internal(err)
@@ -136,7 +137,7 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 	}
 	current, err := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Field{}, errNotFound("field")
 		}
 		return Field{}, errs.Internal(err)
@@ -239,7 +240,7 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 	}
 	target.UpdatedAt = s.now()
 	if err := updateFieldRow(ctx, tx, target); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "fields_table_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "fields_table_name_key" {
 			return Field{}, errFieldNameConflict()
 		}
 		return Field{}, errs.Internal(err)
@@ -278,7 +279,7 @@ func (s *Service) DeleteField(ctx context.Context, tableID, fieldID string) erro
 	}
 	current, err := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("field")
 		}
 		return errs.Internal(err)
@@ -342,7 +343,7 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 	}
 	archived, archiveID, purgeAfter, err := archivedFieldByFieldID(ctx, tx, sub.TenantID, tableID, fieldID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Field{}, errNotFound("field")
 		}
 		return Field{}, errs.Internal(err)
@@ -352,7 +353,7 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 	}
 	if existing, err := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID); err == nil {
 		return existing, nil
-	} else if !isNoRows(err) {
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return Field{}, errs.Internal(err)
 	}
 	if s.limits() != nil {
@@ -367,7 +368,7 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 	archived.Position = position + 1
 	archived.UpdatedAt = s.now()
 	if err := insertField(ctx, tx, archived); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "fields_table_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "fields_table_name_key" {
 			return Field{}, errFieldNameConflict()
 		}
 		return Field{}, errs.Internal(err)

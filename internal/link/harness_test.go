@@ -20,6 +20,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/link"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -50,14 +51,14 @@ var cursorSecret = []byte("0123456789abcdef0123456789abcdef")
 // countingQuerier counts the statements the read summary issues, so a test can
 // prove the summary is grouped instead of issued per record.
 type countingQuerier struct {
-	q data.Querier
+	q db.Querier
 
 	mu    sync.Mutex
 	count int
 	sql   []string
 }
 
-func newCountingQuerier(q data.Querier) *countingQuerier { return &countingQuerier{q: q} }
+func newCountingQuerier(q db.Querier) *countingQuerier { return &countingQuerier{q: q} }
 
 func (c *countingQuerier) record(sql string) {
 	c.mu.Lock()

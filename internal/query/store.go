@@ -6,6 +6,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/records"
 )
@@ -13,7 +14,7 @@ import (
 // run executes one compiled plan and projects the rows. It fetches one row more
 // than the page size so it can tell whether a next page exists without a second
 // count query.
-func (s *Service) run(ctx context.Context, q data.Querier, built plan, cat *catalog, selection, mask map[string]struct{}) (Page, error) {
+func (s *Service) run(ctx context.Context, q db.Querier, built plan, cat *catalog, selection, mask map[string]struct{}) (Page, error) {
 	statement := "SELECT " + records.RecordColumns + " FROM records WHERE " + built.where + " ORDER BY " + built.order
 	args := append([]any(nil), built.args...)
 	statement += fmt.Sprintf(" LIMIT $%d", len(args)+1)
@@ -77,7 +78,7 @@ func (s *Service) run(ctx context.Context, q data.Querier, built plan, cat *cata
 }
 
 // count returns the total number of rows the same filter and predicate match.
-func (s *Service) count(ctx context.Context, q data.Querier, built plan) (int, error) {
+func (s *Service) count(ctx context.Context, q db.Querier, built plan) (int, error) {
 	var total int
 	if err := q.QueryRow(ctx, "SELECT count(*) FROM records WHERE "+built.where, built.args...).Scan(&total); err != nil {
 		return 0, errs.Internal(err)
