@@ -287,3 +287,26 @@ func TestSnapshotPageStaysInsideTheTenant(t *testing.T) {
 }
 
 func intPtr(value int) *int { return &value }
+
+// TestFilterAndPredicateKeepTheirOwnParameters pins the shared scope compiler:
+// the caller filter and the stored row predicate are compiled separately, so
+// joining them must not let one comparison reuse the other's parameter.
+func TestFilterAndPredicateKeepTheirOwnParameters(t *testing.T) {
+	h := newHarness(t)
+	f := newFixture(t, h)
+	reader, _ := scopedReader(t, h, f)
+	mine := h.mustCreate(f.table, f.tenant, reader, map[string]any{f.primary: "alpha"})
+	h.mustCreate(f.table, f.tenant, reader, map[string]any{f.primary: "beta"})
+	h.mustCreate(f.table, f.tenant, f.owner, map[string]any{f.primary: "alpha"})
+
+	res := h.queryRecords(f.table, f.tenant, reader, map[string]any{
+		"filter": map[string]any{"field": f.primary, "op": "eq", "value": "alpha"},
+		"limit":  100,
+	})
+	if res.status != http.StatusOK {
+		t.Fatalf("query = %d %s", res.status, res.raw)
+	}
+	if got := recordIDs(res); !sameIDs(got, []string{mine["id"].(string)}) {
+		t.Fatalf("filtered scoped rows = %v, want only the reader's alpha row: %s", got, res.raw)
+	}
+}

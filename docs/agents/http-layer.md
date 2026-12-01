@@ -26,8 +26,25 @@
 | 路由 | 原因 |
 |---|---|
 | GET /v1/admin/audit/export | 流式 CSV，需要直接写 ResponseWriter |
+| GET /v1/artifacts/{artifact_id}/content | 流式下载产物字节，需要直接写 ResponseWriter（`httpx.Route.Stream()`） |
+| POST /v1/tables/{table_id}/imports | multipart 上传，不能走 JSON 适配器（`httpx.Route.Multipart(limit)`） |
 | GET /v1/collab | WebSocket 升级，连接生命周期长于请求 |
 | GET /healthz、GET /readyz | 纯文本探针，位于 platform/server |
+
+### 请求体策略（路由级）
+
+`httpx.Route` 的 `Body` 与 `MaxBody` 决定 `httpx.Mount` 给该路由挂什么中间件。
+`server.New` 不再全局挂 `BodyLimit`/`RequireJSON`，只发布组合默认上限
+（`httpx.SetDefaultBodyLimit`），因此一个路由的 body 策略只由路由表描述。
+
+| `Body` | 构造 | 媒体类型校验 | 请求体上限 |
+|---|---|---|---|
+| `BodyJSON`（默认） | `httpx.Post(...)` | 写方法必须是 `application/json`，否则 415 | 路由 `MaxBody`；未设置则用组合默认（`MaxBodyBytes`，1 MiB） |
+| `BodyMultipart` | `.Multipart(maxBody)` | 跳过，由 handler 自己解析 | 路由 `maxBody` |
+| `BodyStream` | `.Stream()` | 跳过 | 不设上限（不读请求体） |
+
+`Content-Length` 超过上限的请求在读取前直接 413 `request.too_large`；chunked 请求仍由
+`http.MaxBytesReader` 在读取时截断。新增非 JSON 端点必须同时登记本表。
 
 白名单新增需在本文件登记；白名单之外出现裸 handler 视为缺陷。
 

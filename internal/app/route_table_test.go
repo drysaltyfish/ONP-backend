@@ -9,10 +9,12 @@ import (
 	"github.com/bitnp/onp-backend/internal/app"
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/collab"
+	"github.com/bitnp/onp-backend/internal/comments"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
+	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
@@ -33,9 +35,11 @@ func routeTable(t *testing.T) httpx.Routes {
 		Records:  new(records.Service),
 		Query:    new(query.Service),
 		Views:    new(views.Service),
+		Comments: new(comments.Service),
 		Collab:   new(collab.Service),
 		Config:   new(configsvc.Service),
 		Audit:    new(audit.Service),
+		Jobs:     new(jobs.Service),
 	}
 	return rt.Routes()
 }
@@ -54,6 +58,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"DELETE /apps/{app_id}",
 		"DELETE /apps/{app_id}/role-bindings/{binding_id}",
 		"DELETE /apps/{app_id}/roles/{role_id}",
+		"DELETE /comments/{comment_id}",
 		"DELETE /groups/{group_id}",
 		"DELETE /groups/{group_id}/members",
 		"DELETE /tables/{table_id}",
@@ -70,6 +75,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /admin/tenants/{tenant_id}/config",
 		"GET /admin/usage",
 		"GET /apps",
+		"GET /artifacts/{artifact_id}/content",
 		"GET /apps/{app_id}",
 		"GET /apps/{app_id}/role-bindings",
 		"GET /apps/{app_id}/roles",
@@ -80,6 +86,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /groups",
 		"GET /groups/{group_id}",
 		"GET /groups/{group_id}/members",
+		"GET /jobs/{job_id}",
 		"GET /tables/{table_id}",
 		"GET /tables/{table_id}/fields",
 		"GET /tables/{table_id}/records",
@@ -90,9 +97,11 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /users",
 		"GET /users/{user_id}",
 		"GET /views/{view_id}",
+		"GET /records/{record_id}/comments",
 		"GET /views/{view_id}/records",
 		"PATCH /apps/{app_id}",
 		"PATCH /apps/{app_id}/roles/{role_id}",
+		"PATCH /comments/{comment_id}",
 		"PATCH /groups/{group_id}",
 		"PATCH /tables/{table_id}",
 		"PATCH /tables/{table_id}/fields/{field_id}",
@@ -112,11 +121,15 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"POST /auth/refresh",
 		"POST /groups",
 		"POST /groups/{group_id}/members",
+		"POST /jobs/{job_id}/cancel",
+		"POST /jobs/{job_id}/retry",
 		"POST /tables/{table_id}/fields",
 		"POST /tables/{table_id}/fields/reorder",
 		"POST /tables/{table_id}/fields/{field_id}/restore",
 		"POST /tables/{table_id}/records",
 		"POST /tables/{table_id}/records/{record_id}/restore",
+		"POST /records/{record_id}/comments",
+		"POST /tables/{table_id}/records:aggregate",
 		"POST /tables/{table_id}/records:batchCreate",
 		"POST /tables/{table_id}/records:batchDelete",
 		"POST /tables/{table_id}/records:batchUpdate",
