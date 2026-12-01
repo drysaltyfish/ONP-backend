@@ -98,3 +98,38 @@ _Avoid_: 缓存窗口、历史窗口
 **悬空引用（Dangling Link）**：
 单向关联字段指向的目标记录或目标表已被删除，引用方保留但摘要不可用。
 _Avoid_: 失效外键、孤立记录
+
+**任务（Job）**：
+一次异步执行的记录，携带类型、状态、进度与结果；导入、导出、表级恢复、搜索重建与审计异步导出都是它的一个类型。
+代码标识：jobs.Job（status 为 pending/running/succeeded/failed/cancelled/expired）。
+_Avoid_: 作业、后台进程、Job 队列、异步请求
+
+**产物（Artifact）**：
+任务产生、可下载的输出文件（干跑报告、导出文件、审计导出），7 天内可按 ID 下载，过期返回 410。
+代码标识：jobs.Artifact，落盘在 ARTIFACT_DIR/<tenant>/<job>/<artifact>。
+_Avoid_: 附件、临时文件、导出结果、下载链接
+
+**关系边（Relation Edge）**：
+「某条记录的某个关联字段指向某条目标记录」的一条持久化事实，是关系数据的唯一事实源；`records.data` 里的关联值是它的派生快照。
+代码标识：record_links（详见 [ADR-0011](docs/adr/0011-record-links-source-of-truth.md)）。
+_Avoid_: 外键、链接表、link 值
+
+**双向关联（Duplex Link）**：
+两侧互为镜像的关联字段：在一侧建立指向对端表的字段时，对端表自动出现反向字段，删除任一字段联动删除对端。
+代码标识：fieldtype.DuplexLink，镜像关系记在 property.symmetry_of。
+_Avoid_: 双向链接、反向关系、多对多字段
+
+**查找引用（Lookup）**：
+经本表的一个关联字段**单跳**读取对端记录某个字段的值，只读、不落库；可筛选，不可排序、不可聚合。
+代码标识：fieldtype.Lookup，属性为 link_field_id 与 target_field_id。
+_Avoid_: 关联查找、跨表字段、公式列、rollup
+
+**分词模型（Search Model）**：
+把文本切成词条的那套「分词器版本 + 业务词典哈希 + 连接/过滤规则版本」；索引与查询必须处于同一分词模型，不一致时搜索返回 409 并触发重建。
+代码标识：configs 的 search.model 键，取值为 `gse/<版本>+dict/<词典哈希>+rules/<规则版本>`。
+_Avoid_: 索引版本、分析器、词表
+
+**视图主体（View Subject）**：
+被授予某个受限视图可见性的对象，取值为用户或用户组；restricted 视图至少有一个主体。
+代码标识：view_subjects(subject_type, subject_id)。
+_Avoid_: 白名单成员、共享对象、协作者
