@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -33,11 +35,13 @@ func TestSearchSeesTheRenderedTextOfACollaborationWrite(t *testing.T) {
 		t.Fatalf("dial collaboration: %v (%d %s)", err, status, body)
 	}
 	defer conn.Close()
-	if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		t.Fatalf("set read deadline: %v", err)
-	}
 
 	// hello must arrive first; the client may not act before it.
+	// Arm each read: one deadline at dial gave the whole connection (hello, the
+	// op write and every frame after it) a single accumulated window.
+	if err := conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		t.Fatalf("arm read deadline: %v", err)
+	}
 	var hello map[string]any
 	if err := conn.ReadJSON(&hello); err != nil {
 		t.Fatalf("read hello: %v", err)
@@ -58,6 +62,9 @@ func TestSearchSeesTheRenderedTextOfACollaborationWrite(t *testing.T) {
 	}
 	applied := false
 	for attempt := 0; attempt < 20 && !applied; attempt++ {
+		if err := conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
+			t.Fatalf("arm read deadline: %v", err)
+		}
 		var frame map[string]any
 		if err := conn.ReadJSON(&frame); err != nil {
 			t.Fatalf("read frame: %v", err)
@@ -112,4 +119,29 @@ func (h *harness) loginToken(t *testing.T) string {
 		t.Fatalf("login returned no access token: %v", body)
 	}
 	return token
+}
+
+// wait is the window in which one collaboration frame has to arrive.
+//
+// Same rule as internal/collab's waitBudget: the default gate runs up to
+// GOMAXPROCS test binaries, each starting its own PostgreSQL and migrating a
+// fresh database, so a frame's arrival time is set by that load and not by the
+// protocol. Test files cannot be imported across packages, so the rule is
+// spelled again here. It replaces one flat 30s that was armed once at dial and
+// therefore covered the hello plus every frame after it.
+var wait = waitBudget(10 * time.Second)
+
+func waitBudget(base time.Duration) time.Duration {
+	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			panic("ONP_COLLAB_WAIT_TIMEOUT must be a positive duration, got " + raw)
+		}
+		return parsed
+	}
+	concurrency := runtime.GOMAXPROCS(0)
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	return base * time.Duration(concurrency)
 }

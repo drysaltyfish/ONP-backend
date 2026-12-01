@@ -1,6 +1,7 @@
 package io
 
 import (
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -14,22 +15,6 @@ import (
 // envelope with the offending field named in details.fields.
 func errField(field, reason string) *errs.Error {
 	return errs.Fields(reason, []map[string]any{errs.FieldError(field, reason)})
-}
-
-// errNotFound reports a resource of this slice that does not exist, belongs to
-// another tenant or is not the kind of task this endpoint serves.
-func errNotFound(resource string) *errs.Error {
-	return errs.NotFound(resource)
-}
-
-// errFieldForbidden reports a field selection the caller may not read. The
-// answer is the same whether the field does not exist or is unreadable, so the
-// error cannot be used to probe the schema.
-func errFieldForbidden(fields []string) *errs.Error {
-	sort.Strings(fields)
-	e := errs.New("field.forbidden", http.StatusForbidden, "field is not readable")
-	e.Details = map[string]any{"fields": fields}
-	return e
 }
 
 // --- import errors (ticket 14) ---
@@ -129,7 +114,7 @@ func errImportNotFound() *errs.Error {
 // errFileMissing reports a job whose staged upload disappeared. It is a server
 // fault (the staging sweep or a lost disk), not a client mistake.
 func errFileMissing() *errs.Error {
-	return errs.New("internal.error", http.StatusInternalServerError, "the staged upload is no longer available")
+	return errs.IO(errors.New("the staged upload is no longer available"))
 }
 
 // errStagedFileMissing refuses a retry of an import whose staged upload is gone.

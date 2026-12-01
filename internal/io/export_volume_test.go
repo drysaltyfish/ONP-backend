@@ -189,7 +189,7 @@ type jobView struct {
 // state.
 func (h *harness) waitJob(id string) jobView {
 	h.t.Helper()
-	deadline := time.Now().Add(120 * time.Second)
+	deadline := time.Now().Add(waitBudget(120 * time.Second))
 	var last jobView
 	for time.Now().Before(deadline) {
 		res := h.do(http.MethodGet, "/v1/jobs/"+id, nil)

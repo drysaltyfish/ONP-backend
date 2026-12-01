@@ -302,10 +302,6 @@ func errTenantSuspended() *errs.Error {
 	return errs.Forbidden("tenant.suspended", "tenant is suspended")
 }
 
-func errNotFound(resource string) *errs.Error {
-	return errs.New("resource.not_found", http.StatusNotFound, resource+" not found")
-}
-
 // errAccountLocked carries the Retry-After hint in the error itself: the
 // header is written by errs.Write, while the detail stays part of the
 // documented error body.

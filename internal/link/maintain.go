@@ -226,7 +226,7 @@ func fieldEdges(ctx context.Context, q db.Querier, tableID, recordID, fieldID st
 			"WHERE table_id=$1 AND record_id=$2 AND field_id=$3 AND deleted_at IS NULL "+
 			"ORDER BY target_record_id",
 		tableID, recordID, fieldID)
-	if _, err := db.One("link", []string{}, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return nil, err
 	}
 	defer rows.Close()
@@ -235,7 +235,7 @@ func fieldEdges(ctx context.Context, q db.Querier, tableID, recordID, fieldID st
 		err := r.Scan(&id)
 		return id, err
 	})
-	if _, err := db.One("link", edges, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return nil, err
 	}
 	return edges, nil

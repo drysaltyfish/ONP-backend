@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -292,15 +294,6 @@ func (h *harness) decide(ctx context.Context, sub policy.Subject, res policy.Res
 	return d
 }
 
-func (h *harness) checkField(ctx context.Context, sub policy.Subject, res policy.Resource, fieldID string, mode policy.FieldMode) policy.Decision {
-	h.t.Helper()
-	d, err := h.Runtime.Policy.CheckField(ctx, sub, res, fieldID, mode)
-	if err != nil {
-		h.t.Fatalf("check field %s: %v", fieldID, err)
-	}
-	return d
-}
-
 func (h *harness) describe(ctx context.Context, sub policy.Subject, res policy.Resource, fields []string) policy.Description {
 	h.t.Helper()
 	d, err := h.Runtime.Policy.Describe(ctx, sub, res, fields)
@@ -439,4 +432,24 @@ func newBenchService(b *testing.B) (*policy.Service, string, string, string) {
 		b.Fatalf("commit bench fixture: %v", err)
 	}
 	return svc, tenantID, ownerID, appID
+}
+
+// waitBudget sizes the window in which the cache's own refresh has to show up.
+// Same rule as internal/collab's waitBudget: the default gate runs up to
+// GOMAXPROCS test binaries, each with its own PostgreSQL and LISTEN connection,
+// so "after the TTL" has to scale with that load. Test files cannot be imported
+// across packages, so the rule is spelled again here.
+func waitBudget(base time.Duration) time.Duration {
+	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			panic("ONP_COLLAB_WAIT_TIMEOUT must be a positive duration, got " + raw)
+		}
+		return parsed
+	}
+	concurrency := runtime.GOMAXPROCS(0)
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	return base * time.Duration(concurrency)
 }

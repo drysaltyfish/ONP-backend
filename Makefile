@@ -31,6 +31,8 @@ mod-check:
 vet:
 	go vet ./...
 
+# 版本由 CI 钉住（golangci-lint v1.64.8，spec D13）。本地装同一版本再跑，
+# 否则规则集可能不同。迁 v2 需要整体重写 .golangci.yml，另开票。
 lint:
 	golangci-lint run --timeout=5m
 
@@ -56,7 +58,9 @@ perf:
 cover:
 	go tool cover -func=coverage.out | tail -1
 
-ci: spec harness conventions fmt-check mod-check vet test-race
+# 与 ci.yml 的 job 集合一致：spec / test / milestone / history / lint / image。
+# lint 不在 ci 里，因为它需要本地安装 golangci-lint（版本见上）；CI 单独跑。
+ci: spec harness conventions history fmt-check mod-check vet test-race
 
 image:
 	docker build -t onp-backend:dev .

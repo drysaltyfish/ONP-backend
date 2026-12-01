@@ -127,15 +127,6 @@ func (s *Service) Describe(ctx context.Context, sub Subject, res Resource, field
 	return DescribeGrants(grants, sub, res, fields), nil
 }
 
-// CheckField answers the field-level question for one field.
-func (s *Service) CheckField(ctx context.Context, sub Subject, res Resource, fieldID string, mode FieldMode) (Decision, error) {
-	grants, err := s.grantsFor(ctx, sub, res)
-	if err != nil {
-		return Decision{}, err
-	}
-	return CheckField(grants, sub, res, fieldID, mode), nil
-}
-
 // grantsFor loads (or caches) the grants of one subject on one resource.
 func (s *Service) grantsFor(ctx context.Context, sub Subject, res Resource) ([]Grant, error) {
 	if sub.UserID == "" {
@@ -504,7 +495,7 @@ func (s *Service) CreateBinding(ctx context.Context, appID string, req RoleBindi
 			return err
 		}
 		if req.ResourceType == BindApp && req.ResourceID != appID {
-			return errNotFound("app")
+			return errs.NotFound("app")
 		}
 		if err := s.checkBindingFields(ctx, tx, sub.TenantID, appID, role, req); err != nil {
 			return err
@@ -606,7 +597,7 @@ func (s *Service) checkBindingFields(ctx context.Context, q db.Querier, tenantID
 			return err
 		}
 		if !exists {
-			return errNotFound("view")
+			return errs.NotFound("view")
 		}
 		return nil
 	}
@@ -619,7 +610,7 @@ func (s *Service) checkBindingFields(ctx context.Context, q db.Querier, tenantID
 			return err
 		}
 		if !ok {
-			return errNotFound("table")
+			return errs.NotFound("table")
 		}
 	}
 	fields := ReferencedFields(role.RowPredicate, role.FieldPerms)
@@ -661,7 +652,7 @@ func (s *Service) checkPrincipal(ctx context.Context, q db.Querier, tenantID str
 		return err
 	}
 	if !exists {
-		return errNotFound(kind)
+		return errs.NotFound(kind)
 	}
 	return nil
 }
@@ -744,7 +735,7 @@ func (s *Service) requirePolicyManageWrite(ctx context.Context, appID string) (S
 		return Subject{}, err
 	}
 	if !exists {
-		return Subject{}, errNotFound("app")
+		return Subject{}, errs.NotFound("app")
 	}
 	return sub, nil
 }

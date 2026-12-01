@@ -5,6 +5,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/policy"
 )
 
@@ -53,7 +54,7 @@ func (s *Service) GetRecordInScope(ctx context.Context, scope ReadScope, recordI
 		return Record{}, err
 	}
 	if !matchesPredicate(s.registry, newFieldSet(scope.Fields).byID, record.Data, scope.Desc.RowPredicate) {
-		return Record{}, errNotFound("record")
+		return Record{}, errs.NotFound("record")
 	}
 	sess := &writeSession{s: s, table: scope.Table, set: newFieldSet(scope.Fields), sub: scope.Sub, desc: scope.Desc}
 	return sess.render(record), nil

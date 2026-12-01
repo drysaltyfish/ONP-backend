@@ -299,10 +299,9 @@ func (s *Service) ListAlerts(ctx context.Context, f AlertFilter, form pagination
 		return pagination.NewKeysetPage(items, next, next != ""), nil
 	}
 
-	// Same classification entry as the audit list: one row, db.One.
 	var total int
 	rowErr := s.pool.QueryRow(ctx, "SELECT count(*) FROM alerts "+where, args...).Scan(&total)
-	if _, err := db.One("alert", total, rowErr); err != nil {
+	if err := db.Classify(rowErr); err != nil {
 		return pagination.Page[AlertEntry]{}, err
 	}
 	items, err := queryAlerts(ctx, s.pool, where, args, limit, form.OffsetValue())

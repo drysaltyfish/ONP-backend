@@ -79,7 +79,7 @@ func TestLeaseRecoveryRequeuesACrashedJob(t *testing.T) {
 	// The abandoned attempt returns first. Neither its result nor its terminal
 	// state may land on the row the second attempt holds.
 	releaseFirst()
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(waitBudget(300 * time.Millisecond))
 	current, err := h.svc.Get(h.ctx(), job.ID)
 	if err != nil {
 		t.Fatalf("get running job: %v", err)
@@ -204,7 +204,7 @@ func TestTenantConcurrencyKeepsOneJobRunning(t *testing.T) {
 	second := h.submit(jobs.SubmitInput{Type: jobs.KindExport})
 	h.waitStatus(first.ID, jobs.StatusRunning)
 
-	time.Sleep(700 * time.Millisecond)
+	time.Sleep(waitBudget(700 * time.Millisecond))
 	pending, err := h.svc.Get(h.ctx(), second.ID)
 	if err != nil {
 		t.Fatalf("get second job: %v", err)

@@ -110,17 +110,25 @@ GetRecord(ctx, tableID, recordID string) (Record, error)
 ## 接线（root 负责）
 
 ```go
-recordsSvc := records.New(records.Deps{
+// 无环接缝（关系维护、任务框架、搜索索引）是构造输入：缺一个就是构造错误，
+// 不会静默降级成「关系值不派生」「表级恢复 500」「索引不维护」（票 08）。
+recordsSvc, err := records.New(records.Deps{
     Pool: pool, Clock: clk, IDs: ids, Audit: auditSvc, Alert: auditSvc, Log: log,
-    Policy: policySvc, Config: cfgSvc, Tables: dataSvc,
-    // Publisher 留空即 NopPublisher；10 在构造后注入协同中心。
+    Policy: policySvc, Config: cfgSvc, Tables: dataSvc, Registry: registry,
+    Relations: relationMaintainer, Jobs: jobsSvc, Search: searchSvc,
 })
+if err != nil {
+    return err
+}
 collabSvc := collab.New(collab.Deps{
     Pool: pool, Log: log, Clock: clk, IDs: ids, Config: cfgSvc,
     Tables: dataSvc, Record: recordsSvc, Query: querySvc,
     Auth: ident.Authenticator(), Alert: auditSvc,
 })
-recordsSvc.SetPublisher(collabSvc) // REST 写入同样向同表订阅者广播 op_applied
+recordsSvc.BindPublisher(collabSvc) // 真环：collab 依赖 records，构造后再绑
+if err := recordsSvc.Ready(); err != nil {
+    return err // 漏绑 publisher / field validator 是启动失败，不是首写降级
+}
 // mount: recordsSvc.Mount(v1); collabSvc.Mount(v1)
 // PublicPaths 需放行 GET /v1/collab（握手自己认证，失败一律 403 不升级）
 // 停机顺序：先 collabSvc.Close()（1001 关闭会话），再 srv.Shutdown(ctx)。
@@ -146,8 +154,8 @@ type FieldValueCheck interface {
 }
 ```
 
-- 安装：`recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{Registry: fieldtype.Default(), Targets: recordsSvc}))`，
-  或在 `records.Deps.FieldValidator` 直接给出；零值表示不校验。
+- 安装：`recordsSvc.BindFieldValidator(link.NewValueValidator(link.Deps{Registry: registry, Targets: recordsSvc}))`。
+  link 反向 import records，所以这是后置绑定；`records.Ready()` 在装配末尾校验它（票 08）。
 - 调用点：`createOne`（全部提交值）、`updateOne`（只校验真正变化的字段，回传悬空原值不失败）、
   `applyCell`（协同单元格写入）、`ValidateWrite`（干跑，用连接池）。都在同一事务内，返回错误即整条/整批回滚。
 - 两阶段的原因是 07 的既有约束：写事务持有表行锁，事务内再借连接池会死锁；授权解析必须在事务外完成。

@@ -6,6 +6,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -305,7 +306,7 @@ func (s *Service) RestoreTable(ctx context.Context, tableID string) (Table, erro
 		return table, nil
 	}
 	if table.DeletedAt.Before(s.restoreDeadline()) {
-		return Table{}, errNotFound("table")
+		return Table{}, errs.NotFound("table")
 	}
 	if err := s.require(ctx, sub, tableResource(table), policy.PermTableManage); err != nil {
 		return Table{}, err

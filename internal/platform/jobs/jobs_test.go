@@ -237,8 +237,7 @@ func TestWorkerRunsAJobToSuccess(t *testing.T) {
 // include.
 func TestWorkerFailsAJobWithoutAHandler(t *testing.T) {
 	h := newHarness(t)
-	// seam: 任务基座测试豁免（spec D13/R5）：装配为每个任务类型都注册了 handler，断言「未注册类型必须失败」需要一个没有 handler 的框架实例。
-	bare := jobs.New(jobs.Deps{Pool: h.stack.Pool, Audit: h.stack.Runtime.Audit, Dir: h.dir})
+	bare := h.bareService()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	bare.Start(ctx)
@@ -246,7 +245,7 @@ func TestWorkerFailsAJobWithoutAHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(waitBudget(15 * time.Second))
 	var failed jobs.Job
 	for time.Now().Before(deadline) {
 		current, err := bare.Get(h.ctx(), job.ID)
@@ -298,7 +297,7 @@ func TestRunningJobIsCancelledCooperatively(t *testing.T) {
 	}
 	select {
 	case <-stopped:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitBudget(5 * time.Second)):
 		t.Fatal("the handler never observed the cancellation")
 	}
 	cancelled := h.waitStatus(job.ID, jobs.StatusCancelled)

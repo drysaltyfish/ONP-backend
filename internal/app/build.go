@@ -121,6 +121,13 @@ type Runtime struct {
 // Build assembles the service graph. It performs no migration, no listener and
 // no signal handling, and it does not start background loops: the caller owns
 // Bus/Audit/Config startup and shutdown.
+//
+// The construction order is a consequence of the Deps types, not of a comment:
+// a service that needs another one receives it as constructor input, so no step
+// relies on a Set* call made later. The only post-construction bindings are the
+// two real dependency cycles (records→collab and records→link's validator) and
+// the data-model hook set; records.Ready verifies the former before Build
+// returns, and the hook set is composed and installed exactly once.
 func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -184,22 +191,58 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Transitional: the io encoder files of ticket 05 still read the process
-	// registry until their rewrite lands (ticket 06 phase 2 migrates them and
-	// deletes SetDefault/Default).
-	fieldtype.SetDefault(registry)
-	dataSvc = data.New(data.Deps{
+	// The job framework is a constructor input of the slices that queue work
+	// (search, restore, import/export, audit export), so it is built before them
+	// instead of being patched in afterwards: it needs only the pool, the audit
+	// sink and the limits provider.
+	jobsSvc := jobs.New(jobs.Deps{
+		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
+		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
+	})
+	// The tokenizer is built once for the process and shared by the index writer
+	// and the query path, so both sides of a match live in one token space. The
+	// composition fails here on a broken SEARCH_DICT_PATH instead of on the first
+	// search. Search imports neither records nor query, so both receive it as a
+	// constructor input.
+	tokenizer, err := search.Default()
+	if err != nil {
+		return nil, err
+	}
+	searchSvc, err := search.New(search.Deps{
+		Pool: pool, Log: log, Clock: clk, Tokenizer: tokenizer,
+		// Jobs makes the rebuild a task like every other bulk operation; Config
+		// stores the per-tenant search model.
+		Jobs: jobsSvc, Config: cfgSvc, Audit: auditSvc, Alert: auditSvc,
+	})
+	if err != nil {
+		return nil, err
+	}
+	dataSvc, err = data.New(data.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
 		Policy: policySvc, Config: cfgSvc, Registry: registry,
 	})
-	recordsSvc := records.New(records.Deps{
+	if err != nil {
+		return nil, err
+	}
+	// Relation values are derived from the edge table, so every write path goes
+	// through the maintenance instead of storing the submitted set directly. The
+	// maintainer needs only the registry and an id generator, so it is built
+	// before the record service that receives it.
+	relationMaintainer := link.NewMaintainer(link.Deps{Registry: registry, IDs: idgen.Or(ids)})
+	recordsSvc, err := records.New(records.Deps{
 		Pool: pool, Audit: auditSvc, Alert: auditSvc, Log: log, Clock: clk, IDs: ids,
 		Policy: policySvc, Config: cfgSvc, Tables: dataSvc, Registry: registry,
+		Relations: relationMaintainer, Jobs: jobsSvc, Search: searchSvc,
 	})
+	if err != nil {
+		return nil, err
+	}
 	// Link targets are validated against the database inside the write
-	// transaction (existence, deletion, tenant/application and row scope).
+	// transaction (existence, deletion, tenant/application and row scope). The
+	// validator imports records, so it is bound after construction instead of
+	// being constructor input; Ready below refuses a graph that skips it.
 	linkValidator := link.NewFieldValidator()
-	recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
+	recordsSvc.BindFieldValidator(link.NewValueValidator(link.Deps{
 		Registry: registry, Targets: recordsSvc,
 	}))
 	// The notification inbox is written by the comment slice and read by the
@@ -207,11 +250,6 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	notificationsSvc := notifications.New(notifications.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Config: cfgSvc,
 	})
-	// Relation values are derived from the edge table, so every write path goes
-	// through the maintenance instead of storing the submitted set directly.
-	recordsSvc.SetRelationMaintainer(link.NewMaintainer(link.Deps{
-		Registry: registry, IDs: idgen.Or(ids),
-	}))
 	// The repair task compares the derived relation snapshots with the edge table
 	// and repairs them; app.Run schedules it daily.
 	linkRepair := link.NewRepairer(link.RepairDeps{Pool: pool, Alert: auditSvc, Log: log})
@@ -230,6 +268,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Decorator: link.NewDecorator(link.Deps{
 			Registry: registry, Targets: recordsSvc, Querier: pool,
 		}),
+		Searcher: searchSvc,
 	})
 	if err != nil {
 		return nil, err
@@ -239,7 +278,9 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Policy: policySvc, Config: cfgSvc, Records: querySvc, Registry: registry,
 	})
 	// The data-model hooks are a struct of function fields: every slice fills its
-	// own member, so the view hooks and the link field validator coexist.
+	// own member and the finished set is installed exactly once. A partial
+	// install would be a schema change that silently skips the slices which
+	// contribute later.
 	hooks := viewsSvc.Hooks()
 	hooks.ValidateField = linkValidator.ValidateField
 	// The relation hooks keep the two sides of a bidirectional relation and the
@@ -249,6 +290,10 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	hooks.FieldDeleting = linkHooks.FieldDeleting
 	hooks.FieldRestored = linkHooks.FieldRestored
 	hooks.PurgeRelations = linkHooks.PurgeRelations
+	// A deleted field leaves the index in the same transaction and a restored
+	// field rebuilds it; chaining keeps the relation hooks in place.
+	hooks.FieldDeleting = search.ChainFieldDeleting(hooks.FieldDeleting, searchSvc.FieldDeleting)
+	hooks.FieldRestored = search.ChainFieldRestored(hooks.FieldRestored, searchSvc.FieldRestored)
 	dataSvc.SetHooks(hooks)
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
@@ -274,17 +319,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Tables: dataSvc, Record: recordsSvc, Query: querySvc,
 		Auth: ident.Authenticator(), Alert: auditSvc,
 	})
-	recordsSvc.SetPublisher(collabSvc)
+	// The channel imports records, so the fan-out is a cycle-bound seam: it is
+	// installed after both services exist and Ready below checks it.
+	recordsSvc.BindPublisher(collabSvc)
 	// The view configuration channel reuses the same connection with its own
 	// version space; the two slices only meet here (ticket 12).
 	wireViewCollab(viewsSvc, collabSvc)
 
-	// The job framework only needs the audit sink and the limits provider: the
-	// feature slices register their handlers on it after Build.
-	jobsSvc := jobs.New(jobs.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
-		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
-	})
 	// The data in/out slice registers both job handlers itself: the export reads
 	// through the same pipeline the record list uses, the import reuses the
 	// record write path (BulkCreate/BulkValidate) and owns only the upload
@@ -300,7 +341,6 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 
 	// The table-level history restore runs on the job framework: the record
 	// slice queues the job and the handler below executes it (ticket 08).
-	recordsSvc.SetJobs(jobsSvc)
 	registerRestoreJob(jobsSvc, recordsSvc)
 
 	bus := events.NewBus(pool, log)
@@ -314,42 +354,18 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	bus.Subscribe(identity.EventAuthzChanged, collabSvc.OnEvent)
 	bus.Subscribe(identity.EventAuthChanged, collabSvc.OnEvent)
 
-	// --- M2 ticket 17: 全表搜索 ---
-	// The tokenizer is built once for the process and shared by the index writer
-	// and the query path, so both sides of a match live in one token space. The
-	// composition fails here on a broken SEARCH_DICT_PATH instead of on the first
-	// search.
-	tokenizer, err := search.Default()
-	if err != nil {
-		return nil, err
-	}
-	searchSvc, err := search.New(search.Deps{
-		Pool: pool, Log: log, Clock: clk, Tokenizer: tokenizer,
-		// Jobs makes the rebuild a task like every other bulk operation; Config
-		// stores the per-tenant search model.
-		Jobs: jobsSvc, Config: cfgSvc, Audit: auditSvc, Alert: auditSvc,
-	})
-	if err != nil {
-		return nil, err
-	}
-	// The record write path maintains the derived index inside its own
-	// transaction (single, batch, cell/CRDT and restore), and the read path
-	// serves the search endpoint through the same projection and row predicate.
-	recordsSvc.SetSearchIndex(searchSvc)
-	querySvc.SetSearcher(searchSvc)
-	// The data-model hooks were installed before this slice existed: a deleted
-	// field must leave the index in the same transaction and a restored field
-	// rebuilds it, so the augmented pair is installed here. Chaining keeps the
-	// relation hooks of ticket 02 in place.
-	hooks.FieldDeleting = search.ChainFieldDeleting(hooks.FieldDeleting, searchSvc.FieldDeleting)
-	hooks.FieldRestored = search.ChainFieldRestored(hooks.FieldRestored, searchSvc.FieldRestored)
-	dataSvc.SetHooks(hooks)
 	// The startup self check queues the rebuild of every tenant whose stored
 	// model differs from the running one (spec D7.3). It never fails the
 	// composition: a rebuild that cannot be queued is logged and alerted by the
 	// search slice, and the search of that tenant stays refused.
 	if err := searchSvc.StartupCheck(ctx); err != nil {
 		log.WarnContext(ctx, "search startup self check failed", "error", err)
+	}
+	// The start-up gate. Every dependency New cannot see is checked here, once,
+	// after the last binding: a graph that would degrade a write path fails
+	// while it is built instead of serving a silently partial service.
+	if err := recordsSvc.Ready(); err != nil {
+		return nil, err
 	}
 
 	rt := &Runtime{

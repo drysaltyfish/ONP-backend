@@ -5,6 +5,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -193,7 +194,7 @@ func (s *Service) GetApp(ctx context.Context, appID string) (App, error) {
 		return App{}, err
 	}
 	if !decision.Allowed {
-		return App{}, errNotFound("app")
+		return App{}, errs.NotFound("app")
 	}
 	return app, nil
 }
@@ -307,7 +308,7 @@ func (s *Service) RestoreApp(ctx context.Context, appID string) (App, error) {
 		return app, nil
 	}
 	if app.DeletedAt.Before(s.restoreDeadline()) {
-		return App{}, errNotFound("app")
+		return App{}, errs.NotFound("app")
 	}
 	if err := s.require(ctx, sub, appResource(app), policy.PermAppManage); err != nil {
 		return App{}, err

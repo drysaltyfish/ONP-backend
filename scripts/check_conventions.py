@@ -3,6 +3,16 @@
 
 Every check here replaced a grep the team ran by hand during refactor-01..06.
 Run it locally with `make conventions`; CI runs the same script.
+
+The checks fall into two families:
+
+* spelling checks (`no-service-fail`, `no-legacy-pagination`, …): a named
+  identifier must not reappear. They are still grep, but the name is the
+  convention, so a rename is a review decision, not an accident.
+* structural checks (`no-bare-handlers`, `no-page-literals`,
+  `tx-rollback-owner`, `single-construction-site`): a shape is forbidden
+  regardless of the names involved. These catch the defect when a slice invents
+  a new name for it, which is how the earlier review findings were missed.
 """
 import re
 import sys
@@ -17,19 +27,36 @@ FAILURES = []
 # small" in review comments (spec D1.4 of the M2 presentation milestone).
 MAX_GO_LINES = 1000
 
+# Every root that ships Go code. scripts/ is a real package (the gates run as
+# `go run ./scripts/...`), so it is held to the same conventions as cmd/.
+GO_ROOTS = (INTERNAL, ROOT / 'cmd', ROOT / 'scripts')
+
 
 def go_files():
     """Every Go file the gate measures: production, tests and tooling."""
-    roots = [INTERNAL, ROOT / 'cmd', ROOT / 'scripts']
-    return [p for root in roots if root.is_dir() for p in root.rglob('*.go')]
+    return [p for root in GO_ROOTS if root.is_dir() for p in root.rglob('*.go')]
 
 
 def production_files():
-    return [p for p in INTERNAL.rglob('*.go') if not p.name.endswith('_test.go')]
+    """Every non-test Go file: internal, cmd and scripts.
+
+    The earlier version only walked internal/, so cmd/onp and the gate scripts
+    themselves were exempt from every rule below.
+    """
+    return [p for root in GO_ROOTS if root.is_dir() for p in root.rglob('*.go')
+            if not p.name.endswith('_test.go')]
 
 
 def test_files():
-    return [p for p in INTERNAL.rglob('*_test.go')]
+    return [p for root in GO_ROOTS if root.is_dir() for p in root.rglob('*_test.go')]
+
+
+def rel(path):
+    return str(path.relative_to(ROOT)).replace('\\', '/')
+
+
+def under(path, prefix):
+    return rel(path).startswith(prefix)
 
 
 def hits(paths, pattern):
@@ -46,7 +73,7 @@ def fail(check, message, items):
     FAILURES.append(check)
     print('FAIL %s: %s' % (check, message))
     for path, lineno, line in items[:12]:
-        print('  %s:%d: %s' % (path.relative_to(ROOT), lineno, line))
+        print('  %s:%d: %s' % (rel(path), lineno, line))
     if len(items) > 12:
         print('  ... and %d more' % (len(items) - 12))
 
@@ -61,7 +88,7 @@ def expect_none(check, pattern, paths):
 
 def expect_only(check, pattern, paths, allowed_prefix):
     found = hits(paths, pattern)
-    outside = [h for h in found if not str(h[0].relative_to(ROOT)).replace('\\', '/').startswith(allowed_prefix)]
+    outside = [h for h in found if not under(h[0], allowed_prefix)]
     if outside:
         fail(check, 'only allowed under %s/' % allowed_prefix, outside)
     else:
@@ -92,16 +119,15 @@ README_SECTIONS = [
     '## License',
 ]
 
-LINK_CHECKED_DOCS = [
-    'README.md',
-    'ARCHITECTURE.md',
-    'CONTRIBUTING.md',
-    'SECURITY.md',
-    'CHANGELOG.md',
-    'docs/deployment.md',
-    'docs/api/overview.md',
-    'docs/agents/documentation.md',
-]
+
+def doc_files():
+    """Every Markdown file whose relative links must resolve.
+
+    The old allow-list named eight files; the other forty-nine were never
+    checked, so a moved document could break links indefinitely.
+    """
+    skip = {'.git', 'node_modules', '.scratch', 'vendor'}
+    return sorted(p for p in ROOT.rglob('*.md') if not (set(p.parts) & skip))
 
 
 def check_file_length():
@@ -123,7 +149,7 @@ def check_file_length():
         fail('file-length', 'Go file longer than %d lines' % MAX_GO_LINES, oversized)
         return
     print('ok   file-length (longest %d <= %d: %s)' % (
-        longest[1], MAX_GO_LINES, longest[0].relative_to(ROOT) if longest[0] else '-'))
+        longest[1], MAX_GO_LINES, rel(longest[0]) if longest[0] else '-'))
 
 
 def check_docs():
@@ -157,11 +183,15 @@ def check_docs():
         print('ok   readme-sections')
 
     broken = []
-    for rel in LINK_CHECKED_DOCS:
-        path = ROOT / rel
-        if not path.is_file():
-            continue
+    checked = 0
+    for path in doc_files():
+        checked += 1
         text = path.read_text(encoding='utf-8')
+        # Code is not a link target: a Go signature such as
+        # `pagination.Slice[T](items, Form)` contains ]( in an inline span, and
+        # fenced examples contain them too. Strip both before scanning.
+        text = re.sub(r'```.*?```', '', text, flags=re.S)
+        text = re.sub(r'`[^`]*`', '', text)
         for match in re.finditer(r'\]\(([^)\s]+)', text):
             target = match.group(1)
             if target.startswith(('http://', 'https://', 'mailto:', '#')):
@@ -174,8 +204,176 @@ def check_docs():
     if broken:
         fail('docs-links', 'broken relative links', broken)
     else:
-        print('ok   docs-links')
+        print('ok   docs-links (%d markdown file(s))' % checked)
 
+
+# Every server fault is built by one of these four named constructors: the name
+# is the source of the failure (io / codec / port / internal), so a 500 is
+# traceable at its call site and carries its cause into the log
+# (docs/agents/persistence.md 3).
+INTERNAL_ERROR_CONSTRUCTORS = ('errs.IO', 'errs.Codec', 'errs.Port', 'errs.Internal')
+
+# The old check counted only the literal spelling 'errs.Internal(err)', so
+# renaming the parameter escaped it (21 of 56 measured in the M2 review), and
+# a site that built the envelope by hand was never counted at all. The
+# whitelist below counts the whole constructor family and fails when a site
+# builds the internal envelope without naming its source.
+#
+# Files still building it by hand belong to the ticket that will move them; the
+# registry only shrinks.
+RAW_INTERNAL_ERROR_SOURCES = {
+    'internal/platform/httpx/endpoint.go': '03',
+    'internal/platform/httpx/httpx.go': '03',
+    'internal/platform/idempotency/idempotency.go': '03',
+    'internal/platform/jobs/worker.go': '04',
+    'internal/search/http.go': '17',
+}
+
+# errs.Internal( is the generic constructor. Its count is a ratchet: a new
+# server-fault source must name itself (IO / Codec / Port) instead.
+#
+# 56 was the count when ticket 10 landed; the merge of ticket 02 (text-cell
+# applyText) took it to 57 with one site in internal/collab/text.go that
+# re-wraps an already classified store error. That file belongs to ticket 02,
+# so it is registered here instead of edited: the follow-up is db.Classify(err)
+# (or returning the typed error unchanged), after which this number goes back
+# to 56. Never raise it for a new site: name the source instead.
+INTERNAL_TOTAL_BUDGET = 56
+
+# A call site that invents the cause (errs.Internal(fmt.Errorf(...)) /
+# errs.Internal(errors.New(...))) names no source: the reason is fabricated
+# where the fault is classified, so it can be neither mapped to IO/Codec/Port
+# nor explained later. New code wraps an existing error or uses a named
+# constructor; the residual count only shrinks.
+INVENTED_INTERNAL_CAUSE_BUDGET = 38
+
+# db.One is the single-row read; list reads, counts and DML results go through
+# db.Classify, because a failed set read is not resource.not_found. The tell of
+# a value-free use is discarding the value, which is what the gate counts. The
+# total only shrinks: the sites still there are slices that have not moved yet.
+DB_ONE_VALUE_FREE_BUDGET = 87
+
+
+def check_internal_error_constructors(prod):
+    counts = ', '.join(
+        '%s: %d' % (name, len(hits(prod, re.escape(name) + r'\(')))
+        for name in INTERNAL_ERROR_CONSTRUCTORS)
+    raw = [h for h in hits(prod, r'errs\.New\("internal\.error"')
+           if rel(h[0]) != 'internal/platform/errs/errors.go']
+    unregistered = [h for h in raw if rel(h[0]) not in RAW_INTERNAL_ERROR_SOURCES]
+    if unregistered:
+        fail('errs-internal-budget',
+             'a server fault must be built by one of: ' + ', '.join(INTERNAL_ERROR_CONSTRUCTORS),
+             unregistered)
+        return
+    total = len(hits(prod, r'errs\.Internal\('))
+    if total > INTERNAL_TOTAL_BUDGET:
+        fail('errs-internal-budget',
+             '%d errs.Internal( sites exceed the ratchet of %d' % (total, INTERNAL_TOTAL_BUDGET),
+             hits(prod, r'errs\.Internal\('))
+        return
+    print('ok   errs-internal-budget (allowed: %s; errs.Internal: %d <= %d; raw sites registered: %d)' % (
+        counts, total, INTERNAL_TOTAL_BUDGET, len(raw)))
+    invented = hits(prod, r'errs\.Internal\((?:fmt\.Errorf|errors\.New)\(')
+    if len(invented) > INVENTED_INTERNAL_CAUSE_BUDGET:
+        fail('errs-internal-budget',
+             '%d errs.Internal(fmt.Errorf|errors.New) sites exceed the ratchet of %d; wrap the cause or use IO/Codec/Port'
+             % (len(invented), INVENTED_INTERNAL_CAUSE_BUDGET), invented)
+        return
+    print('ok   errs-internal-causes (%d <= %d invented causes; only down)' % (
+        len(invented), INVENTED_INTERNAL_CAUSE_BUDGET))
+    for path, lineno, _ in raw:
+        print('info errs-internal-raw (%s [ticket %s])' % (
+            rel(path), RAW_INTERNAL_ERROR_SOURCES[rel(path)]))
+
+
+def check_db_one_single_row(prod):
+    found = hits(prod, r'_\s*,\s*[^=]*=\s*db\.One\(')
+    if len(found) > DB_ONE_VALUE_FREE_BUDGET:
+        fail('db-one-single-row',
+             '%d db.One calls discard the value (budget %d); a list/count/DML result uses db.Classify'
+             % (len(found), DB_ONE_VALUE_FREE_BUDGET), found)
+        return
+    print('ok   db-one-single-row (%d <= %d value-free db.One calls; only down)' % (
+        len(found), DB_ONE_VALUE_FREE_BUDGET))
+
+
+# http.HandlerFunc literals are the middleware adapter's business. A slice that
+# builds one has bypassed httpx.Endpoint: no typed decode, no error rendering,
+# no pagination/If-Match envelope. Middleware files are the documented exception
+# (they wrap handlers instead of being handlers).
+BARE_HANDLER = r'http\.HandlerFunc\(func'
+BARE_HANDLER_ALLOWED = (
+    'internal/platform/httpx/',
+    'internal/platform/server/',
+    'internal/platform/idempotency/',
+    'internal/testutil/',
+    'internal/configsvc/ratelimit.go',
+)
+
+# A pagination.Page is produced by pagination's constructors; a slice that
+# writes the struct literal hand-rolls the envelope (the memory-pagination
+# finding). The zero value on an error return is allowed: it carries no page.
+PAGE_LITERAL = (
+    r'pagination\.Page\[[^\]]*\]\{[^}\s]',
+    r'pagination\.Page\[[^\]]*\]\{\s*$',
+)
+
+# Rolling back is db.InTx's job (and migrate.go's, for DDL). A caller that
+# writes its own tx.Rollback decides the transaction's fate in two places.
+TX_ROLLBACK = r'\btx\.Rollback\('
+
+# Slice constructors: a second assembly of the same slice in the same test file
+# is the duplicated-assembly pattern harnessmetrics measures globally.
+CTOR = re.compile(r'\b(audit|configsvc|policy|data|records|query|views|collab|identity|jobs|io)\.New\(')
+
+
+def check_structural(prod, tests):
+    found = hits(prod, BARE_HANDLER)
+    outside = [h for h in found if not any(under(h[0], prefix) for prefix in BARE_HANDLER_ALLOWED)]
+    if outside:
+        fail('no-bare-handlers',
+             'http.HandlerFunc literal outside the middleware allow-list; use httpx.Endpoint',
+             outside)
+    else:
+        print('ok   no-bare-handlers (%d allowed hit(s))' % len(found))
+
+    for pattern in PAGE_LITERAL:
+        found = hits(prod, pattern)
+        if found:
+            fail('no-page-literals',
+                 'pagination.Page literal; build pages through pagination constructors',
+                 found)
+            break
+    else:
+        print('ok   no-page-literals')
+
+    expect_only('tx-rollback-owner', TX_ROLLBACK, prod, 'internal/platform/db')
+
+    per_file_kind = {}
+    problems = []
+    for path in tests:
+        lines = path.read_text(encoding='utf-8').splitlines()
+        for lineno, line in enumerate(lines, 1):
+            match = CTOR.search(line)
+            if not match:
+                continue
+            annotated = any('// seam:' in lines[i]
+                            for i in (lineno - 1, lineno - 2) if 0 <= i < len(lines))
+            per_file_kind.setdefault((rel(path), match.group(1)), []).append(
+                (path, lineno, line.strip(), annotated))
+    for (_file, _kind), sites in per_file_kind.items():
+        if len(sites) < 2:
+            continue
+        problems.extend((path, lineno, line) for path, lineno, line, ok in sites if not ok)
+    if problems:
+        fail('single-construction-site',
+             'the same slice is assembled more than once in one test file; '
+             'every extra site needs a // seam: reason (the shared Stack cannot express it)',
+             problems)
+    else:
+        print('ok   single-construction-site (%d file/kind site(s), no duplicate without a reason)'
+              % sum(1 for sites in per_file_kind.values() if len(sites) > 1))
 
 
 # --- pagination shapes -----------------------------------------------------
@@ -220,7 +418,7 @@ def check_pagination_shapes(prod):
     forms = []
     envelopes = []
     for path, lineno, name, body in struct_blocks(prod):
-        relative = str(path.relative_to(ROOT)).replace('\\', '/')
+        relative = rel(path)
         if relative.startswith('internal/platform/pagination/'):
             continue
         if name == 'PageParams':
@@ -245,6 +443,7 @@ def main():
     check_docs()
     check_file_length()
     prod = production_files()
+    tests = test_files()
 
     expect_none('no-service-fail', r'func \(s \*Service\) fail\(|s\.fail\(', prod)
     expect_none('no-ad-hoc-decoders', r'func decodeBody\(|func decodeQuery\(', prod)
@@ -258,23 +457,21 @@ def main():
 
     expect_only('path-param-helper', r'chi\.URLParam', prod, 'internal/platform/httpx')
     expect_only('single-db-querier', r'Querier interface', prod, 'internal/platform/db')
-    expect_only('single-cursor-codec', r'hmac\.New', [p for p in prod if 'pagination' not in str(p)], 'internal/platform/pagination')
+    # Only the pagination package may mint a cursor; the old filter excluded any
+    # path containing "pagination", so a file printed/pagination_test.go counted
+    # as the package too.
+    expect_only('single-cursor-codec', r'hmac\.New',
+                [p for p in prod if not under(p, 'internal/platform/pagination/')],
+                'internal/platform/pagination')
 
-    all_files = prod + test_files()
+    check_structural(prod, tests)
+
+    all_files = prod + tests
     expect_only('test-auth-adapter', r'X-Test-Tenant', all_files, 'internal/testutil')
 
-    internal_errors = hits(prod, r'errs\.Internal\(err\)')
-    # M2 raises the budget once (spec D11): the job framework adds the
-    # filesystem classification of the artifact store.
-    budgets = 21
-    if len(internal_errors) > budgets:
-        fail('errs-internal-budget', '%d occurrences of errs.Internal(err) exceed the whitelist budget of %d' % (len(internal_errors), budgets), internal_errors)
-    else:
-        print('ok   errs-internal-budget (errs.Internal(err): %d <= %d)' % (len(internal_errors), budgets))
-    total_internal = hits(prod, r'errs\.Internal\(')
-    # Informational only: the enforced budget above is the ratchet. The total
-    # moves with every slice that adds a filesystem/codec/port classification.
-    print('info errs-internal-total (%d occurrences; not enforced)' % len(total_internal))
+    check_internal_error_constructors(prod)
+    check_db_one_single_row(prod)
+    expect_only('rejection-code-origin', r'errs\.(?:Forbidden|New)\("(?:field\.forbidden|perm\.row_forbidden)"', prod, 'internal/policy')
 
     if FAILURES:
         print('FAILED %d convention check(s)' % len(FAILURES))
