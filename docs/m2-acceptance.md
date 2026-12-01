@@ -34,7 +34,7 @@
 | `gofmt -l .` | 无输出 |
 | `go vet ./...` | 通过（无输出） |
 | `go build ./...` | 通过 |
-| `go test ./... -count=1 -timeout 40m` | **全部通过**：33 个包中 30 个有测试且 `ok`，3 个无测试文件（`cmd/onp`、`internal/platform/reqctx`、`scripts/harnessmetrics`），0 失败；整轮墙钟约 **4 分 5 秒**，最慢的单包是 `internal/io`（226.4 s）与 `internal/link`（217.7 s） |
+| `go test ./... -count=1 -timeout 40m` | **全部通过**：33 个包中 30 个有测试且 `ok`，3 个无测试文件（`cmd/onp`、`internal/platform/reqctx`、`scripts/harnessmetrics`），0 失败；最慢的两个包是 `internal/io`（200.5 s）与 `internal/link`（189.8 s），整轮门禁（含 gofmt/vet/build/openapi/conventions/harness 与全量测试）墙钟约 3 分 50 秒 |
 | `py scripts/validate_openapi.py` | 通过：`paths=115 operations=168 schemas=46 refs=423` |
 | `py scripts/check_conventions.py` | 通过（含 `docs-required`、`readme-length`、`readme-sections`、`docs-links`、`file-length` 等全部检查） |
 | `go test ./internal/app -run 'TestRoutes' -count=1` | 通过（路由表与 openapi 差集为零） |
@@ -210,8 +210,9 @@ curl -s -X POST -H "authorization: Bearer $MEMBER_TOKEN" -H 'content-type: appli
 # 先记下当前最大序号：它是"改之前"的恢复目标
 TARGET=$(api "$BASE/v1/tables/$TABLE/history?limit=1" | jq -r '.items[0].seq')
 
+VERSION=$(api $BASE/v1/tables/$TABLE/records/$RECORD | jq .version)
 api -X PATCH $BASE/v1/tables/$TABLE/records/$RECORD \
-  -d '{"data":{"'$TITLE'":"改名","'$AMOUNT'":"99"},"version":1}' > /dev/null
+  -d '{"data":{"'$TITLE'":"改名","'$AMOUNT'":"99"},"version":'$VERSION'}' > /dev/null
 
 # 逐条历史：谁、何时、旧值 → 新值
 api $BASE/v1/records/$RECORD/history | jq '.items[] | {seq, field_id, before, after, actor_id, request_id}'
@@ -236,7 +237,8 @@ printf '标题,工作量,开始日期\n任务甲,1,2025-01-02\n任务乙,不是�
 DRY=$(curl -s -X POST $BASE/v1/tables/$TABLE/imports -H "authorization: Bearer $TOKEN" \
   -F 'file=@tasks.csv' -F 'format=csv' -F 'dry_run=true' | jq -r .id)
 curl -s -H "authorization: Bearer $TOKEN" $BASE/v1/jobs/$DRY | jq '.result'      # rows=3, error_count=1
-curl -s -H "authorization: Bearer $TOKEN" $BASE/v1/jobs/$DRY | jq -r .download_url | xargs curl -s -H "authorization: Bearer $TOKEN"
+REPORT=$(curl -s -H "authorization: Bearer $TOKEN" $BASE/v1/jobs/$DRY | jq -r .download_url)
+curl -s -H "authorization: Bearer $TOKEN" "$BASE$REPORT"
 # → 报告 CSV：row=2，column=工作量，code=validation.invalid
 
 # 修正后确认导入（整次单事务）；任务成功即数据已写入
@@ -265,7 +267,9 @@ RELATION=$(api -X POST $BASE/v1/tables/$TABLE/fields \
   -d '{"name":"关联客户","type":"duplex_link","property":{"target_table_id":"'$CUSTOMERS'"}}' | jq -r .id)
 api $BASE/v1/tables/$CUSTOMERS/fields | jq '.items[] | select(.property.symmetry_of=="'$RELATION'") | {id,name,type}'
 
-api -X PATCH $BASE/v1/tables/$TABLE/records/$RECORD -d '{"data":{"'$RELATION'":["'$ALPHA'"]},"version":2}' > /dev/null
+VERSION=$(api $BASE/v1/tables/$TABLE/records/$RECORD | jq .version)
+api -X PATCH $BASE/v1/tables/$TABLE/records/$RECORD \
+  -d '{"data":{"'$RELATION'":["'$ALPHA'"]},"version":'$VERSION'}' > /dev/null
 api $BASE/v1/tables/$CUSTOMERS/records/$ALPHA | jq '.data'    # 反向字段里能看到这条任务
 
 # 查找引用：单跳、只读、可筛选、不可排序
