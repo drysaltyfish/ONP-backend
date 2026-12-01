@@ -65,3 +65,27 @@ func TestValidRejectsWhatIsNotAnID(t *testing.T) {
 		}
 	}
 }
+
+// TestFixedFallbackIDsAreUnique locks the fallback of the Fixed generator: a
+// test that seeds fewer IDs than it mints must keep getting distinct IDs. The
+// old fallback suffixed a decimal digit to a 25-character prefix, so the
+// eleventh minted ID repeated an earlier one and two resources shared a
+// primary key.
+func TestFixedFallbackIDsAreUnique(t *testing.T) {
+	f := idgen.NewFixed("01HX0000000000000000000001")
+	seen := make(map[string]struct{}, 40)
+	for i := 0; i < 40; i++ {
+		id := f.New()
+		if _, ok := seen[id]; ok {
+			t.Fatalf("New() returned %q twice within %d calls", id, i+1)
+		}
+		seen[id] = struct{}{}
+	}
+	// A fallback id is a real id: the same shape check the rest of the service
+	// applies to an id from outside must accept what this generator mints.
+	for id := range seen {
+		if !idgen.Valid(id) {
+			t.Fatalf("Fixed minted %q, which idgen.Valid rejects", id)
+		}
+	}
+}

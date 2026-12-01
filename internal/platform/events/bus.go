@@ -194,13 +194,18 @@ type Bus struct {
 	depth int
 	lag   time.Duration
 
-	mu       sync.RWMutex
-	handlers map[string][]Handler
-	queues   map[string]*kindQueue
-	cancel   context.CancelFunc
-	started  atomic.Bool
-	done     chan struct{}
-	wg       sync.WaitGroup
+	// mu guards the lifecycle fields below as well as the handler and queue
+	// maps: Start and Close set them from the composition root's goroutine
+	// while the listener reads the queues.
+	mu        sync.RWMutex
+	handlers  map[string][]Handler
+	queues    map[string]*kindQueue
+	cancel    context.CancelFunc
+	started   atomic.Bool
+	closed    bool
+	startOnce sync.Once
+	done      chan struct{}
+	wg        sync.WaitGroup
 }
 
 func NewBus(pool *pgxpool.Pool, log *slog.Logger) *Bus {
@@ -217,20 +222,42 @@ func (b *Bus) Subscribe(kind string, h Handler) {
 	b.handlers[kind] = append(b.handlers[kind], h)
 }
 
+// Start launches the listener and the per-kind consumers. It is idempotent,
+// and it is terminal: a bus that was already closed stays closed.
+//
+// The guard is not cosmetic. A second Start used to overwrite b.cancel and run
+// a second loop beside the first, and both loops close the same done channel on
+// exit: the second close panics from a background goroutine, where no recover
+// exists, so a doubled Start takes the whole process down when the bus closes.
 func (b *Bus) Start(ctx context.Context) {
-	ctx, b.cancel = context.WithCancel(ctx)
-	b.started.Store(true)
-	go b.loop(ctx)
+	b.startOnce.Do(func() {
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			return
+		}
+		listenCtx, cancel := context.WithCancel(ctx)
+		b.cancel = cancel
+		b.started.Store(true)
+		b.mu.Unlock()
+		go b.loop(listenCtx)
+	})
 }
 
 // Close stops the listener and the consumers. It is safe on a bus that was
-// never started: the composition root may build and discard a graph without
-// running it.
+// never started (the composition root may build and discard a graph without
+// running it) and on a bus that is already closed: the cancel func and the done
+// channel are both idempotent, so a deferred Close on every path is safe.
 func (b *Bus) Close() {
-	if b.cancel != nil {
-		b.cancel()
+	b.mu.Lock()
+	b.closed = true
+	cancel := b.cancel
+	started := b.started.Load()
+	b.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	if !b.started.Load() {
+	if !started {
 		return
 	}
 	<-b.done
