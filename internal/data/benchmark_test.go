@@ -27,6 +27,9 @@ func BenchmarkCreateTable(b *testing.B) {
 	tenantID := h.tenant("bench")
 	alice := h.user(tenantID, "alice")
 	appID := h.createApp(tenantID, alice, "Bench")
+	// A tenant may only lower a limit, so the benchmark raises the global
+	// ceiling to the value it needs before it writes the tenant override.
+	h.raiseGlobalLimits(b, map[string]int{"limit.table_count": 1000})
 	h.setTenantLimits(b, tenantID, map[string]int{"limit.table_count": 1000})
 	b.ResetTimer()
 	for index := 0; index < b.N; index++ {

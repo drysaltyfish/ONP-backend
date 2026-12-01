@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -166,9 +167,28 @@ func (h *harness) tenant(name string) string {
 	return id
 }
 
+// raiseGlobalLimits lifts the platform value of the given limit keys. A tenant
+// override may only lower the global value, so a fixture that needs a high
+// tenant value raises the global ceiling first (ticket 16).
+func (h *harness) raiseGlobalLimits(t testing.TB, limits map[string]int) {
+	t.Helper()
+	items := make([]configsvc.Item, 0, len(limits))
+	for key, value := range limits {
+		items = append(items, configsvc.Item{Key: key, Value: []byte(strconv.Itoa(value))})
+	}
+	platform := configsvc.Actor{UserID: testIDs.New(), Scopes: []string{"platform_admin"}}
+	if _, err := h.config.SetGlobal(context.Background(), platform, items); err != nil {
+		t.Fatalf("raise global limits: %v", err)
+	}
+}
+
 // raiseRateLimits lifts only the request-rate limits of a fixture tenant.
 func (h *harness) raiseRateLimits(tenantID string) {
 	h.t.Helper()
+	h.raiseGlobalLimits(h.t, map[string]int{
+		configsvc.KeyRateTenant: 100_000,
+		configsvc.KeyRateUser:   100_000,
+	})
 	actor := configsvc.Actor{UserID: testIDs.New(), TenantID: tenantID, Scopes: []string{"tenant_admin"}}
 	ctx := reqctx.WithTenantID(context.Background(), tenantID)
 	if _, err := h.config.SetTenantLimits(ctx, actor, tenantID, map[string]int{
