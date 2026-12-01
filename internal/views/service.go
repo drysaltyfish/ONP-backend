@@ -73,6 +73,9 @@ type Service struct {
 	records  RecordReader
 	sink     EventSink
 	registry *fieldtype.Registry
+	// outbox carries the committed view changes to the channel off the
+	// request thread (ticket 18).
+	outbox viewOutbox
 }
 
 // New builds the service with production defaults for anything omitted.
