@@ -182,7 +182,7 @@ func loadRelationField(ctx context.Context, q db.Querier, tenantID, tableID, fie
 		return data.Field{}, err
 	}
 	if err := json.Unmarshal(encoded, &field.Property); err != nil {
-		return data.Field{}, errs.Internal(err)
+		return data.Field{}, errs.Codec(err)
 	}
 	field.ID, field.TableID, field.TenantID = fieldID, tableID, tenantID
 	return field, nil
