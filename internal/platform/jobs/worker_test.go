@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -9,61 +10,56 @@ import (
 )
 
 // TestLeaseRecoveryRequeuesACrashedJob is the crashed-worker scenario: the
-// lease stops being renewed, the sweep requeues the job, another worker runs
-// it, and the abandoned attempt cannot overwrite the newer state when it
-// finally returns.
+// attempt stops renewing its lease, the sweep requeues the job, another worker
+// of the same pool runs it, and the abandoned attempt cannot overwrite the
+// newer state when it finally returns.
+//
+// Both attempts run in one Service on purpose: ownership is a fact of the row
+// (worker_id and lease_until), not of the process, so a second process is not
+// needed to state the rule. The workers of one pool carry distinct worker ids,
+// exactly like two processes do.
 func TestLeaseRecoveryRequeuesACrashedJob(t *testing.T) {
 	h := newHarness(t)
-	release := make(chan struct{})
-	entered := make(chan struct{})
-
-	// seam: 租约回收用例需要两个独立 Service 实例模拟「崩溃的进程」与「重启后的进程」，app.Build 只装配一个
-	crashed := jobs.New(jobs.Deps{
-		Pool: h.stack.Pool, Clock: h.clk, Audit: h.stack.Runtime.Audit,
-		Limits: h.stack.Runtime.Config.Limits(), Dir: h.dir,
-		// A one-hour lease with a twenty-minute heartbeat keeps the lease from
-		// being renewed while the test advances the clock: the crash is then a
-		// state, not a race.
-		Lease: time.Hour,
-	})
-	crashed.Register(jobs.KindExport, func(ctx context.Context, run *jobs.Run) (map[string]any, error) {
-		close(entered)
-		// The abandoned attempt ignores the context on purpose: it finishes
-		// after the job was already recovered.
-		<-release
-		return map[string]any{"winner": "abandoned"}, nil
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	crashed.Start(ctx)
-	job, err := crashed.Submit(h.ctx(), jobs.SubmitInput{Type: jobs.KindExport})
-	if err != nil {
-		t.Fatalf("submit: %v", err)
-	}
-	h.waitFor(job.ID, func(current jobs.Job) bool { return current.Status == jobs.StatusRunning })
-	<-entered
-
-	// The worker stopped renewing: two hours later the lease has expired.
-	h.clk.Set(h.clk.Now().Add(2 * time.Hour))
-
-	// seam: 第二个实例模拟重启后的进程，租约回收后由它接手执行
-	restarted := jobs.New(jobs.Deps{
-		Pool: h.stack.Pool, Clock: h.clk, Audit: h.stack.Runtime.Audit,
-		Limits: h.stack.Runtime.Config.Limits(), Dir: h.dir,
-		Lease: time.Hour,
-	})
-	defer restarted.Close()
-	restarted.Register(jobs.KindExport, func(ctx context.Context, run *jobs.Run) (map[string]any, error) {
+	firstEntered := make(chan struct{})
+	secondEntered := make(chan struct{})
+	firstRelease := make(chan struct{})
+	secondRelease := make(chan struct{})
+	// Both attempts are released by the test itself; the cleanup releases them
+	// again only if the test failed before it did, so a blocked handler can never
+	// outlive the pool teardown.
+	var firstOnce, secondOnce sync.Once
+	releaseFirst := func() { firstOnce.Do(func() { close(firstRelease) }) }
+	releaseSecond := func() { secondOnce.Do(func() { close(secondRelease) }) }
+	t.Cleanup(releaseFirst)
+	t.Cleanup(releaseSecond)
+	h.svc.Register(jobs.KindExport, func(ctx context.Context, run *jobs.Run) (map[string]any, error) {
+		if run.Job.Attempt == 1 {
+			close(firstEntered)
+			// The abandoned attempt ignores the cancellation on purpose: it
+			// returns after the job was already recovered.
+			<-firstRelease
+			return map[string]any{"winner": "abandoned"}, nil
+		}
+		close(secondEntered)
+		<-secondRelease
 		return map[string]any{"winner": "restarted"}, nil
 	})
-	result, err := restarted.Expire(context.Background())
+	h.start()
+	job := h.submit(jobs.SubmitInput{Type: jobs.KindExport})
+	h.waitFor(job.ID, func(current jobs.Job) bool { return current.Status == jobs.StatusRunning })
+	<-firstEntered
+
+	// The first attempt stopped renewing: two hours later its lease is long
+	// gone. The frozen clock makes the expiry a state, not a race.
+	h.clk.Set(h.clk.Now().Add(2 * time.Hour))
+	result, err := h.svc.Expire(context.Background())
 	if err != nil {
 		t.Fatalf("expire: %v", err)
 	}
 	if result.Recovered != 1 {
 		t.Fatalf("recovered = %d, want 1", result.Recovered)
 	}
-	recovered, err := restarted.Get(h.ctx(), job.ID)
+	recovered, err := h.svc.Get(h.ctx(), job.ID)
 	if err != nil {
 		t.Fatalf("get recovered job: %v", err)
 	}
@@ -74,24 +70,32 @@ func TestLeaseRecoveryRequeuesACrashedJob(t *testing.T) {
 		t.Fatalf("a requeued job has no lease: worker=%q lease=%v", recovered.WorkerID, recovered.LeaseUntil)
 	}
 
-	restarted.Start(ctx)
-	done := h.waitFor(job.ID, func(current jobs.Job) bool { return current.Status == jobs.StatusSucceeded })
+	// The other worker of the pool claims the recovered attempt and starts it.
+	h.waitFor(job.ID, func(current jobs.Job) bool {
+		return current.Status == jobs.StatusRunning && current.Attempt == 2
+	})
+	<-secondEntered
+
+	// The abandoned attempt returns first. Neither its result nor its terminal
+	// state may land on the row the second attempt holds.
+	releaseFirst()
+	time.Sleep(300 * time.Millisecond)
+	current, err := h.svc.Get(h.ctx(), job.ID)
+	if err != nil {
+		t.Fatalf("get running job: %v", err)
+	}
+	if current.Status != jobs.StatusRunning || current.Attempt != 2 {
+		t.Fatalf("the abandoned attempt overwrote the running attempt: %+v", current)
+	}
+
+	// The second attempt finishes and keeps the row.
+	releaseSecond()
+	done := h.waitStatus(job.ID, jobs.StatusSucceeded)
 	if done.Attempt != 2 {
 		t.Fatalf("attempt = %d, want 2", done.Attempt)
 	}
 	if done.Result["winner"] != "restarted" {
-		t.Fatalf("result = %v, want the restarted attempt's result", done.Result)
-	}
-
-	// The abandoned attempt now returns. It must not rewrite the finished job.
-	close(release)
-	time.Sleep(300 * time.Millisecond)
-	final, err := restarted.Get(h.ctx(), job.ID)
-	if err != nil {
-		t.Fatalf("get final job: %v", err)
-	}
-	if final.Status != jobs.StatusSucceeded || final.Attempt != 2 || final.Result["winner"] != "restarted" {
-		t.Fatalf("the abandoned attempt overwrote the job: %+v", final)
+		t.Fatalf("result = %v, want the result of the restarted attempt", done.Result)
 	}
 }
 

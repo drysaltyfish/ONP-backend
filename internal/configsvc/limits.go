@@ -70,6 +70,16 @@ func (l *Limits) Limit(tenantID, key string) int64 {
 	return l.svc.Snapshot(tenantID).Int(key)
 }
 
+// Ceiling returns the effective global value of one limit key. It is the upper
+// bound of a tenant override: a tenant may only lower a limit, never raise it
+// above the platform value (FEATURES §6.1, F-PLT-004). A tenant write above it
+// is rejected instead of being stored; the read side then resolves a stored
+// override that a later lowering overtook to this same value, so
+// GET /v1/admin/limits and the enforcement path cannot disagree (ticket 16, D9).
+func (l *Limits) Ceiling(key string) int64 {
+	return l.svc.Snapshot("").Int(key)
+}
+
 // BatchSize is the largest accepted single write batch.
 func (l *Limits) BatchSize(tenantID string) int { return int(l.Limit(tenantID, KeyBatchSize)) }
 

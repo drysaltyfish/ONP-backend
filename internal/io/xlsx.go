@@ -3,9 +3,8 @@ package io
 import (
 	"errors"
 	"os"
-	"strconv"
-	"strings"
 
+	"github.com/bitnp/onp-backend/internal/cellform"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/xuri/excelize/v2"
 )
@@ -24,7 +23,9 @@ type xlsxSource struct {
 	book    *excelize.File
 	rows    *excelize.Rows
 	columns []column
-	opts    cellOptions
+	// conflicts holds the header conflicts the mapping resolved.
+	conflicts []headerWarning
+	opts      cellOptions
 	// width is the number of header cells. A data row may have fewer (a
 	// trailing empty cell is not written) but never more.
 	width int
@@ -61,6 +62,7 @@ func openXlsxSource(path, sheet string, fields []data.Field, mapping map[string]
 		return nil, errFileInvalid("the worksheet cannot be read")
 	}
 	src := &xlsxSource{file: file, book: book, rows: iterator}
+	src.opts.format = cellform.FormatXLSX
 	if props, propsErr := book.GetWorkbookProps(); propsErr == nil && props.Date1904 != nil {
 		src.opts.date1904 = *props.Date1904
 	}
@@ -73,12 +75,13 @@ func openXlsxSource(path, sheet string, fields []data.Field, mapping map[string]
 		src.close()
 		return nil, errFileInvalid("the file has no readable header row")
 	}
-	columns, err := resolveMapping(header, fields, mapping, ignoreUnknown)
+	columns, conflicts, err := resolveMapping(header, fields, mapping, ignoreUnknown)
 	if err != nil {
 		src.close()
 		return nil, err
 	}
 	src.columns = columns
+	src.conflicts = conflicts
 	src.width = len(header)
 	return src, nil
 }
@@ -152,6 +155,9 @@ func (s *xlsxSource) values(cells []rowCell) (map[string]any, *cellError) {
 // resolvedMapping is the header to field id binding of this source.
 func (s *xlsxSource) resolvedMapping() map[string]string { return mappingOf(s.columns) }
 
+// warnings lists the header conflicts the mapping resolved.
+func (s *xlsxSource) warnings() []headerWarning { return s.conflicts }
+
 // count reads the remaining rows and stops as soon as the limit is exceeded.
 func (s *xlsxSource) count(limit int64) (int64, error) {
 	var rows int64
@@ -207,24 +213,6 @@ func isNumberCell(text string) bool {
 	if body == "" || (body[0] == '0' && len(body) > 1 && body[1] != '.') {
 		return false
 	}
-	_, ok := canonicalNumberText(text)
+	_, ok := cellform.CanonicalNumber(text)
 	return ok
-}
-
-// canonicalNumberText rewrites a stored number cell as a canonical decimal. A
-// spreadsheet may store a large number in exponent form, which the field
-// validator does not accept; the rest is already canonical and is returned
-// unchanged so its digits are not put through a float.
-func canonicalNumberText(text string) (string, bool) {
-	if _, err := strconv.ParseFloat(text, 64); err != nil {
-		return "", false
-	}
-	if strings.ContainsAny(text, "eE") {
-		parsed, err := strconv.ParseFloat(text, 64)
-		if err != nil {
-			return "", false
-		}
-		return strconv.FormatFloat(parsed, 'f', -1, 64), true
-	}
-	return text, true
 }

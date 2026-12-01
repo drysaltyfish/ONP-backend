@@ -15,6 +15,15 @@ import (
 // ticket; here it would only make the case flaky.
 func liftRateLimit(h *harness, tenantID string) {
 	h.t.Helper()
+	// A tenant override may only lower the global value: raise the platform
+	// ceiling first, then write the override the fixture needs (ticket 16).
+	platform := configsvc.Actor{UserID: testIDs.New(), Scopes: []string{"platform_admin"}}
+	if _, err := h.Runtime.Config.SetGlobal(h.ctx(tenantID, platform.UserID), platform, []configsvc.Item{
+		{Key: configsvc.KeyRateUser, Value: []byte("200")},
+		{Key: configsvc.KeyRateTenant, Value: []byte("400")},
+	}); err != nil {
+		h.t.Fatalf("lift global rate limit: %v", err)
+	}
 	actor := configsvc.Actor{UserID: testIDs.New(), TenantID: tenantID, Scopes: []string{"tenant_admin"}}
 	if _, err := h.Runtime.Config.SetTenantLimits(h.ctx(tenantID, actor.UserID), actor, tenantID,
 		map[string]int{configsvc.KeyRateUser: 200, configsvc.KeyRateTenant: 400}); err != nil {

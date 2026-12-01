@@ -26,8 +26,13 @@ import (
 // once → append per-cell operations → append audit → complete idempotency →
 // commit → broadcast.
 type writeSession struct {
-	s     *Service
-	tx    pgx.Tx
+	s *Service
+	// tx is the write transaction; a preview session has none and reads through
+	// q (the pool) instead, which is what makes a dry run unable to write.
+	tx pgx.Tx
+	// q is the querier of this session: the transaction for a write, the pool
+	// for a preview. Every read of the shared write path goes through it.
+	q     db.Querier
 	table data.Table
 	set   fieldSet
 	sub   policy.Subject
@@ -109,7 +114,7 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 			writable[fieldID] = struct{}{}
 		}
 		session := &writeSession{
-			s: s, tx: tx, table: locked, set: set, sub: sub, desc: desc, now: s.now(),
+			s: s, tx: tx, q: tx, table: locked, set: set, sub: sub, desc: desc, now: s.now(),
 			requestID: reqctx.RequestID(ctx), writable: writable, fieldCheck: check,
 			relations: relations,
 		}
@@ -136,6 +141,30 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 	}
 	sess.broadcast(ctx)
 	return nil
+}
+
+// previewSession resolves one preview write session: it reads through the
+// pool, holds no transaction and takes no lock, so the dry run of a record
+// create can answer row by row without opening one transaction per row.
+//
+// The relation maintenance is deliberately not prepared: deriving a relation
+// value writes the edge table, and a preview writes nothing. A row predicate
+// that reads a relation field is therefore evaluated on the submitted value in
+// a preview and on the derived value in a real write (docs/records.md, known
+// limits).
+func (s *Service) previewSession(ctx context.Context, tableID string, perm policy.Permission) (*writeSession, error) {
+	sub, table, set, desc, err := s.writeContext(ctx, tableID, perm)
+	if err != nil {
+		return nil, err
+	}
+	check, err := s.prepareFieldValues(ctx, table, set.list)
+	if err != nil {
+		return nil, err
+	}
+	return &writeSession{
+		s: s, q: s.pool, table: table, set: set, sub: sub, desc: desc, now: s.now(),
+		requestID: reqctx.RequestID(ctx), writable: writableSet(desc), fieldCheck: check,
+	}, nil
 }
 
 // writeContext resolves everything the write path needs before the

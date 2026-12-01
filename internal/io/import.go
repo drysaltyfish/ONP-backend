@@ -76,7 +76,7 @@ func (s *Service) Submit(ctx context.Context, tableID string, r *http.Request) (
 	keep := false
 	defer func() {
 		if !keep {
-			s.removeStaged(staged.Path)
+			s.discardStaged(ctx, staged.Path)
 		}
 	}()
 	if err := checkImportFormat(staged.Format); err != nil {
@@ -149,7 +149,7 @@ func (s *Service) stage(ctx context.Context, tenantID string, r *http.Request) (
 			file.Close()
 		}
 		if out.Path != "" {
-			s.removeStaged(out.Path)
+			s.discardStaged(ctx, out.Path)
 		}
 	}
 	for {
@@ -243,7 +243,7 @@ func (s *Service) stage(ctx context.Context, tenantID string, r *http.Request) (
 		return upload{}, errs.Invalid("the request carries no file")
 	}
 	if closeErr := file.Close(); closeErr != nil {
-		s.removeStaged(out.Path)
+		s.discardStaged(ctx, out.Path)
 		return upload{}, closeErr
 	}
 	file = nil
@@ -367,13 +367,26 @@ func (s *Service) underStaging(path string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// removeStaged deletes one staged file, ignoring a missing one.
-func (s *Service) removeStaged(path string) {
+// removeStaged deletes one staged file, ignoring a missing one. The terminal
+// outcome of the job decides when it runs (see stagedInput.Release); a failure
+// is returned so the caller can decide whether it is a warning (an upload that
+// never became a job) or an error (the release of a finished attempt).
+func (s *Service) removeStaged(ctx context.Context, path string) error {
 	if path == "" {
-		return
+		return nil
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		s.log.Warn("staged import could not be removed", "path", path, "error", err)
+		return err
+	}
+	return nil
+}
+
+// discardStaged removes one staged file whose job never came to exist and logs
+// a failure: the byte is not the outcome of a request, so the request itself
+// must not fail because of it. The 24h staging sweep is the last resort.
+func (s *Service) discardStaged(ctx context.Context, path string) {
+	if err := s.removeStaged(ctx, path); err != nil {
+		s.log.WarnContext(ctx, "staged import could not be removed", "path", path, "error", err)
 	}
 }
 
@@ -473,25 +486,68 @@ func mappingParam(raw map[string]any, key string) map[string]string {
 
 // runImport is the job handler of jobs.KindImport: it reopens the staged file,
 // re-authorizes the caller and either reports or writes.
-func (s *Service) runImport(ctx context.Context, run *jobs.Run) (map[string]any, error) {
-	params, err := paramsOf(run.Job.Params)
+//
+// Two rules of the attempt live here. The context is run.Context: the worker has
+// no request, and the tenant, the actor and the request id all come from the job.
+// The staged bytes are handed to the framework as the Staging of the attempt,
+// which is released only after the terminal state was written: a failed attempt
+// keeps the upload so POST /v1/jobs/{id}/retry can re-run it, every other outcome
+// removes it. Every failure path leaves one import.fail or import.cancel entry
+// behind, so a failed dry run and an early exit are as visible as a failed write.
+func (s *Service) runImport(ctx context.Context, run *jobs.Run) (result map[string]any, err error) {
+	ctx = run.Context(ctx)
+	var (
+		params  importParams
+		written int
+	)
+	defer func() {
+		if err == nil {
+			return
+		}
+		after := map[string]any{"error": errorCodeOf(err)}
+		if params.TableID != "" {
+			after["table_id"] = params.TableID
+		}
+		if params.SHA256 != "" {
+			after["file_sha256"] = params.SHA256
+		}
+		action := "import.fail"
+		if ctx.Err() != nil {
+			// The attempt stopped early: was it an API cancel, or a lease that a
+			// newer attempt took over? A superseded attempt wrote nothing that
+			// anyone cancelled, so it leaves no business audit behind.
+			if owned, ownErr := run.Lease().Owned(context.WithoutCancel(ctx)); ownErr == nil && !owned {
+				return
+			}
+			// The import was cancelled: the transaction rolled back, and the
+			// number that matters is how many rows it had already written.
+			action = "import.cancel"
+			after["rows"] = written
+		}
+		s.recordAudit(ctx, ports.AuditEvent{
+			Action: action, ResourceType: "import", ResourceID: run.Job.ID, After: after,
+		})
+	}()
+
+	params, err = paramsOf(run.Job.Params)
+	if params.Path != "" && s.underStaging(params.Path) {
+		run.KeepStaging(stagedInput{svc: s, path: params.Path})
+	}
 	if err != nil {
 		return nil, err
 	}
-	ctx = jobContext(ctx, run.Job)
 	// The path was written by Submit, but a job parameter is data: the worker
 	// only ever opens a file inside its own staging root.
 	if !s.underStaging(params.Path) {
 		return nil, errs.Internal(errors.New("io: the staged upload is outside the staging root"))
 	}
-	defer s.removeStaged(params.Path)
 	if err := checkImportFormat(params.Format); err != nil {
 		return nil, err
 	}
 	if params.DryRun {
 		return s.dryRun(ctx, run, params)
 	}
-	return s.confirm(ctx, run, params)
+	return s.confirm(ctx, run, params, &written)
 }
 
 // progressOf maps a completed row count onto the job progress range.
@@ -519,6 +575,11 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 	defer src.close()
 	names := fieldNames(scope.Fields)
 	report := &report{}
+	// A derived mapping reports a repeated header instead of silently binding
+	// the last column: the dry run is where the caller looks before importing.
+	for _, conflict := range src.warnings() {
+		report.warn(0, conflict.Header, "duplicate_header", conflict.Reason)
+	}
 	var fileRows []int
 	next := func() (map[string]any, bool, error) {
 		for {
@@ -579,8 +640,9 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 }
 
 // confirm writes every row in one transaction. A rejected row, a cancelled job
-// or a lost connection rolls the whole import back.
-func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParams) (map[string]any, error) {
+// or a lost connection rolls the whole import back; written reports how many rows
+// the rollback undid, which is what import.cancel records.
+func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParams, written *int) (map[string]any, error) {
 	scope, err := s.imports.WriteScope(ctx, params.TableID)
 	if err != nil {
 		return nil, err
@@ -605,6 +667,9 @@ func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParam
 		Rows:   next,
 		Reason: "import",
 		Checkpoint: func(done int) error {
+			if written != nil {
+				*written = done
+			}
 			return run.Progress(progressOf(int64(done), params.Rows, 99), "writing")
 		},
 		Audit: &ports.AuditEvent{
@@ -616,19 +681,6 @@ func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParam
 		},
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			s.recordAudit(ctx, ports.AuditEvent{
-				Action: "import.cancel", ResourceType: "import", ResourceID: run.Job.ID,
-				After: map[string]any{"table_id": params.TableID, "rows": params.Rows},
-			})
-			return nil, err
-		}
-		s.recordAudit(ctx, ports.AuditEvent{
-			Action: "import.fail", ResourceType: "import", ResourceID: run.Job.ID,
-			After: map[string]any{
-				"table_id": params.TableID, "file_sha256": params.SHA256, "error": errorCodeOf(err),
-			},
-		})
 		return nil, err
 	}
 	return map[string]any{

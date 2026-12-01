@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"testing"
 	"time"
@@ -101,5 +102,74 @@ func TestSearch100kP95(t *testing.T) {
 	t.Logf("search 100k p95 = %s (median %s)", p95, durations[len(durations)/2])
 	if p95 > 150*time.Millisecond {
 		t.Fatalf("search p95 = %s, want at most 150ms", p95)
+	}
+}
+
+// reindexMemorySizes are the table sizes the memory measurement compares: ten
+// times the rows must not cost ten times the memory, because the rebuild holds
+// one page instead of one table.
+var reindexMemorySizes = []int{10000, 100000}
+
+// TestReindexMemoryFootprint records the peak heap of a full rebuild. It is
+// gated by ONP_PERF because it seeds a table of each size and measures the Go
+// heap while it runs: a rebuild must stay bounded by one page of records, so the
+// peak of the 100k rebuild is expected to be close to the 10k one, not ten times
+// it.
+func TestReindexMemoryFootprint(t *testing.T) {
+	if os.Getenv("ONP_PERF") == "" {
+		t.Skip("heap measurement; run with ONP_PERF=1 (make perf)")
+	}
+	for _, rows := range reindexMemorySizes {
+		rows := rows
+		t.Run(fmt.Sprintf("%d", rows), func(t *testing.T) {
+			measureReindexMemory(t, rows)
+		})
+	}
+}
+
+// measureReindexMemory seeds one table of size rows and reports the peak heap a
+// rebuild of it held.
+func measureReindexMemory(t *testing.T, rows int) {
+	h := newHarnessTB(t)
+	seed := fmt.Sprintf(benchSearchSeedSQL, rows)
+	if _, err := h.pool.Exec(context.Background(), seed, h.tenant, h.table, h.title, h.notes); err != nil {
+		t.Fatalf("seed %d records: %v", rows, err)
+	}
+	var before runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	baseline := before.HeapAlloc
+
+	peak := baseline
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				var now runtime.MemStats
+				runtime.ReadMemStats(&now)
+				if now.HeapAlloc > peak {
+					peak = now.HeapAlloc
+				}
+			}
+		}
+	}()
+	started := time.Now()
+	result, err := h.stack.Runtime.Search.Reindex(h.ctx(h.admin), h.tenant, h.admin, "perf", nil)
+	close(stop)
+	<-done
+	if err != nil {
+		t.Fatalf("rebuild %d records: %v", rows, err)
+	}
+	grew := peak - baseline
+	t.Logf("rebuild of %d records: %s, peak heap growth %.1f MiB", rows, time.Since(started).Round(time.Millisecond), float64(grew)/(1<<20))
+	if result.Records != rows {
+		t.Fatalf("the rebuild indexed %d records, want %d", result.Records, rows)
 	}
 }

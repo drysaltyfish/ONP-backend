@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
-	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/records"
 )
 
@@ -31,9 +30,9 @@ func tableRestoreHandler(rec *records.Service) jobs.Handler {
 		if err != nil {
 			return nil, err
 		}
-		// The worker has no request: the tenant and the actor come from the job.
-		jobCtx := reqctx.WithTenantID(ctx, run.Job.TenantID)
-		jobCtx = reqctx.WithUserID(jobCtx, run.Job.CreatedBy)
+		// The worker has no request: the tenant, the actor and the request id of
+		// the execution come from the job (Run.Context owns that reconstruction).
+		jobCtx := run.Context(ctx)
 		result, err := rec.TableRestore(jobCtx, tableID, in, func(done, total int) error {
 			if total <= 0 {
 				return nil

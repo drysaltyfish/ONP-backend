@@ -28,6 +28,11 @@ _Avoid_: 行、条目、Row
 一条记录在一个字段上的取值，是并发写入的最小单位。
 _Avoid_: 格子、值
 
+**单元格线上形态（Cell Wire Form）**：
+一个单元格离开服务时的形态：CSV/xlsx 的单元格文本、JSON 的成员值。存储形态（`records.data`）
+到线上形态的转换只在 `internal/cellform` 里定义，两个方向互为逆，因此导出的文件可以原样导回。
+_Avoid_: 导出格式、序列化格式
+
 **视图（View）**：
 同一数据表数据的一种呈现定义，包含筛选、排序、分组与字段显隐等配置，本身不复制数据。
 _Avoid_: 报表、快照、子表
@@ -108,6 +113,18 @@ _Avoid_: 作业、后台进程、Job 队列、异步请求
 任务产生、可下载的输出文件（干跑报告、导出文件、审计导出），7 天内可按 ID 下载，过期返回 410。
 代码标识：jobs.Artifact，落盘在 ARTIFACT_DIR/<tenant>/<job>/<artifact>。
 _Avoid_: 附件、临时文件、导出结果、下载链接
+
+**租约（Lease）**：
+worker 认领任务时写下的所有权窗口（worker_id 与 lease_until）。续约、进度与终态写入都以它为准：
+租约过期即视为可能已被回收，旧 attempt 不再写任何东西；维护扫描只回收「已过期」的租约。
+代码标识：jobs.Lease（Renew / Owned / Progress / Release / Artifacts）。
+_Avoid_: 锁、心跳锁、任务进程
+
+**任务执行（Run）**：
+一次 attempt 的进程内句柄，携带任务行、执行身份（租户/操作者/request_id）、租约与产物存储；
+handler 只通过它工作，不再自己从任务行重建身份。
+代码标识：jobs.Run（Context / Lease / Artifact / Progress / KeepStaging）。
+_Avoid_: 作业上下文、后台 ctx
 
 **关系边（Relation Edge）**：
 「某条记录的某个关联字段指向某条目标记录」的一条持久化事实，是关系数据的唯一事实源；`records.data` 里的关联值是它的派生快照。

@@ -10,6 +10,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/jackc/pgx/v5"
 )
 
 // IndexedType reports whether a field type is part of the search index. The
@@ -98,10 +99,20 @@ func (i *Index) DropField(ctx context.Context, q db.Querier, tableID, fieldID, r
 	return err
 }
 
+// indexFieldBatch is how many records one page of a field rebuild holds. The
+// hook runs inside the caller's schema transaction, so the page bounds the memory
+// to one batch instead of one table while the transaction keeps the definition
+// and its index in one unit (spec D10).
+const indexFieldBatch = 500
+
 // IndexField rebuilds the rows of one field across the active records of a
 // table. A restored field definition brings back stored values the index lost
 // with the definition, so the definition and its index come back in one
 // transaction (the data-model field restore hook).
+//
+// The records are read page by page, keyed by id, and every page is indexed
+// before the next one is read: a table of any size costs one batch of memory,
+// not the whole column.
 func (i *Index) IndexField(ctx context.Context, q db.Querier, tableID string, field data.Field, at time.Time) error {
 	if i == nil || !IndexedType(field.Type) {
 		return nil
@@ -109,41 +120,46 @@ func (i *Index) IndexField(ctx context.Context, q db.Querier, tableID string, fi
 	if at.IsZero() {
 		at = i.clock.Now().UTC()
 	}
-	rows, err := q.Query(ctx,
-		"SELECT id, data->>$2 FROM records WHERE table_id=$1 AND deleted_at IS NULL AND data ? $2",
-		tableID, field.ID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
 	type hit struct {
 		recordID string
 		text     string
 	}
-	hits := make([]hit, 0, 64)
-	for rows.Next() {
-		var row hit
-		if err := rows.Scan(&row.recordID, &row.text); err != nil {
+	after := ""
+	for {
+		rows, err := q.Query(ctx, `SELECT id, data->>$3 FROM records
+			WHERE table_id = $1 AND deleted_at IS NULL AND data ? $3 AND id > $2
+			ORDER BY id LIMIT $4`, tableID, after, field.ID, indexFieldBatch)
+		if err != nil {
 			return err
 		}
-		hits = append(hits, row)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, row := range hits {
-		tokens := strings.Join(i.tokenizer.Tokens(row.text), " ")
-		if tokens == "" {
-			if err := i.DropField(ctx, q, tableID, field.ID, row.recordID); err != nil {
+		hits, err := db.Collect(rows, func(row pgx.Rows) (hit, error) {
+			var out hit
+			if err := row.Scan(&out.recordID, &out.text); err != nil {
+				return hit{}, err
+			}
+			return out, nil
+		})
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, row := range hits {
+			tokens := strings.Join(i.tokenizer.Tokens(row.text), " ")
+			if tokens == "" {
+				if err := i.DropField(ctx, q, tableID, field.ID, row.recordID); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := i.upsert(ctx, q, tableID, row.recordID, field.ID, tokens, at); err != nil {
 				return err
 			}
-			continue
 		}
-		if err := i.upsert(ctx, q, tableID, row.recordID, field.ID, tokens, at); err != nil {
-			return err
+		if len(hits) < indexFieldBatch {
+			return nil
 		}
+		after = hits[len(hits)-1].recordID
 	}
-	return nil
 }
 
 // upsert writes the token row of one cell.

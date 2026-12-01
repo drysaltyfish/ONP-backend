@@ -117,6 +117,16 @@ func TestConcurrentConfigWritesStayAtomic(t *testing.T) {
 	ctx := context.Background()
 	second := newConfig(h.pool)
 
+	// The writers below reach 803; a tenant may only lower a limit, so the
+	// platform ceiling is raised first (ticket 16).
+	if _, err := h.svc.SetGlobal(ctx, platformActor(), items(t, map[string]any{
+		configsvc.KeyAppCount:   1_000,
+		configsvc.KeyTableCount: 1_000,
+		configsvc.KeyFieldCount: 1_000,
+	})); err != nil {
+		t.Fatalf("raise global limits: %v", err)
+	}
+
 	const writers = 8
 	const rounds = 3
 	batches := make([][][]configsvc.Item, writers)

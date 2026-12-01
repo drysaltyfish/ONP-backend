@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -211,5 +212,124 @@ func TestExpirePurgesOldJobs(t *testing.T) {
 	res := h.do(http.MethodGet, "/v1/jobs/"+job.ID)
 	if res.StatusCode != http.StatusNotFound || decodeError(t, res).Error.Code != "job.not_found" {
 		t.Fatalf("purged job = %d, want 404 job.not_found", res.StatusCode)
+	}
+}
+
+// TestCancelRemovesTheArtifactsOfTheAttempt states the F-PLT-005 rule of a
+// cancelled execution: the attempt may already have written an output, and that
+// output must not survive the cancellation. The row and the bytes are both gone,
+// the job advertises no download, and the cancellation is audited.
+func TestCancelRemovesTheArtifactsOfTheAttempt(t *testing.T) {
+	h := newHarness(t)
+	produced := make(chan jobs.Artifact, 1)
+	h.svc.Register(jobs.KindExport, func(ctx context.Context, run *jobs.Run) (map[string]any, error) {
+		artifact, err := run.Artifact(ctx, jobs.ArtifactInput{
+			Kind: jobs.ArtifactExport, Filename: "partial.csv", ContentType: "text/csv",
+			Body: strings.NewReader(exportCSV),
+		})
+		if err != nil {
+			return nil, err
+		}
+		produced <- artifact
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	h.start()
+	job := h.submit(jobs.SubmitInput{Type: jobs.KindExport})
+	h.waitStatus(job.ID, jobs.StatusRunning)
+	artifact := <-produced
+	path := h.artifact(artifact.ID).StoragePath
+	if !fileExists(path) {
+		t.Fatalf("the attempt wrote no artifact bytes at %s", path)
+	}
+
+	res := h.do(http.MethodPost, "/v1/jobs/"+job.ID+"/cancel")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("cancel = %d, want 200: %s", res.StatusCode, readAll(t, res))
+	}
+	cancelled := h.waitStatus(job.ID, jobs.StatusCancelled)
+	if cancelled.DownloadURL != "" {
+		t.Fatalf("a cancelled attempt advertises %q", cancelled.DownloadURL)
+	}
+
+	if got := h.artifactRows(artifact.ID); got != 0 {
+		t.Fatalf("the artifact row of a cancelled attempt survived (storage %s)", path)
+	}
+	if fileExists(path) {
+		t.Fatalf("the artifact bytes of a cancelled attempt survived at %s", path)
+	}
+	res = h.do(http.MethodGet, "/v1/artifacts/"+artifact.ID+"/content")
+	if res.StatusCode != http.StatusNotFound || decodeError(t, res).Error.Code != "artifact.not_found" {
+		t.Fatalf("download of a cancelled artifact = %d, want 404 artifact.not_found", res.StatusCode)
+	}
+	if actions := h.auditActions(job.ID); len(actions) != 2 || actions[1] != "job.cancel" {
+		t.Fatalf("audit actions = %v, want job.submit then job.cancel", actions)
+	}
+}
+
+// TestExpireRetriesTheArtifactFileRemoval: closing the download window and
+// deleting the bytes are one step, so a removal that fails leaves the window
+// open for the next sweep to retry. A failed removal must not be reported as an
+// expired artifact, which is what used to leave a silent orphan file behind.
+func TestExpireRetriesTheArtifactFileRemoval(t *testing.T) {
+	h := newHarness(t)
+	var artifactID string
+	h.svc.Register(jobs.KindExport, func(ctx context.Context, run *jobs.Run) (map[string]any, error) {
+		artifact, err := run.Artifact(ctx, jobs.ArtifactInput{
+			Kind: jobs.ArtifactExport, Filename: "report.csv", ContentType: "text/csv",
+			Body: strings.NewReader(exportCSV),
+		})
+		if err != nil {
+			return nil, err
+		}
+		artifactID = artifact.ID
+		return nil, nil
+	})
+	h.start()
+	job := h.submit(jobs.SubmitInput{Type: jobs.KindExport})
+	h.waitStatus(job.ID, jobs.StatusSucceeded)
+	path := h.artifact(artifactID).StoragePath
+
+	// Replace the stored file with a non-empty directory: os.Remove refuses it on
+	// every supported platform, which is the "file is busy" case of a real host.
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("clear the artifact file: %v", err)
+	}
+	if err := os.Mkdir(path, 0o750); err != nil {
+		t.Fatalf("occupy the artifact path: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "busy"), []byte("x"), 0o640); err != nil {
+		t.Fatalf("make the artifact path non-empty: %v", err)
+	}
+
+	h.clk.Set(h.clk.Now().Add(8 * 24 * time.Hour))
+	result, err := h.svc.Expire(context.Background())
+	if err != nil {
+		t.Fatalf("expire: %v", err)
+	}
+	if result.ExpiredArtifacts != 0 {
+		t.Fatalf("expired artifacts = %d, want 0 while the bytes could not be removed", result.ExpiredArtifacts)
+	}
+	if record := h.artifact(artifactID); record.Deleted {
+		t.Fatal("the artifact was stamped expired although its bytes could not be removed")
+	}
+
+	// The obstruction is gone: the next sweep finishes the job it could not.
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatalf("clear the artifact path: %v", err)
+	}
+	result, err = h.svc.Expire(context.Background())
+	if err != nil {
+		t.Fatalf("retry expire: %v", err)
+	}
+	if result.ExpiredArtifacts != 1 {
+		t.Fatalf("retried sweep expired %d artifacts, want 1", result.ExpiredArtifacts)
+	}
+	if record := h.artifact(artifactID); !record.Deleted {
+		t.Fatal("the retried sweep did not close the download window")
+	}
+	res := h.do(http.MethodGet, "/v1/artifacts/"+artifactID+"/content")
+	if res.StatusCode != http.StatusGone || decodeError(t, res).Error.Code != "artifact.expired" {
+		t.Fatalf("expired artifact = %d, want 410 artifact.expired", res.StatusCode)
 	}
 }

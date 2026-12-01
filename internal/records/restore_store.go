@@ -3,6 +3,7 @@ package records
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/jackc/pgx/v5"
@@ -84,6 +85,70 @@ func replayStates(ctx context.Context, q db.Querier, tableID string, point resto
 		fields[cell.fieldID] = cell.value
 	}
 	return states, nil
+}
+
+// historySpan is how much of one record's cell history the operation log still
+// holds: how many writes it has and when the oldest of them happened.
+//
+// A record whose oldest retained write is already older than the retention
+// cutoff lost part of its history to the retention purge. The replay cannot
+// answer for its cells then, and reading "no retained write" as "the target
+// value is empty" would clear them (ADR-0012 rule 6).
+type historySpan struct {
+	writes   int64
+	earliest time.Time
+}
+
+// completeSince reports whether the retained operations of one record still
+// cover its history from the retention cutoff on. A record without a single
+// retained cell write is not complete either: it may have had none, or the
+// purge may have removed them, and the replay cannot tell the two apart.
+func (span historySpan) completeSince(cutoff time.Time) bool {
+	return span.writes > 0 && !span.earliest.Before(cutoff)
+}
+
+// recordHistoryRow is one grouped row of the coverage query.
+type recordHistoryRow struct {
+	recordID string
+	span     historySpan
+}
+
+// recordHistories answers the retained span of every record one replay may
+// touch. It is one grouped statement of the operation log, so the completeness
+// check costs one index scan per replay instead of one query per record.
+func recordHistories(ctx context.Context, q db.Querier, tableID string, recordIDs []string) (map[string]historySpan, error) {
+	statement := "SELECT record_id, count(*), min(created_at) FROM operations" +
+		" WHERE table_id=$1 AND kind='" + OpCellWrite + "'"
+	args := []any{tableID}
+	if recordIDs != nil {
+		args = append(args, recordIDs)
+		statement += " AND record_id = ANY($" + strconv.Itoa(len(args)) + ")"
+	}
+	statement += " GROUP BY record_id"
+	rows, err := q.Query(ctx, statement, args...)
+	if _, err := db.One("operation", map[string]historySpan{}, err); err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	listed, err := db.Collect(rows, func(row pgx.Rows) (recordHistoryRow, error) {
+		var (
+			entry    recordHistoryRow
+			earliest time.Time
+		)
+		if err := row.Scan(&entry.recordID, &entry.span.writes, &earliest); err != nil {
+			return recordHistoryRow{}, err
+		}
+		entry.span.earliest = earliest.UTC()
+		return entry, nil
+	})
+	if _, err := db.One("operation", listed, err); err != nil {
+		return nil, err
+	}
+	out := make(map[string]historySpan, len(listed))
+	for _, entry := range listed {
+		out[entry.recordID] = entry.span
+	}
+	return out, nil
 }
 
 // replayCell is one (record, field) target value of a replay.

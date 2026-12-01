@@ -38,6 +38,10 @@ const (
 	// RestoreFieldInvalid: the historical value is invalid for the field as it
 	// is now defined (its type changed, or a limit shrank since).
 	RestoreFieldInvalid = "field.invalid"
+	// RestoreHistoryIncomplete: the operations needed to answer for the cells of
+	// this record were removed by the retention purge, so the replay leaves the
+	// whole record alone instead of reading "no retained write" as "empty".
+	RestoreHistoryIncomplete = "history.incomplete"
 )
 
 // RestoreWarning names one field a replay did not write back, and why. A
@@ -271,12 +275,16 @@ func (s *Service) PlanTableRestore(ctx context.Context, tableID string, in Resto
 	if err != nil {
 		return TableRestorePlan{}, err
 	}
+	histories, err := recordHistories(ctx, s.pool, table.ID, in.RecordIDs)
+	if err != nil {
+		return TableRestorePlan{}, err
+	}
 	plan := TableRestorePlan{}
 	for _, record := range records {
 		if !matchesPredicate(s.registry, set.byID, record.Data, desc.RowPredicate) {
 			continue
 		}
-		changed, _, err := s.replayChanges(ctx, s.pool, scope, record, replay[record.ID])
+		changed, _, err := s.replayChanges(ctx, s.pool, scope, record, replay[record.ID], histories[record.ID])
 		if err != nil {
 			return TableRestorePlan{}, err
 		}
@@ -411,23 +419,29 @@ func (sess *writeSession) replayRecord(ctx context.Context, recordID string, poi
 	if !sess.matchesRow(record.Data) {
 		return Record{}, nil, nil, errRowForbidden()
 	}
-	replay, err := replayStates(ctx, sess.tx, sess.table.ID, point, []string{recordID})
+	replay, err := replayStates(ctx, sess.q, sess.table.ID, point, []string{recordID})
 	if err != nil {
 		return Record{}, nil, nil, err
 	}
-	changed, warnings, err := sess.s.replayChanges(ctx, sess.tx, sess.scope(), record, replay[recordID])
+	histories, err := recordHistories(ctx, sess.q, sess.table.ID, []string{recordID})
+	if err != nil {
+		return Record{}, nil, nil, err
+	}
+	changed, warnings, err := sess.s.replayChanges(ctx, sess.q, sess.scope(), record, replay[recordID], histories[recordID])
 	if err != nil {
 		return Record{}, nil, nil, err
 	}
 	if len(changed) == 0 {
 		return record, warnings, changed, nil
 	}
-	restored, oldVersion, err := sess.writeRestore(ctx, record, changed)
+	result, err := sess.apply(ctx, writeRequest{
+		Mode: ModeReplay, RecordID: record.ID, Values: changed, Replay: &point,
+	})
 	if err != nil {
 		return Record{}, nil, nil, err
 	}
-	sess.addRestoreAudit("record", restored.ID, oldVersion, restored.Version, changed, nil)
-	return restored, warnings, changed, nil
+	sess.addRestoreAudit("record", record.ID, result.OldVersion, result.Record.Version, result.Changed, nil)
+	return result.Record, warnings, changed, nil
 }
 
 // restoreAll replays every record of the table inside one write session, in id
@@ -437,7 +451,11 @@ func (sess *writeSession) restoreAll(ctx context.Context, point restorePoint, in
 	if err != nil {
 		return TableRestoreResult{}, err
 	}
-	replay, err := replayStates(ctx, sess.tx, sess.table.ID, point, in.RecordIDs)
+	replay, err := replayStates(ctx, sess.q, sess.table.ID, point, in.RecordIDs)
+	if err != nil {
+		return TableRestoreResult{}, err
+	}
+	histories, err := recordHistories(ctx, sess.q, sess.table.ID, in.RecordIDs)
 	if err != nil {
 		return TableRestoreResult{}, err
 	}
@@ -447,7 +465,7 @@ func (sess *writeSession) restoreAll(ctx context.Context, point restorePoint, in
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		if err := sess.restoreAllOne(ctx, scope, record, replay[record.ID], &result); err != nil {
+		if err := sess.restoreAllOne(ctx, scope, record, replay[record.ID], histories[record.ID], &result); err != nil {
 			return result, err
 		}
 		if progress != nil {
@@ -468,11 +486,11 @@ func (sess *writeSession) restoreAll(ctx context.Context, point restorePoint, in
 
 // restoreAllOne replays one record of a table restore and accumulates its
 // outcome.
-func (sess *writeSession) restoreAllOne(ctx context.Context, scope restoreScope, record Record, state map[string]any, result *TableRestoreResult) error {
+func (sess *writeSession) restoreAllOne(ctx context.Context, scope restoreScope, record Record, state map[string]any, history historySpan, result *TableRestoreResult) error {
 	if !matchesPredicate(sess.s.registry, scope.set.byID, record.Data, scope.desc.RowPredicate) {
 		return nil
 	}
-	changed, warnings, err := sess.s.replayChanges(ctx, sess.tx, scope, record, state)
+	changed, warnings, err := sess.s.replayChanges(ctx, sess.q, scope, record, state, history)
 	if err != nil {
 		return err
 	}
@@ -480,11 +498,20 @@ func (sess *writeSession) restoreAllOne(ctx context.Context, scope restoreScope,
 	if len(changed) == 0 {
 		return nil
 	}
-	if _, _, err := sess.writeRestore(ctx, record, changed); err != nil {
+	written, err := sess.apply(ctx, writeRequest{
+		Mode: ModeReplay, RecordID: record.ID, Values: changed, Replay: sess.restorePoint,
+	})
+	if err != nil {
 		return err
 	}
 	result.RecordsChanged++
-	result.FieldsChanged += len(changed)
+	result.FieldsChanged += len(written.Changed)
+	if result.RecordsChanged > RestoreRecordLimit {
+		// The plan counted the affected records before the job was queued; the
+		// execution re-checks the same bound, so a table that grew meanwhile
+		// cannot write past it in one transaction.
+		return errRestoreRecords(result.RecordsChanged)
+	}
 	return nil
 }
 
@@ -500,78 +527,24 @@ func (sess *writeSession) collectWarnings(result *TableRestoreResult, recordID s
 	}
 }
 
-// writeRestore applies one replay to one record: validation, the row predicate,
-// unique values, the relation maintenance, a single version bump and one
-// operation per changed cell.
-func (sess *writeSession) writeRestore(ctx context.Context, record Record, changed map[string]any) (Record, int64, error) {
-	submitted := make(map[string]any, len(changed))
-	for fieldID := range changed {
-		submitted[fieldID] = changed[fieldID]
-	}
-	// A restored cell is a write like any other: a link target that no longer
-	// exists must fail it instead of storing a dangling value.
-	if err := sess.validateFieldValues(ctx, submitted); err != nil {
-		return Record{}, 0, err
-	}
-	derived, err := sess.maintainRelations(ctx, record.ID, submitted)
-	if err != nil {
-		return Record{}, 0, err
-	}
-	for fieldID, value := range derived {
-		if _, touched := changed[fieldID]; !touched {
-			continue
-		}
-		changed[fieldID] = value
-		submitted[fieldID] = value
-	}
-	previous := make(map[string]any, len(changed))
-	merged := make(map[string]any, len(record.Data)+len(changed))
-	for fieldID, value := range record.Data {
-		merged[fieldID] = value
-	}
-	for fieldID, value := range changed {
-		previous[fieldID] = merged[fieldID]
-		if value == nil {
-			delete(merged, fieldID)
-			continue
-		}
-		merged[fieldID] = value
-	}
-	if !sess.matchesRow(merged) {
-		return Record{}, 0, errRowForbidden()
-	}
-	if err := sess.applyUnique(ctx, record.ID, submitted); err != nil {
-		return Record{}, 0, err
-	}
-	oldVersion := record.Version
-	record.Version = oldVersion + 1
-	record.Data = merged
-	record.UpdatedAt = sess.now
-	actor := sess.sub.UserID
-	record.UpdatedBy = &actor
-	sess.injectUpdateValues(record.Data)
-	if err := updateRecordRow(ctx, sess.tx, record); err != nil {
-		return Record{}, 0, err
-	}
-	// seam: 恢复也是一次记录写入（spec D7.3 把「恢复」列入搜索索引维护点），
-	// 所以它和其余写路径一样在同一事务内重建派生索引。
-	if err := sess.maintainSearchIndex(ctx, record); err != nil {
-		return Record{}, 0, err
-	}
-	for _, fieldID := range sortedKeys(changed) {
-		sess.addOp(Operation{
-			RecordID: record.ID, FieldID: fieldID, BaseVersion: oldVersion, ResultVersion: record.Version,
-			Kind: OpCellWrite, Before: previous[fieldID], After: changed[fieldID],
-		})
-	}
-	return record, oldVersion, nil
-}
-
 // replayChanges computes the cells one replay would change on one record: the
 // union of the fields holding a current value and the fields the replay has a
 // target value for, minus the ones already equal. Fields the replay cannot
 // write are returned as warnings instead of failing the whole restore.
-func (s *Service) replayChanges(ctx context.Context, q db.Querier, scope restoreScope, record Record, state map[string]any) (map[string]any, []RestoreWarning, error) {
+//
+// A record whose retained operations no longer cover its history is skipped
+// whole and reported as RestoreHistoryIncomplete: the replay cannot tell "the
+// cell was empty at the target point" from "the write that set it was purged",
+// and guessing empty is how a restore clears a record nobody touched.
+func (s *Service) replayChanges(ctx context.Context, q db.Querier, scope restoreScope, record Record, state map[string]any, history historySpan) (map[string]any, []RestoreWarning, error) {
+	if !history.completeSince(s.historyCutoff(scope.table.TenantID)) {
+		if !s.holdsRestorableCells(scope, record.Data) {
+			// Nothing the replay could clear: skipping is not worth a warning.
+			return nil, nil, nil
+		}
+		return nil, []RestoreWarning{restoreWarning("", RestoreHistoryIncomplete,
+			"the retained history of this record is incomplete, so its cells are left unchanged")}, nil
+	}
 	writes := make(map[string]any, len(record.Data)+len(state))
 	for fieldID := range record.Data {
 		field, known := scope.set.byID[fieldID]
@@ -632,6 +605,22 @@ func (s *Service) replayChanges(ctx context.Context, q db.Querier, scope restore
 	}
 	sortRestoreWarnings(warnings)
 	return changed, warnings, nil
+}
+
+// holdsRestorableCells reports whether one record holds a value a replay would
+// otherwise clear: a client-writable cell that is not empty. A record without
+// one cannot be damaged by an incomplete history, so it is skipped silently.
+func (s *Service) holdsRestorableCells(scope restoreScope, data map[string]any) bool {
+	for fieldID, value := range data {
+		field, known := scope.set.byID[fieldID]
+		if !known || field.System || s.registry.IsServerAssigned(field.Type) {
+			continue
+		}
+		if !isEmptyValue(value) {
+			return true
+		}
+	}
+	return false
 }
 
 // restoreWarning builds one warning entry.

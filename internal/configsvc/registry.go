@@ -85,6 +85,11 @@ type Spec struct {
 	Max               int64
 	Enum              []string
 	TenantOverridable bool
+	// CappedByGlobal marks a limit-shaped key: a tenant override may only lower
+	// the effective global value, never raise it (FEATURES §6.1, F-PLT-004).
+	// A write above the ceiling is rejected, and a pre-existing override above a
+	// lowered global resolves to the global value on read (spec ticket 16, D9).
+	CappedByGlobal bool
 }
 
 // Registry is the immutable key registry. It is safe for concurrent use.
@@ -112,7 +117,9 @@ func NewRegistry() *Registry {
 		return Spec{Key: key, Type: TypeInt, Default: def, Min: min, Max: max, TenantOverridable: tenant}
 	}
 	limit := func(key string, def, max int64) Spec {
-		return count(key, def, 1, max, true)
+		spec := count(key, def, 1, max, true)
+		spec.CappedByGlobal = true
+		return spec
 	}
 	specs := []Spec{
 		limit(KeyAppCount, 200, maxCount),

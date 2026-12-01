@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"sort"
 	"strconv"
@@ -95,7 +96,63 @@ func (s *Service) Limits() *Limits { return s.limits }
 // Snapshot returns the resolved view of a tenant; the empty id is the global
 // view. It never queries the database on the hot path and never fails: a
 // storage failure degrades to built-in defaults.
-func (s *Service) Snapshot(tenantID string) *Snapshot { return s.cache.get(tenantID) }
+func (s *Service) Snapshot(tenantID string) *Snapshot {
+	snap := s.cache.get(tenantID)
+	if tenantID == "" {
+		return snap
+	}
+	return s.applyCeilings(snap)
+}
+
+// applyCeilings resolves the read side of a limit: the effective value of a
+// capped key is min(stored tenant override, global effective value). Nothing is
+// written back, so a platform lowering is reported as a divergence between the
+// stored value and the effective value instead of an unannounced rewrite of
+// every tenant row; the next tenant write is judged against the same ceiling
+// and is rejected (spec ticket 16, decision D9).
+func (s *Service) applyCeilings(snap *Snapshot) *Snapshot {
+	global := s.cache.get("")
+	capped := []string(nil)
+	for _, key := range s.registry.Keys() {
+		spec, ok := s.registry.Spec(key)
+		if !ok || !spec.CappedByGlobal || snap.sources[key] != SourceTenantOverride {
+			continue
+		}
+		if snap.Int(key) > global.Int(key) {
+			capped = append(capped, key)
+		}
+	}
+	if len(capped) == 0 {
+		return snap
+	}
+	// The cached snapshot stays immutable: the converged view is a copy.
+	out := &Snapshot{
+		registry:      snap.registry,
+		tenantID:      snap.tenantID,
+		values:        make(map[string]any, len(snap.values)),
+		sources:       make(map[string]string, len(snap.sources)),
+		updated:       make(map[string]time.Time, len(snap.updated)),
+		tenantVersion: snap.tenantVersion,
+		globalVersion: snap.globalVersion,
+	}
+	for key, value := range snap.values {
+		out.values[key] = value
+	}
+	for key, source := range snap.sources {
+		out.sources[key] = source
+	}
+	for key, at := range snap.updated {
+		out.updated[key] = at
+	}
+	for _, key := range capped {
+		// The effective value now comes from the global scope; the stored
+		// override is still in the database, untouched.
+		out.values[key] = global.Int(key)
+		out.sources[key] = SourceGlobal
+		delete(out.updated, key)
+	}
+	return out
+}
 
 // ReadGlobal returns the effective global entries and their sources.
 func (s *Service) ReadGlobal(_ context.Context, actor Actor) ([]Entry, error) {
@@ -221,6 +278,13 @@ func (s *Service) Rollback(ctx context.Context, actor Actor, scope, tenantID str
 			continue
 		}
 		target[key] = normalized
+	}
+	// A rollback is a new write: the restored practice must obey the ceiling
+	// that is in force now, not the one that was in force when it was recorded.
+	if scope == ScopeTenant {
+		if cerr := s.tenantCeilingViolations(target); cerr != nil {
+			return nil, 0, cerr
+		}
 	}
 	res, err := s.commit(ctx, actor, scope, tenantID, target, true, ActionConfigRollback)
 	if err != nil {
@@ -402,7 +466,49 @@ func (s *Service) normalize(items []Item, tenantScope bool) (map[string]any, *er
 	if len(fields) > 0 {
 		return nil, invalidBatch(fields)
 	}
+	if tenantScope {
+		if cerr := s.tenantCeilingViolations(target); cerr != nil {
+			return nil, cerr
+		}
+	}
 	return target, nil
+}
+
+// tenantCeilingViolations reports every limit key whose requested tenant value
+// is above the effective global value. A tenant may only lower a limit, so the
+// global value is the ceiling of every override. The check runs at write time
+// so an over-ceiling value is never stored; a pre-existing override that a
+// later lowering overtook is resolved to the global value on read instead of
+// being rewritten, and the ceiling travels with the diagnostics so a rejected
+// write says which global value it collided with (spec ticket 16, D9).
+func (s *Service) tenantCeilingViolations(target map[string]any) *errs.Error {
+	fields := []map[string]any{}
+	ceilings := map[string]any{}
+	for _, key := range s.registry.Keys() {
+		spec, ok := s.registry.Spec(key)
+		if !ok || !spec.CappedByGlobal {
+			continue
+		}
+		value, ok := target[key].(int64)
+		if !ok {
+			continue
+		}
+		ceiling := s.limits.Ceiling(key)
+		if value <= ceiling {
+			continue
+		}
+		ceilings[key] = ceiling
+		fields = append(fields, map[string]any{
+			"field":  key,
+			"reason": fmt.Sprintf("value must not exceed the global value %d", ceiling),
+		})
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	e := invalidBatch(fields)
+	e.Details["global"] = ceilings
+	return e
 }
 
 func fieldErrors(e *errs.Error) []map[string]any {

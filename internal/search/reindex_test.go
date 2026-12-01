@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/records"
+	"github.com/bitnp/onp-backend/internal/search"
 )
 
 // setModel writes the stored search model of the fixture tenant, which is how an
@@ -229,5 +232,158 @@ func TestReindexRequiresAPlatformAdministrator(t *testing.T) {
 		body: map[string]any{"tenant_id": h.tenant}, user: h.admin, scopes: "tenant_admin"})
 	if res.status != http.StatusForbidden || res.code() != "scope.insufficient" {
 		t.Fatalf("tenant administrator reindex = %d %s, want 403 scope.insufficient", res.status, res.raw)
+	}
+}
+
+// TestARebuildKeepsAConcurrentWriteSearchable pins the isolation of a rebuild
+// against the write path: a record written while the rebuild walks the table
+// must keep the tokens of the value the write committed. The rebuild reads a
+// batch and then writes it; a write that commits in that window used to be
+// overwritten by the tokens of the value the rebuild had read before it, so the
+// index silently went back to the old value although the write succeeded.
+//
+// The interleaving is forced instead of timed: the test holds the row lock of
+// the record the concurrent write targets, waits for the write path to queue on
+// it (which is after the table lock the rebuild batches also need), starts the
+// rebuild, waits for it to queue behind the write, and only then releases the
+// row. The write therefore commits between the read and the write of the batch.
+func TestARebuildKeepsAConcurrentWriteSearchable(t *testing.T) {
+	h := newHarness(t)
+	h.record(map[string]any{"title": "旁支行", "notes": "旁支词条"})
+	victim := h.record(map[string]any{"title": "受害行", "notes": "旧词条"})
+
+	held, err := h.pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the held transaction: %v", err)
+	}
+	defer func() { _ = held.Rollback(context.Background()) }()
+	if _, err := held.Exec(context.Background(), "SELECT 1 FROM records WHERE id=$1 FOR UPDATE", victim.ID); err != nil {
+		t.Fatalf("hold the row of the victim: %v", err)
+	}
+
+	written := make(chan error, 1)
+	go func() {
+		_, err := h.stack.Runtime.Records.UpdateRecord(h.ctx(h.admin), h.table, victim.ID,
+			records.RecordWrite{Data: h.dataOf(map[string]any{"title": "受害行", "notes": "新词条"}), Version: &victim.Version})
+		written <- err
+	}()
+	h.waitForLockWaiters(t, 1)
+
+	rebuilt := make(chan error, 1)
+	go func() {
+		_, err := h.stack.Runtime.Search.Reindex(h.ctx(h.admin), h.tenant, h.admin, "test", nil)
+		rebuilt <- err
+	}()
+	h.waitForLockWaiters(t, 2)
+
+	if err := held.Rollback(context.Background()); err != nil {
+		t.Fatalf("release the held row: %v", err)
+	}
+	if err := <-written; err != nil {
+		t.Fatalf("the concurrent write failed: %v", err)
+	}
+	if err := <-rebuilt; err != nil {
+		t.Fatalf("reindex: %v", err)
+	}
+
+	if ids := recordIDs(h.search("新词条", h.admin)); len(ids) != 1 || ids[0] != victim.ID {
+		t.Fatalf("the rebuild dropped the concurrent write: search = %v, want %s", ids, victim.ID)
+	}
+	if stale := recordIDs(h.search("旧词条", h.admin)); len(stale) != 0 {
+		t.Fatalf("the rebuild kept the value it read before the write: %v", stale)
+	}
+}
+
+// waitForLockWaiters waits until at least want backends of the test database
+// wait for a row or table lock.
+func (h *harness) waitForLockWaiters(t *testing.T, want int) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		if err := h.pool.QueryRow(context.Background(),
+			"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "+
+				"AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()").Scan(&waiting); err != nil {
+			t.Fatalf("count waiting backends: %v", err)
+		}
+		if waiting >= want {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("fewer than %d backends waited for a lock", want)
+}
+
+// TestARebuildIndexesARecordWrittenBehindTheCursor covers the other drift of the
+// rebuild: the walk pages by id, so a record that becomes visible behind the
+// cursor after the walk passed it is never indexed, yet the rebuild declares the
+// index current. The write here does not go through the record write path (an
+// import or a backfill can commit a historical id), so only the rebuild can pick
+// it up: the rebuild replays the rows written after its watermark.
+func TestARebuildIndexesARecordWrittenBehindTheCursor(t *testing.T) {
+	h := newHarness(t)
+	h.record(map[string]any{"title": "网协维枢", "notes": "报销流程"})
+	const behind = "00000000000000000000000000"
+	injected := false
+	// "indexing" is the per-page report of the walk; the fixture table is the
+	// only one with records, so the first page report is this table's.
+	progress := func(percent int, phase string) error {
+		if injected || phase != "indexing" {
+			return nil
+		}
+		injected = true
+		data := map[string]any{h.title: "后到行", h.notes: "后到词条"}
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		_, err = h.pool.Exec(context.Background(),
+			"INSERT INTO records (id, tenant_id, table_id, data, version, created_at, updated_at) "+
+				"VALUES ($1,$2,$3,$4::jsonb,1,$5,$5)",
+			behind, h.tenant, h.table, raw, h.clock.Now())
+		return err
+	}
+	if _, err := h.stack.Runtime.Search.Reindex(h.ctx(h.admin), h.tenant, h.admin, "test", progress); err != nil {
+		t.Fatalf("reindex: %v", err)
+	}
+	if !injected {
+		t.Fatalf("the rebuild never reported a page, so the fixture did not run")
+	}
+	res := h.search("后到词条", h.admin)
+	if ids := recordIDs(res); len(ids) != 1 || ids[0] != behind {
+		t.Fatalf("search of a record behind the cursor = %v, want %s: %s", ids, behind, res.raw)
+	}
+}
+
+// TestARebuildKeepsTheModelPendingWhenTheIndexIsIncomplete pins the last-resort
+// guard of the rebuild: the model is set to the running one only when the
+// rebuilt index has no gap. A row that loses its index rows after the walk read
+// the table cannot be repaired by the rebuild any more, so the rebuild must
+// report the gap, keep the rebuild marker (searches stay 409) and say how many
+// records are missing.
+func TestARebuildKeepsTheModelPendingWhenTheIndexIsIncomplete(t *testing.T) {
+	h := newHarness(t)
+	hit := h.record(map[string]any{"title": "网协维枢", "notes": "报销流程"})
+	injected := false
+	progress := func(percent int, phase string) error {
+		if injected || !strings.HasPrefix(phase, "verifying") {
+			return nil
+		}
+		injected = true
+		_, err := h.pool.Exec(context.Background(),
+			"DELETE FROM record_search WHERE table_id=$1 AND record_id=$2", h.table, hit.ID)
+		return err
+	}
+	if _, err := h.stack.Runtime.Search.Reindex(h.ctx(h.admin), h.tenant, h.admin, "test", progress); err == nil {
+		t.Fatalf("the rebuild reported success although a record lost its index rows")
+	}
+	if got := h.storedModel(); got != search.RebuildMarker {
+		t.Fatalf("stored model = %q, want the rebuild marker %q", got, search.RebuildMarker)
+	}
+	if res := h.search("报销", h.admin); res.status != http.StatusConflict || res.code() != "search.reindex_required" {
+		t.Fatalf("search of an incomplete rebuild = %d %s, want 409 search.reindex_required", res.status, res.raw)
+	}
+	if logged := h.logs.String(); !strings.Contains(logged, "missing") {
+		t.Fatalf("the failed rebuild logged no gap count: %s", logged)
 	}
 }

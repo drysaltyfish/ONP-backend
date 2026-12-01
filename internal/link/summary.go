@@ -26,6 +26,39 @@ type Summary struct {
 	Dangling bool    `json:"dangling"`
 }
 
+// StoredForm returns the stored form of one read-derived cell, or the value
+// itself when it is not one.
+//
+// Decorate derives the read shape of a relation or lookup cell in one direction
+// only: stored ids become summaries with a label and a dangling flag, so the API
+// can show a reference instead of an id. A consumer that needs the stored form
+// again - the file writers do, because a file states data and not the caller's
+// view of it - asks this function instead of knowing the read shapes. It is the
+// declared inverse of the projection, which is what keeps the two from drifting
+// apart: a summary carries its target id, a lookup value the target field value.
+func StoredForm(value any) any {
+	switch typed := value.(type) {
+	case Summary:
+		return typed.ID
+	case []Summary:
+		out := make([]any, len(typed))
+		for index, item := range typed {
+			out[index] = item.ID
+		}
+		return out
+	case LookupValue:
+		return typed.Value
+	case []LookupValue:
+		out := make([]any, len(typed))
+		for index, item := range typed {
+			out[index] = item.Value
+		}
+		return out
+	default:
+		return value
+	}
+}
+
 // Decorator expands stored link ids into summaries after a page or a single
 // record was projected. It reads the target tables in groups, so one page of
 // many references costs a constant number of statements per target table

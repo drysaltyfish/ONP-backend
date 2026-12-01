@@ -100,12 +100,20 @@ type Service struct {
 
 	mu       sync.Mutex
 	handlers map[Kind]Handler
-	attempts map[string]*attempt
-	started  bool
-	closed   bool
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	once     sync.Once
+	// retryGuards is the per-type input check of a retry (a staged upload must
+	// still exist, for example). The framework cannot know what a handler needs,
+	// so the slice that owns an input installs its guard.
+	retryGuards map[Kind]RetryGuard
+	attempts    map[string]*attempt
+	started     bool
+	closed      bool
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	once        sync.Once
+	// leaseFactory builds the ownership handle of one attempt. It is a field so
+	// an in-memory test double can drive the execute path without a second
+	// process, and so the ownership rule has one construction point.
+	leaseFactory func(job Job, workerID string, att *attempt) Lease
 }
 
 // New builds the service with production defaults for anything omitted.
@@ -128,15 +136,18 @@ func New(d Deps) *Service {
 	if maintenance <= 0 {
 		maintenance = DefaultMaintenanceInterval
 	}
-	return &Service{
+	svc := &Service{
 		pool: d.Pool, log: log, clock: clk, ids: ids,
 		auditor: ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log),
 		limits:  d.Limits,
 		dir:     ArtifactDir(d.Dir),
 		lease:   lease, poll: poll, maintenance: maintenance,
-		handlers: make(map[Kind]Handler),
-		attempts: make(map[string]*attempt),
+		handlers:    make(map[Kind]Handler),
+		retryGuards: make(map[Kind]RetryGuard),
+		attempts:    make(map[string]*attempt),
 	}
+	svc.leaseFactory = svc.leaseFor
+	return svc
 }
 
 // Handler executes one attempt of a job type. Returning an error marks the
@@ -230,47 +241,61 @@ func (s *Service) Cancel(ctx context.Context, id string) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
+	return s.cancelJob(ctx, job)
+}
+
+// cancelJob applies the cancel rule to one observed state. A worker may claim a
+// pending job between the read above and the write below; the caller never saw
+// that state, so the answer is decided again on the state that is there now
+// instead of a 409 naming a status the caller cannot recognize.
+func (s *Service) cancelJob(ctx context.Context, job Job) (Job, error) {
 	switch job.Status {
 	case StatusPending:
 		var cancelled Job
 		err := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			row, ok, err := cancelPending(ctx, tx, id, s.clock.Now().UTC())
+			row, ok, err := cancelPending(ctx, tx, job.ID, s.clock.Now().UTC())
 			if err != nil {
 				return err
 			}
 			if !ok {
-				return errJobNotCancellable(job.Status)
+				return errStateChanged
 			}
 			cancelled = row
 			return s.auditor.Record(ctx, tx, ports.AuditEvent{
-				Action: "job.cancel", ResourceType: "job", ResourceID: id,
+				Action: "job.cancel", ResourceType: "job", ResourceID: job.ID,
 				Before: map[string]any{"status": string(job.Status)},
 				After:  map[string]any{"status": string(row.Status)},
 			})
 		})
+		if errors.Is(err, errStateChanged) {
+			return s.redecideCancel(ctx, job)
+		}
 		if err != nil {
 			return Job{}, err
 		}
 		return s.decorate(ctx, cancelled), nil
 	case StatusRunning:
-		ok, err := requestCancel(ctx, s.pool, id)
+		// Ownership is decided before anything is written: a cancel this process
+		// cannot deliver must not leave a phase behind on a row it does not run.
+		att := s.attemptFor(job.ID)
+		if att == nil {
+			// The job runs under another process (or its lease already lapsed).
+			// Only the worker holding the attempt can stop the execution.
+			s.log.WarnContext(ctx, "cancel requested for a job this worker does not own", "job_id", job.ID)
+			return Job{}, errJobNotCancellable(job.Status)
+		}
+		// Stop the handler first: the phase below is only the operator-visible
+		// half of the request, and it is written through the same owner predicate
+		// as every other write of the attempt.
+		att.requestCancel()
+		owned, err := markCancelling(ctx, s.pool, job.ID, att.workerID)
 		if err != nil {
 			return Job{}, err
 		}
-		if !ok {
+		if !owned {
 			return Job{}, errJobNotCancellable(job.Status)
 		}
-		if att := s.attemptFor(id); att != nil {
-			att.requestCancel()
-		} else {
-			// The job is running under another worker (or a worker that
-			// already stopped renewing). Only the worker that owns the lease
-			// can stop the execution; the request is left in phase so an
-			// operator sees why the job is not stopping.
-			s.log.WarnContext(ctx, "cancel requested for a job this worker does not own", "job_id", id)
-			return Job{}, errJobNotCancellable(job.Status)
-		}
-		reloaded, err := getJob(ctx, s.pool, tenantOf(ctx), id)
+		reloaded, err := getJob(ctx, s.pool, tenantOf(ctx), job.ID)
 		if err != nil {
 			return Job{}, err
 		}
@@ -278,6 +303,42 @@ func (s *Service) Cancel(ctx context.Context, id string) (Job, error) {
 	default:
 		return Job{}, errJobNotCancellable(job.Status)
 	}
+}
+
+// redecideCancel re-reads a job whose state moved between the decision and the
+// write and applies the rule again. The state machine is monotonic
+// (pending → running → terminal), so at most one extra decision is needed.
+func (s *Service) redecideCancel(ctx context.Context, job Job) (Job, error) {
+	current, err := getJob(ctx, s.pool, tenantOf(ctx), job.ID)
+	if err != nil {
+		return Job{}, err
+	}
+	if current.Status == job.Status {
+		// The row did not move: the write failed for a reason the state cannot
+		// explain, so the honest answer is the conflict it already is.
+		return Job{}, errJobNotCancellable(current.Status)
+	}
+	return s.cancelJob(ctx, current)
+}
+
+// RetryGuard refuses a retry whose inputs no longer exist. A retry re-runs the
+// same job parameters, so an input the framework cannot describe (a staged
+// upload, a source file) has to be checked by the slice that owns it.
+type RetryGuard func(ctx context.Context, job Job) error
+
+// GuardRetry installs the retry guard of one job type. It is called once at
+// composition time; registering again replaces the guard, like Register.
+func (s *Service) GuardRetry(kind Kind, guard RetryGuard) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retryGuards[kind] = guard
+}
+
+// retryGuard returns the guard of one job type, if any.
+func (s *Service) retryGuard(kind Kind) RetryGuard {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.retryGuards[kind]
 }
 
 // Retry queues a new attempt of a failed job. The original row is left exactly
@@ -290,6 +351,14 @@ func (s *Service) Retry(ctx context.Context, id string) (Job, error) {
 	}
 	if original.Status != StatusFailed || original.Attempt >= original.MaxAttempts {
 		return Job{}, errJobNotRetryable(original.Status, original.Attempt, original.MaxAttempts)
+	}
+	// A retry re-runs the original parameters: when the input they name is gone,
+	// the retry would fail with a server error the caller cannot act on. Refuse it
+	// and say that the input has to be provided again.
+	if guard := s.retryGuard(original.Type); guard != nil {
+		if err := guard(ctx, original); err != nil {
+			return Job{}, err
+		}
 	}
 	now := s.clock.Now().UTC()
 	next := Job{
