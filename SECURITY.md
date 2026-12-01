@@ -2,7 +2,7 @@
 
 ## 支持范围
 
-当前处于 M1：只维护最新发布版本（见 [CHANGELOG.md](CHANGELOG.md)）。历史版本不单独回补安全修复。
+当前处于 M2（呈现与协作）：只维护最新发布版本（见 [CHANGELOG.md](CHANGELOG.md)）。历史版本不单独回补安全修复。
 
 ## 报告漏洞
 
@@ -16,10 +16,15 @@
 - **审计**：与业务同事务写入；action 注册表限定可写字段；平台作用域（无租户）的 action 必须显式 `AllowSystem`。
 - **密钥**：`JWT_SECRET`、`CURSOR_SECRET` 由环境变量注入，至少 32 字节；游标经 HMAC 签名，篡改在解码阶段即被拒绝。
 - **输入**：请求体统一 `UseNumber` 精确解码；写请求有体积上限与 JSON Content-Type 校验；幂等键 24h。
+- **上传面（M2）**：`POST /v1/tables/{table_id}/imports` 是 multipart，单独挂在白名单子路由上并跳过全局 `RequireJSON`，但**不跳过认证、授权、限流与租户判定**；体积上限由 `limit.import_file_bytes`（默认 50 MiB）在读取前判定，超限 413 `limit.import_file_exceeded`；上传文件名不参与磁盘路径，只清洗后用于 `Content-Disposition`；导入行数上限 `limit.import_rows`（默认 100,000），超限 422。
+- **产物下载（M2）**：产物只有 `GET /v1/artifacts/{artifact_id}/content` 一个入口，Bearer 鉴权 + 租户/归属校验通过后才写第一个字节，跨租户与不存在同为 404 `artifact.not_found`，过期 410 `artifact.expired`；不签发预签名 URL，因此没有「链接泄露即长期可读」的窗口。产物路径由服务端签发的三段 ID 组成（`<tenant>/<job>/<artifact>`），调用方无法影响磁盘位置。
+- **共享令牌（M2）**：视图共享令牌只解锁该视图的**可见性与配置**，不放宽记录与字段权限——`GET /v1/shared/views/{token}/records` 仍要求登录（无匿名读），记录权限与行谓词仍按调用者身份判定；令牌只存哈希，明文仅在创建响应出现一次；撤销即时生效（写库 + 授权缓存失效），失效/撤销/过期统一 403 `view.share_token_invalid`。
+- **管理动作（M2）**：`POST /v1/admin/search:reindex` 要求 `platform_admin` 作用域并写 `search.reindex` 审计；导入/导出/恢复/共享/reindex 全部登记进审计注册表并与业务同事务写入。
+- **搜索面（M2）**：搜索只覆盖调用者可读的文本字段与行谓词内的行，显式指定不可读字段 403 `field.forbidden`；索引只从渲染文本派生，不接受客户端构造的词条。
 
 ## 部署加固清单
 
-1. 替换 `docker-compose.yml`/`.env.example` 中的全部默认密钥，使用随机生成值。
+1. 替换 `docker-compose.yml`/`.env.example` 中的全部默认密钥，使用随机生成值。`ARTIFACT_DIR` 指向持久卷并纳入备份，目录权限只给运行用户（产物是可下载的业务数据）。
 2. TLS 在反向代理终止（本服务只监听 HTTP）；限制 `/v1` 的管理面来源。
 3. 数据库账号最小权限：应用账号与迁移账号分离，禁用超级用户。
 4. 定期备份（`pg_dump`），并验证恢复；审计保留期按合规要求配置。
@@ -29,6 +34,8 @@
 ## 已知非目标/边界
 
 - 未实现 OIDC（M5）；当前只有本地账号。
+- 视图共享令牌不是匿名公开链接：拿不到登录态就无法读取，产品上「分享给外部」仍需账号（见 [docs/views.md](docs/views.md)）。
+- 产物在本机磁盘上，磁盘加密与备份加密由部署方负责；本服务不做二次加密（见 [docs/deployment.md](docs/deployment.md)）。
 - 无内置 WAF、无 IP 白名单、无字段级加密（数据靠 PostgreSQL 与磁盘加密）。
-- 审计导出只有同步 CSV；导出文件由调用方负责保管。
+- 审计导出有同步 CSV 与异步任务两种形态（M2 起）；导出文件由调用方负责保管，产物 7 天后过期。
 - 详见 [docs/m1-acceptance.md](docs/m1-acceptance.md) 的“已知限制”。
