@@ -540,8 +540,8 @@ gantt
 
 ### F-VEW-007 视图配置协同
 - 里程碑：M2
-- 行为：视图配置走**独立版本空间**：`PATCH /v1/views/{view_id}`、`PATCH /v1/views/{view_id}/form`、`DELETE /v1/views/{view_id}` 提交后广播 `view_op{view_id, table_id, version, config, actor_id, at}` 或 `view_deleted{view_id, table_id, version, actor_id, at}`；载荷是**整份**配置（含表单、分组、字段列表），不是增量。版本由 `views.version` 唯一裁决：PATCH 的 `version` 不匹配返回 409 `view.version_conflict` 且不广播，不存在静默覆盖。视图事件**不占表 `seq`**：不写 `operations`、不推进表序号、不进入记录 `resume` 游标；只投递给提交时可见性快照内对该视图有 `view:read` 的订阅者。补齐语义是**快照一致**：服务端不重放视图事件，客户端重连后拉 `GET /v1/views/{view_id}` 覆盖本地；视图帧可丢弃，丢弃不影响记录实时性。
-- 验收：Given 两人同时改同一视图，Then 后到者 409 `view.version_conflict` 且不广播、配置不被静默覆盖；Given 断线后重连，Then 以拉取视图详情为准（快照一致），记录 `seq` 不因视图事件推进；Given 订阅者失去该视图可见性，Then 收不到视图帧；Given 成功更新，Then 审计 `view.update` 记录前后配置差异。
+- 行为：视图配置走**独立版本空间**：`PATCH /v1/views/{view_id}`、`PATCH /v1/views/{view_id}/form`、`DELETE /v1/views/{view_id}` 提交后广播 `view_op{view_id, table_id, version, config, actor_id, at}` 或 `view_deleted{view_id, table_id, version, actor_id, at}`；载荷是**整份**配置（含表单、分组、字段列表），不是增量。版本由 `views.version` 唯一裁决：PATCH 的 `version` 不匹配返回 409 `view.version_conflict` 且不广播，不存在静默覆盖。视图事件**不占表 `seq`**：不写 `operations`、不推进表序号、不进入记录 `resume` 游标；只投递给提交时可见性快照内对该视图有 `view:read` 的订阅者。补齐语义是**快照一致**：服务端不重放视图事件，客户端重连后拉 `GET /v1/views/{view_id}` 覆盖本地；视图帧可丢弃，丢弃不影响记录实时性。配置消费侧显式处理跨通道引用并降级：引用已删字段 → 该小节忽略并在 `warnings` 说明；引用已删主体 → `restricted` 退化为**创建者与存活主体仍可见、其余不可见**（删除 A 组不连带撤销 B 组），同样写 `warnings`。降级说明随视图本身返回：`GET|PATCH /v1/views/{view_id}` 的响应带 `warnings[]`（无降级时不出现），与按视图取数同源。
+- 验收：Given 两人同时改同一视图，Then 后到者 409 `view.version_conflict` 且不广播、配置不被静默覆盖；Given 视图的白名单主体被删除，Then 视图对创建者与存活主体仍可见、对其他人不可见（不退化成 public），`GET /v1/views/{view_id}` 的 `warnings` 指出被删主体；Given 视图引用已删字段，Then `GET|PATCH /v1/views/{view_id}` 与按视图取数返回同一批 `warnings`；Given 断线后重连，Then 以拉取视图详情为准（快照一致），记录 `seq` 不因视图事件推进；Given 订阅者失去该视图可见性，Then 收不到视图帧；Given 成功更新，Then 审计 `view.update` 记录前后配置差异。
 - API：WebSocket `view_op` / `view_deleted`｜数据：`views`（`version`、`config`）｜权限：`view:manage`（写入）/ `view:read`（投递）
 
 ### F-VEW-008 表单视图配置
@@ -655,7 +655,8 @@ gantt
 ### F-IOF-002 导出（CSV / JSON）
 - 里程碑：M2
 - 行为：按视图或筛选条件（`view_id` 与 `filter` 互斥）导出当前用户可见字段与行，格式 `csv`/`json`/`xlsx`；导出走异步任务，提交前先解析并探测一行，非法 filter/format 与不可读字段在请求线程内返回 4xx、不建任务；产物由统一产物端点 `GET /v1/artifacts/{artifact_id}/content` 流式下载（不经签名 URL），产物保留 7 天，过期后下载返回 410 `artifact.expired`，任务详情仍可查但 `download_url` 为空。导出保留存储形态（关联是目标记录 ID，人员是用户 ID，选项是选项 ID），行谓词与字段裁剪全部施加。
-- 验收：Given 导出 10 万行，Then 任务状态与进度可查询且不阻塞其他请求；Given 用户对某字段无读权限，Then 导出文件中不含该列；Given 同时传 `view_id` 与 `filter`，Then 422 `validation.invalid` 且不建任务；Given 产物超过 7 天，Then 下载 410 `artifact.expired`。
+- 行为（续）：导出写自己的业务审计 `export.submit`/`export.succeed`/`export.fail`/`export.expire`（资源类型 `export`，资源 id 是任务 id），与任务基座的 `job.*` 并存：提交记表/格式/视图/选中字段数与筛选，成功记行数与产物 id，失败只记错误码不记消息，产物 7 天过期由维护扫描记一条 `export.expire`。字段投影与按视图取数共用同一字段裁剪出口（`views.EffectiveRead`），导出不另写一套 mask。
+- 验收：Given 导出 10 万行，Then 任务状态与进度可查询且不阻塞其他请求；Given 一次成功导出，Then 审计里有且仅有一条 `export.submit` 与一条 `export.succeed`，产物过期后再有一条 `export.expire`；Given 导出因权限失败，Then 审计记 `export.fail` 且摘要只含错误码；Given 用户对某字段无读权限，Then 导出文件中不含该列；Given 同时传 `view_id` 与 `filter`，Then 422 `validation.invalid` 且不建任务；Given 产物超过 7 天，Then 下载 410 `artifact.expired`。
 - API：`POST /v1/tables/{table_id}/exports`、`GET /v1/tables/{table_id}/exports`、`GET /v1/exports/{export_id}`、`GET /v1/artifacts/{artifact_id}/content`｜数据：`jobs`（`type=export`）、`job_artifacts`｜权限：`record:read`（视图导出另需 `view:read`）
 
 ### F-IOF-003 Excel（xlsx）导入导出
@@ -678,7 +679,7 @@ gantt
 
 ### F-IOF-006 导入导出任务管理
 - 里程碑：M2
-- 行为：导入、导出、审计异步导出、表级恢复与搜索重建共用同一任务基座（`jobs` + `job_artifacts` + 带租约的 worker 池 + 本地 `ARTIFACT_DIR`）。状态机 `pending → running → succeeded/failed/cancelled`，外加 `pending → expired`（维护扫描）；终态是最终状态、不回 pending，非法迁移在 Go 与 SQL 两侧同时拒绝。取消排队任务立即 `cancelled`；取消运行中任务只登记请求，由 handler 在检查点退出并回滚自己的事务（导入整体回滚、导出删除本次产物），事务提交后才落 `cancelled`，不在本进程执行的任务返回 409 `job.not_cancellable`。重试只对 `failed` 且 `attempt < max_attempts` 生效，生成**新任务**（原记录保持 `failed`），否则 409 `job.not_retryable`。产物 7 天过期：保留行、删除字节，下载 410 `artifact.expired`，未知或跨租户 404 `artifact.not_found`；终态任务记录 30 天后清理。worker 默认 2 个、单租户并发 1。
+- 行为：导入、导出、审计异步导出、表级恢复与搜索重建共用同一任务基座（`jobs` + `job_artifacts` + 带租约的 worker 池 + 本地 `ARTIFACT_DIR`）。状态机 `pending → running → succeeded/failed/cancelled`，外加 `pending → expired`（维护扫描）；终态是最终状态、不回 pending，非法迁移在 Go 与 SQL 两侧同时拒绝。取消排队任务立即 `cancelled`；取消运行中任务只登记请求，由 handler 在检查点退出并回滚自己的事务（导入整体回滚、导出删除本次产物），事务提交后才落 `cancelled`，不在本进程执行的任务返回 409 `job.not_cancellable`。重试只对 `failed` 且 `attempt < max_attempts` 生效，生成**新任务**（原记录保持 `failed`），否则 409 `job.not_retryable`。产物 7 天过期：保留行、删除字节，下载 410 `artifact.expired`，未知或跨租户 404 `artifact.not_found`；终态任务记录 30 天后清理。维护扫描产生的两个终态原因由 `GET /v1/jobs/{job_id}` 的 `error.code` 暴露：排队超 30 天被置 `expired` 的任务是 `job.expired`，worker 停止续租被回收后置 `failed` 的任务是 `job.lease_expired`。导入与导出各自写 `import.*` 与 `export.*` 业务审计（见 F-IOF-002），与 `job.*` 并存。worker 默认 2 个、单租户并发 1。
 - 验收：Given 取消运行中的导入，Then 事务整体回滚、任务 `cancelled`、库里没有部分行；Given 取消运行中的导出，Then 本次尝试的产物（行与文件）被删除并写 `job.cancel` 审计；Given 对终态任务取消或重试，Then 409 `job.not_cancellable` / `job.not_retryable`；Given 产物过期，Then 410 `artifact.expired`，未知或跨租户 404 `artifact.not_found`；Given worker 崩溃留下 `running`，Then 租约到期后由维护扫描回收（重排或 `failed`），业务数据以事务提交为准。
 - API：`GET /v1/tables/{table_id}/imports`、`GET /v1/tables/{table_id}/exports`、`GET /v1/jobs/{job_id}`、`POST /v1/jobs/{job_id}/cancel`、`POST /v1/jobs/{job_id}/retry`、`GET /v1/artifacts/{artifact_id}/content`｜数据：`jobs`、`job_artifacts`｜权限：`record:read` / `record:create`
 

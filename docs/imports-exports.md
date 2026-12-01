@@ -82,6 +82,25 @@
 - 运行期错误（例如提交后调用者失去表权限）以 `error.code` 记录在任务上，导出永远不会
   「降级成导出全部」。
 
+## 5.1 导出审计（`export.*`）
+
+导出既走任务基座（`job.submit`/`job.succeed`/`job.fail`），也写自己的四条业务审计，
+与 `job.*` 并存：任务事件回答「任务怎么样」，`export.*` 回答「导出了什么」。
+
+| 动作 | 时机 | 摘要（白名单） |
+|---|---|---|
+| `export.submit` | 请求已授权且任务已创建 | `table_id`、`format`、`view_id`、`fields`（选中字段数）、`filter` |
+| `export.succeed` | 产物写盘完成 | `table_id`、`format`、`rows`、`artifact_id`、`byte_size` |
+| `export.fail` | worker 拒绝或失败 | `table_id`、`format`、`error`（**只记错误码**，消息可能引用单元格值） |
+| `export.expire` | 产物 7 天过期被维护扫描关闭下载窗口 | `job_id`、`artifact_id`、`byte_size` |
+
+- 资源类型是 `export`，资源 id 是任务 id；四条动作都允许无租户事件（worker 与维护扫描没有
+  请求上下文）。
+- 审计异步导出（§6）是审计日志的导出，因此同样写 `export.submit`/`export.succeed`/
+  `export.fail`；它另有 `audit.export` 记过滤条件与产出大小。
+- 时间点：`export.submit` 在提交请求内写入（任务已存在，写失败只记日志，不回滚已完成的任务
+  提交）；`export.succeed`/`export.fail` 由 worker 在本次 attempt 结束时写入。
+
 ## 6. 审计异步导出
 
 平台/租户管理员导出审计日志有两条路：同步 `GET /v1/admin/audit/export`（10 万行 / 64 MB
