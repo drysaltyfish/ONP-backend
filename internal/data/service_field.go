@@ -10,6 +10,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/jackc/pgx/v5"
@@ -202,9 +203,6 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 			if len(result.Conflicts) > 0 {
 				return errConversionFailed(fieldID, string(current.Type), string(target.Type), result.Conflicts)
 			}
-			if err := rewriteValues(ctx, tx, current.ID, result); err != nil {
-				return err
-			}
 			target.Options = result.Options
 			if (target.Type == fieldtype.SingleSelect || target.Type == fieldtype.MultiSelect) && len(result.Options) == 0 {
 				return errValidation("a select field needs at least one option", []map[string]any{
@@ -350,14 +348,14 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 		}
 		archived, archiveID, purgeAfter, archErr := archivedFieldByFieldID(ctx, tx, sub.TenantID, tableID, fieldID)
 		if errors.Is(archErr, pgx.ErrNoRows) {
-			return errNotFound("field")
+			return errs.NotFound("field")
 		}
 		archived, archErr = db.One("field", archived, archErr)
 		if archErr != nil {
 			return archErr
 		}
 		if s.now().After(purgeAfter) {
-			return errNotFound("field")
+			return errs.NotFound("field")
 		}
 		existing, existingErr := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
 		if existingErr == nil {

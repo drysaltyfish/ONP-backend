@@ -1,9 +1,28 @@
+# golangci-lint v1 configuration. The version is pinned in CI
+# (.github/workflows/ci.yml, spec D13); moving to v2 rewrites this file and is
+# its own ticket.
 run:
   timeout: 5m
 
 linters:
   disable-all: true
   enable:
+    # Type-aware correctness and dead code: the three the gate already had.
     - govet
     - ineffassign
     - unused
+    # Silent failures: an error returned and dropped is the defect class the
+    # review kept finding by hand (ignored writes, dropped rollbacks).
+    - errcheck
+    # Wrapped-error misuse: comparisons and formatting that lose the cause.
+    - errorlint
+    # The rest of staticcheck: deprecated APIs, unreachable code, simplifications.
+    - staticcheck
+
+issues:
+  exclude-rules:
+    # Test code deliberately ignores errors on cleanup paths (defer Close) and
+    # reports them through t.Fatalf; errcheck there is noise, not a finding.
+    - path: _test\.go
+      linters:
+        - errcheck

@@ -354,7 +354,7 @@ func listJobs(ctx context.Context, q db.Querier, filter Filter) ([]Job, int, err
 	clause := strings.Join(where, " AND ")
 	var total int
 	countErr := q.QueryRow(ctx, "SELECT count(*) FROM jobs WHERE "+clause, args...).Scan(&total)
-	if _, err := db.One("job", total, countErr); err != nil {
+	if err := db.Classify(countErr); err != nil {
 		return nil, 0, err
 	}
 	pageArgs := append(append([]any(nil), args...), filter.Limit, filter.Offset)
@@ -366,7 +366,7 @@ func listJobs(ctx context.Context, q db.Querier, filter Filter) ([]Job, int, err
 	}
 	defer rows.Close()
 	items, err := db.Collect(rows, scanJobRows)
-	if _, err := db.One("job", items, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return nil, 0, err
 	}
 	if items == nil {
@@ -404,7 +404,7 @@ func artifactURLs(ctx context.Context, q db.Querier, ids []string) (map[string]s
 		err := rows.Scan(&ref.jobID, &ref.artifactID)
 		return ref, err
 	})
-	if _, err := db.One("artifact", found, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return nil, err
 	}
 	for _, ref := range found {

@@ -145,7 +145,7 @@ gantt
 | 请求体 | `request.unsupported_media_type` | 415 |
 | 限额（配额） | `limit.app_count_exceeded`、`limit.record_count_exceeded` | 409 |
 | 限额（体积） | `limit.import_file_exceeded` | 413 |
-| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large`、`limit.mention_count_exceeded` | 422 |
+| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.convert_rows_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large`、`limit.mention_count_exceeded` | 422 |
 | 限额（速率） | `limit.rate_exceeded` | 429 |
 | 功能开关 | `feature.disabled`（F-PLT-003 的开关关闭时） | 501 |
 | 任务终态 | `job.cancelled`、`job.failed`、`job.handler_unavailable` | 非 HTTP 码：任务行终态的 `job.error.code`（`GET /v1/jobs/{job_id}`） |
@@ -226,6 +226,8 @@ gantt
 | 单条评论提及主体数 | 50 个（`limit.mentions_per_comment`；群组按展开成员各计一个；超限 422 `limit.mention_count_exceeded`） |
 | 单次导入文件 | 50 MiB（`limit.import_file_bytes`） |
 | 单次导入数据行 | 100,000 行（`limit.import_rows`） |
+| 单次类型转换数据行 | 100,000 行（`limit.convert_rows`；超限 422 `limit.convert_rows_exceeded`，提示改走异步任务） |
+| 单次转换批大小 | 1,000 行（`limit.convert_batch`；按主键游标分批读写，内存上界是批大小而不是整表） |
 | 单次表级恢复记录 | 10,000 条（常量 `records.RestoreRecordLimit`，不可热更、不可按租户覆盖） |
 | 搜索返回 | 100 条（默认 20，不翻页） |
 | 单租户请求速率 | 100 req/s（用户级 20 req/s） |

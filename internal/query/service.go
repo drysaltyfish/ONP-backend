@@ -10,6 +10,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/records"
 )
 
@@ -105,7 +106,7 @@ func (s *Service) selection(cat *catalog, fields []string) (map[string]struct{},
 	if len(forbidden) > 0 {
 		// No partial result: the whole request is refused.
 		sort.Strings(forbidden)
-		return nil, errFieldForbidden(forbidden)
+		return nil, policy.FieldForbidden(forbidden)
 	}
 	if len(selected) == 0 {
 		return nil, nil

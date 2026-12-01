@@ -52,11 +52,20 @@ AST 为 `and`/`or`/`not` 组合，叶子是 `{field, op, value}`；深度 ≤ 5�
 - 单选/多选接受选项 ID 或名称，统一为 ID。
 - 人员 `has_member` 同时覆盖单值字符串与数组两种存储形态。
 - `is_empty` 覆盖键缺失、`null`、空串、空数组；`is_not_empty` 是补集。
-- 比较算子对“键缺失/`null`”不匹配（SQL NULL 语义，与 07 的进程内解释器一致）。`NOT` 的子表达式在编译时 `COALESCE(..., false)`，使否定是真正的补集；`AND`/`OR` 不加包裹，从而保留索引可用的列表达式。
+- 比较算子对“键缺失/`null`”不匹配（SQL NULL 语义）；空串是值，照常参与比较。`NOT` 的子表达式在编译时 `COALESCE(..., false)`，使否定是真正的补集；`AND`/`OR` 不加包裹，从而保留索引可用的列表达式。
+- **一处语义、两个 adapter**：算子“是否接受、如何判定、比较值如何规范化”只在
+  `internal/records/predicate.go` 的语义表里写一次（`records.Resolve` /
+  `records.NormalizeOperand` / `records.MatchCell`）。读路径的 SQL 编译器
+  （`internal/query/predicate.go`）与写路径的进程内解释器各实现表里的 primitive，
+  不各自维护算子分支；新增算子若复用已有 primitive，只改语义表一行与字段类型的算子矩阵。
+  差分用例 `internal/query/predicate_parity_test.go` 按注册表的算子矩阵逐一比对两侧结果，
+  漏实现或某侧更宽都会红。
 
 编译输出是参数化 SQL 片段 + 参数数组：值永远走占位符；字段 ID 经 ULID 格式校验后作为 `data->'<id>'` 的 JSON 路径字面量出现（标识符只来自已校验的字段定义）。
 
 行谓词来自 03 的 `Description.RowPredicate`，以 AND 叠加在调用方筛选之上；谓词引用不可读字段仍参与编译（否则范围会被放宽），谓词无法求值时按“无行命中”处理并记一条 warning（与写路径一致，宁可拒绝不放宽）。
+
+空对象与 `nil` 同义：`records.RowPredicate.Restricts()` 为假表示“不设限”，**不是**“全放行”。授权层若要表达“没有可读角色”，必须自己拒绝这次读取，不能下发一个空谓词——读写两条路径都会把空谓词当成一条不存在的边界。
 
 ## 排序与分页
 
@@ -109,7 +118,8 @@ type Snapshot struct { TableID string; Seq int64; Items []records.Record; Total 
 ### 结果装饰器（11）
 
 字段类型需要在响应里给出"读取形态"时（11 的 link 把存储 ID 变成 `{id,label,dangling}`），
-用 `query.Deps.Decorator`（或 `SetDecorator`）注入一个后置装饰器：
+用 `query.Deps.Decorator` 注入（生产装配直接给构造输入；`SetDecorator` 只保留给语句计数用例替换
+querier）。搜索接缝 `query.Deps.Searcher` 同样是无环构造输入（票 08）。
 
 ```go
 type ResultDecorator interface {
@@ -194,6 +204,8 @@ if err != nil { return err }
   与 07 的「数字单元格存 JSON 字符串」不同——聚合值是计算结果，不参与写回。无值时为 `null`。
 - `group_by` 最多 2 个字段，白名单为文本、单选、多选、日期、复选框、人员、关联；
   数字、自动编号、创建/更新人与 lookup/formula 返回 422 `validation.aggregate_not_supported`。
+  白名单只有一个来源 `query.GroupableType`：聚合、分组取数排序与视图保存时的分组校验
+  （F-VEW-003）都引用它，新增一种可分组类型只改这一处。
 - 分组键取**存储值整体**：多选/多值人员/双向关联按数组分组，`[]` 与 `[a]` 是不同桶；
   键缺失或为 `null` 的行单独成桶，`key` 里该字段映射到 `null`。桶按分组键升序（jsonb 全序）、空值最后。
 - 桶上限 1000：SQL 侧多取一行判定，超出返回前 1000 个桶并置 `truncated: true`，同时记一条

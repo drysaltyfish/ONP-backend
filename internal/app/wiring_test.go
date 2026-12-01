@@ -252,9 +252,6 @@ func TestAuthTenantWiring(t *testing.T) {
 		t.Fatalf("collab dial 2: %v", err)
 	}
 	defer c2.Close()
-	deadline := time.Now().Add(20 * time.Second)
-	_ = c1.SetReadDeadline(deadline)
-	_ = c2.SetReadDeadline(deadline)
 	hello1 := waitFrame(t, c1, "hello")
 	hello2 := waitFrame(t, c2, "hello")
 	if hello1["seq"] == nil || hello2["seq"] == nil {
@@ -301,6 +298,12 @@ func mustJSON(t *testing.T, v any) []byte {
 func waitFrame(t *testing.T, c *websocket.Conn, typ string) map[string]any {
 	t.Helper()
 	for {
+		// Arm the read deadline per frame (m2FrameBudget: base × GOMAXPROCS).
+		// One deadline at dial covered both connections and the whole op
+		// sequence — the same defect the milestone case hit at b521874.
+		if err := c.SetReadDeadline(time.Now().Add(m2FrameBudget(10 * time.Second))); err != nil {
+			t.Fatalf("arm read deadline: %v", err)
+		}
 		_, data, err := c.ReadMessage()
 		if err != nil {
 			t.Fatalf("read %s: %v", typ, err)

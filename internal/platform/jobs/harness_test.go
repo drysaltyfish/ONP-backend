@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -41,6 +42,16 @@ func newHarness(t *testing.T) *harness {
 	return &harness{t: t, stack: stack, tenant: stack.Seed().Tenant(), clk: clk, svc: stack.Runtime.Jobs, dir: dir}
 }
 
+// bareService assembles a second jobs framework on the same database that
+// registered no handler at all. Two rules need it: an unregistered type must
+// fail instead of waiting in the queue, and a cancel from a worker that owns no
+// attempt is a conflict. Both are assertions about the framework itself, not
+// about a slice, so the assembled application cannot provide the instance.
+func (h *harness) bareService() *jobs.Service {
+	// seam: 任务基座测试豁免（spec D13/R5）：装配会为每个任务类型注册 handler，断言「未注册类型必须失败」需要一个没有 handler 的框架实例。
+	return jobs.New(jobs.Deps{Pool: h.stack.Pool, Clock: h.clk, Audit: h.stack.Runtime.Audit, Dir: h.dir})
+}
+
 // ctx is a request-shaped context of the seeded tenant: the job services read
 // the tenant and the actor from it exactly like an HTTP handler does.
 func (h *harness) ctx() context.Context {
@@ -69,7 +80,7 @@ func (h *harness) submit(in jobs.SubmitInput) jobs.Job {
 // waitFor polls the job through the service until predicate holds.
 func (h *harness) waitFor(id string, predicate func(jobs.Job) bool) jobs.Job {
 	h.t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(waitBudget(15 * time.Second))
 	var last jobs.Job
 	for time.Now().Before(deadline) {
 		job, err := h.svc.Get(h.ctx(), id)
@@ -245,4 +256,25 @@ func (h *harness) artifactRows(id string) int {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// waitBudget sizes the window in which one job has to reach the state a test
+// asserts. Same rule as internal/collab's waitBudget: the default gate runs up
+// to GOMAXPROCS test binaries, each with its own PostgreSQL, so the wall clock
+// a job needs is set by that load. Test files cannot be imported across
+// packages, so the rule is spelled again here.
+// ONP_COLLAB_WAIT_TIMEOUT overrides it for a slower machine or a hand-picked -p.
+func waitBudget(base time.Duration) time.Duration {
+	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			panic("ONP_COLLAB_WAIT_TIMEOUT must be a positive duration, got " + raw)
+		}
+		return parsed
+	}
+	concurrency := runtime.GOMAXPROCS(0)
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	return base * time.Duration(concurrency)
 }
