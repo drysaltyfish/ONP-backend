@@ -14,7 +14,6 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/app"
 	"github.com/bitnp/onp-backend/internal/platform/config"
-	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/testutil"
 	"github.com/gorilla/websocket"
 )
@@ -46,13 +45,7 @@ func TestAuthTenantWiring(t *testing.T) {
 	if _, err := rt.Identity.Bootstrap(ctx, "admin", "admin@example.com", "password-12345"); err != nil {
 		t.Fatal(err)
 	}
-	srv := server.New(server.Deps{
-		Config: config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20}, Log: log, Pool: pool,
-		Authenticator:   rt.Authenticator,
-		PublicPaths:     rt.PublicPaths(),
-		Mount:           rt.Mount,
-		ExtraMiddleware: []func(http.Handler) http.Handler{rt.Config.RateLimit()},
-	})
+	srv := app.Serve(rt, config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20}, log, nil)
 	ts := httptest.NewServer(srv.Handler)
 	defer ts.Close()
 
