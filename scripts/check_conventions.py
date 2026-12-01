@@ -207,6 +207,13 @@ RAW_INTERNAL_ERROR_SOURCES = {
 # server-fault source must name itself (IO / Codec / Port) instead.
 INTERNAL_TOTAL_BUDGET = 55
 
+# A call site that invents the cause (errs.Internal(fmt.Errorf(...)) /
+# errs.Internal(errors.New(...))) names no source: the reason is fabricated
+# where the fault is classified, so it can be neither mapped to IO/Codec/Port
+# nor explained later. New code wraps an existing error or uses a named
+# constructor; the residual count only shrinks.
+INVENTED_INTERNAL_CAUSE_BUDGET = 38
+
 # db.One is the single-row read; list reads, counts and DML results go through
 # db.Classify, because a failed set read is not resource.not_found. The tell of
 # a value-free use is discarding the value, which is what the gate counts. The
@@ -234,6 +241,14 @@ def check_internal_error_constructors(prod):
         return
     print('ok   errs-internal-budget (allowed: %s; errs.Internal: %d <= %d; raw sites registered: %d)' % (
         counts, total, INTERNAL_TOTAL_BUDGET, len(raw)))
+    invented = hits(prod, r'errs\.Internal\((?:fmt\.Errorf|errors\.New)\(')
+    if len(invented) > INVENTED_INTERNAL_CAUSE_BUDGET:
+        fail('errs-internal-budget',
+             '%d errs.Internal(fmt.Errorf|errors.New) sites exceed the ratchet of %d; wrap the cause or use IO/Codec/Port'
+             % (len(invented), INVENTED_INTERNAL_CAUSE_BUDGET), invented)
+        return
+    print('ok   errs-internal-causes (%d <= %d invented causes; only down)' % (
+        len(invented), INVENTED_INTERNAL_CAUSE_BUDGET))
     for path, lineno, _ in raw:
         print('info errs-internal-raw (%s [ticket %s])' % (
             relative(path), RAW_INTERNAL_ERROR_SOURCES[relative(path)]))
