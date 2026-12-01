@@ -38,6 +38,25 @@ func (f *exportFile) Close() {
 	_ = os.Remove(name)
 }
 
+// writeExportRow appends one CSV record and flushes it. A failure here is the
+// temporary export file, not caller data, so it is an internal error.
+func writeExportRow(writer *csv.Writer, record []string) error {
+	if err := writer.Write(record); err != nil {
+		return errs.Internal(err)
+	}
+	writer.Flush()
+	return flushExport(writer)
+}
+
+// flushExport surfaces a buffered write failure that csv.Writer reports only
+// after Flush.
+func flushExport(writer *csv.Writer) error {
+	if err := writer.Error(); err != nil {
+		return errs.Internal(err)
+	}
+	return nil
+}
+
 type countingWriter struct {
 	w io.Writer
 	n int64
@@ -64,9 +83,9 @@ func (s *Service) prepareAuditExport(ctx context.Context, filter Filter, actor e
 	writer := csv.NewWriter(counter)
 	header := []string{"id", "tenant_id", "actor_id", "action", "resource_type",
 		"resource_id", "before", "after", "request_id", "at"}
-	if err := writer.Write(header); err != nil {
+	if err := writeExportRow(writer, header); err != nil {
 		cleanup()
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 
 	where, args := auditWhere(filter, nil)
@@ -103,14 +122,9 @@ func (s *Service) prepareAuditExport(ctx context.Context, filter Filter, actor e
 		for i := range record {
 			record[i] = guardFormula(record[i])
 		}
-		if err := writer.Write(record); err != nil {
+		if err := writeExportRow(writer, record); err != nil {
 			cleanup()
-			return nil, errs.Internal(err)
-		}
-		writer.Flush()
-		if err := writer.Error(); err != nil {
-			cleanup()
-			return nil, errs.Internal(err)
+			return nil, err
 		}
 		if counter.n > s.exportMaxBytes {
 			cleanup()
@@ -121,10 +135,9 @@ func (s *Service) prepareAuditExport(ctx context.Context, filter Filter, actor e
 		cleanup()
 		return nil, err
 	}
-	writer.Flush()
-	if err := writer.Error(); err != nil {
+	if err := flushExport(writer); err != nil {
 		cleanup()
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 
 	out.Rows = rowsWritten
