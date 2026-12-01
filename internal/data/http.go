@@ -37,15 +37,6 @@ func (s *Service) Routes() []httpx.Route {
 	}
 }
 
-// pageOf returns the slice window an offset request selects. The items-only
-// lists report no total, so the window is clamped to the list bounds: an
-// offset past the end is an empty page rather than an error.
-func pageOf[T any](items []T, p pagination.OffsetRequest) []T {
-	start := min(p.Offset, len(items))
-	end := min(start+p.Limit, len(items))
-	return items[start:end]
-}
-
 // pageLimits returns the page cap provider of the configuration service.
 func (s *Service) pageLimits() pagination.LimitProvider {
 	if s.config == nil {
