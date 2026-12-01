@@ -18,11 +18,13 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/views"
@@ -57,6 +59,17 @@ type JobRunner interface {
 	Register(kind jobs.Kind, handler jobs.Handler)
 }
 
+// ImportWriter is the record write seam of the import half: the write scope the
+// header mapping is resolved against, and the two bulk entries the job runs.
+// *records.Service implements it, so an import inherits the single write path
+// (validation, unique values, row predicate, sequence allocation) instead of
+// owning a second one.
+type ImportWriter interface {
+	WriteScope(ctx context.Context, tableID string) (records.WriteScope, error)
+	BulkCreate(ctx context.Context, tableID string, in records.BulkCreateInput) (records.BulkCreateResult, error)
+	BulkValidate(ctx context.Context, tableID string, in records.BulkValidateInput) (records.BulkValidateResult, error)
+}
+
 // Deps is the composition input of the export slice.
 type Deps struct {
 	Pool *pgxpool.Pool
@@ -74,6 +87,18 @@ type Deps struct {
 	Jobs JobRunner
 	// Limits supplies limit.page_size, which bounds one export batch.
 	Limits pagination.LimitProvider
+	// Imports is the record write path of the import half. A nil value keeps the
+	// export endpoints usable and makes an import submission fail.
+	Imports ImportWriter
+	// Config supplies limit.import_file_bytes and limit.import_rows, which the
+	// upload handler reads per request so both are hot-updatable.
+	Config *configsvc.Service
+	// Audit receives the import events that have no business transaction to
+	// join (submit, fail, cancel and a dry run).
+	Audit ports.AuditSink
+	// Dir is the artifact root; the staged uploads live under its staging/
+	// directory. Empty falls back to jobs.ArtifactDir(Dir).
+	Dir string
 }
 
 // Service is the export slice.
@@ -83,10 +108,14 @@ type Service struct {
 	clock   clock.Clock
 	ids     idgen.Generator
 	records ReadScopeReader
+	imports ImportWriter
 	query   PageReader
 	views   ViewReader
 	jobs    JobRunner
 	limits  pagination.LimitProvider
+	config  *configsvc.Service
+	auditor ports.Auditor
+	dir     string
 }
 
 // New builds the export service and registers its job handler. A nil job
@@ -99,13 +128,17 @@ func New(d Deps) *Service {
 	}
 	s := &Service{
 		pool: d.Pool, log: log, clock: clock.Or(d.Clock), ids: idgen.Or(d.IDs),
-		records: d.Records, query: d.Query, views: d.Views, jobs: d.Jobs, limits: d.Limits,
+		records: d.Records, imports: d.Imports, query: d.Query, views: d.Views,
+		jobs: d.Jobs, limits: d.Limits, config: d.Config,
+		auditor: ports.NewAuditor(ports.AuditOr(d.Audit, log), clock.Or(d.Clock), log),
+		dir:     jobs.ArtifactDir(d.Dir),
 	}
 	if d.Jobs != nil {
-		// The handler is registered here, not by the composition root: the
+		// The handlers are registered here, not by the composition root: the
 		// endpoint and the worker are one capability, and a process that mounts
-		// the endpoint without the handler only accepts jobs it can never run.
+		// an endpoint without its handler only accepts jobs it can never run.
 		d.Jobs.Register(jobs.KindExport, s.runExport)
+		d.Jobs.Register(jobs.KindImport, s.runImport)
 	}
 	return s
 }
@@ -117,5 +150,9 @@ func (s *Service) Routes() []httpx.Route {
 		httpx.Post("/tables/{table_id}/exports", httpx.Endpoint(s.handleSubmit)),
 		httpx.Get("/tables/{table_id}/exports", httpx.Endpoint(s.handleList)),
 		httpx.Get("/exports/{export_id}", httpx.Endpoint(s.handleGet)),
+
+		httpx.Get("/tables/{table_id}/imports", httpx.Endpoint(s.handleImportList)),
+		httpx.Post("/tables/{table_id}/imports", s.handleImportSubmit).Multipart(ProtocolMaxUploadBytes),
+		httpx.Get("/imports/{import_id}", httpx.Endpoint(s.handleImportGet)),
 	}
 }

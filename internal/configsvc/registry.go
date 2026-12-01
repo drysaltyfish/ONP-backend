@@ -54,6 +54,11 @@ const (
 	// other limit keys.
 	KeyImportFileBytes = "limit.import_file_bytes"
 
+	// KeyImportRows caps the data rows of one import. The import slice reads it
+	// when it counts the staged file, so an oversized file is a 422 of the
+	// upload rather than a failed job.
+	KeyImportRows = "limit.import_rows"
+
 	// KeyJobsWorkers and KeyJobsTenantConcurrency are the two worker knobs of
 	// the job framework. Their names are owned by that package.
 	KeyJobsWorkers           = jobs.KeyWorkers
@@ -130,6 +135,7 @@ func NewRegistry() *Registry {
 		limit(KeyResumeMaxOps, 10_000, 10_000_000),
 		limit(KeyRetentionHours, 168, 8_760),
 		limit(KeyImportFileBytes, 50*1024*1024, 1024*1024*1024),
+		limit(KeyImportRows, 100_000, 1_000_000),
 		count(KeyJobsWorkers, jobs.DefaultWorkers, 1, 64, false),
 		count(KeyJobsTenantConcurrency, jobs.DefaultTenantConcurrency, 1, 64, false),
 		{Key: KeyAuditRetentionDays, Type: TypeInt, Default: int64(180), Min: 1, Max: 3_650},

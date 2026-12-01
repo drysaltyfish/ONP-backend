@@ -31,6 +31,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/testutil"
+	"github.com/bitnp/onp-backend/internal/views"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -104,6 +105,7 @@ type harness struct {
 	config   *configsvc.Service
 	collab   *collab.Service
 	identity *identity.Service
+	views    *views.Service
 	signer   *identity.Signer
 	alert    *recordingAlert
 	bs       *httptest.Server
@@ -160,10 +162,15 @@ func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harne
 	ident := identity.New(identity.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Signer: signer,
 	})
+	// seam: 视图配置协同（spec D2.9）：view_op 广播与可见性过滤需要真实 views 服务，Stack 不暴露 collab 接缝
+	viewsSvc := views.New(views.Deps{
+		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
+		Policy: policySvc, Config: cfg, Records: querySvc,
+	})
 	h := &harness{
 		t: t, pool: pool, clk: clk, ids: ids, log: log, audit: auditSvc, policy: policySvc,
 		data: dataSvc, records: recordsSvc, query: querySvc, config: cfg,
-		identity: ident, signer: signer, alert: alert, logs: logBuf,
+		identity: ident, signer: signer, alert: alert, logs: logBuf, views: viewsSvc,
 	}
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	cs := collab.New(collab.Deps{
@@ -180,12 +187,37 @@ func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harne
 	})
 	h.collab = cs
 	recordsSvc.SetPublisher(cs)
+	// The composition root wires the view configuration channel; this harness
+	// repeats that seam because it assembles the slices itself (ticket 12).
+	cs.SetViewAccess(func(ctx context.Context, tenantID, userID string, ev collab.ViewEvent) bool {
+		return viewsSvc.CanReceiveView(ctx, tenantID, userID, ev.TableID, ev.ViewID, views.Audience{
+			Visibility: views.Visibility(ev.Audience.Visibility), CreatedBy: ev.Audience.CreatedBy,
+			Users: ev.Audience.Users, Groups: ev.Audience.Groups,
+		})
+	})
+	viewsSvc.SetEventSink(harnessViewSink{collab: cs})
 	h.bs = httptest.NewServer(h.router())
 	t.Cleanup(func() {
 		h.bs.Close()
 		cs.Close()
 	})
 	return h
+}
+
+// harnessViewSink is the composition-root adapter of the view configuration
+// channel (ticket 12): the harness assembles the slices itself, so it repeats
+// the adapter internal/app installs for the production graph.
+type harnessViewSink struct{ collab *collab.Service }
+
+func (s harnessViewSink) PublishViewEvent(ctx context.Context, ev views.ViewEvent) error {
+	return s.collab.PublishViewEvent(ctx, collab.ViewEvent{
+		Kind: string(ev.Kind), ViewID: ev.ViewID, TableID: ev.TableID,
+		Version: ev.Version, Config: ev.Config, ActorID: ev.ActorID, At: ev.At,
+		Audience: collab.ViewAudience{
+			Visibility: string(ev.Audience.Visibility), CreatedBy: ev.Audience.CreatedBy,
+			Users: ev.Audience.Users, Groups: ev.Audience.Groups,
+		},
+	})
 }
 
 // setLimits installs an injected limits snapshot for new connections.
@@ -200,6 +232,7 @@ func (h *harness) router() http.Handler {
 		v1.Use(h.authMiddleware())
 		httpx.Mount(v1, h.data.Routes())
 		httpx.Mount(v1, h.records.Routes())
+		httpx.Mount(v1, h.views.Routes())
 		httpx.Mount(v1, h.collab.Routes())
 	})
 	return r

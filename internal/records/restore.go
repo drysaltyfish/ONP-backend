@@ -228,7 +228,7 @@ func (s *Service) RecordRestore(ctx context.Context, recordID string, in Restore
 		out.Changed = len(changed)
 		out.Warnings = warnings
 		if len(changed) > 0 {
-			sess.restore = &TableChangedEvent{
+			sess.summary = &TableChangedEvent{
 				TableID: sess.table.ID, Reason: RestoreReason, RecordsChanged: 1,
 				ActorID: sess.sub.UserID, At: sess.now,
 			}
@@ -457,7 +457,7 @@ func (sess *writeSession) restoreAll(ctx context.Context, point restorePoint, in
 		}
 	}
 	if result.RecordsChanged > 0 {
-		sess.restore = &TableChangedEvent{
+		sess.summary = &TableChangedEvent{
 			TableID: sess.table.ID, Reason: RestoreReason,
 			RecordsChanged: result.RecordsChanged, ActorID: sess.sub.UserID, At: sess.now,
 		}

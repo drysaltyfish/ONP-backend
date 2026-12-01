@@ -89,8 +89,10 @@ type Runtime struct {
 	// record write path, the readiness gate of the search endpoint and the
 	// rebuild job. Its handler is registered on Jobs like every other slice.
 	Search *search.Service
-	// IO is the export slice: its handler is registered on Jobs, so the worker
-	// pool and the export endpoints are always wired together.
+	// IO is the data in/out slice: the export pipeline and the CSV import
+	// (upload, dry-run report, single-transaction write). Both handlers are
+	// registered on Jobs, so the worker pool and the endpoints are always wired
+	// together.
 	IO *io.Service
 	// AuditExport is the asynchronous audit export endpoint; it shares the task
 	// framework and the audit slice's filter.
@@ -258,6 +260,9 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Auth: ident.Authenticator(), Alert: auditSvc,
 	})
 	recordsSvc.SetPublisher(collabSvc)
+	// The view configuration channel reuses the same connection with its own
+	// version space; the two slices only meet here (ticket 12).
+	wireViewCollab(viewsSvc, collabSvc)
 
 	// The job framework only needs the audit sink and the limits provider: the
 	// feature slices register their handlers on it after Build.
@@ -265,13 +270,16 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
 		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
 	})
-	// The export slice registers its own job handler and reads through the same
-	// pipeline the record list uses; the asynchronous audit export is installed
-	// on the task framework the same way.
+	// The data in/out slice registers both job handlers itself: the export reads
+	// through the same pipeline the record list uses, the import reuses the
+	// record write path (BulkCreate/BulkValidate) and owns only the upload
+	// transport, the header mapping and the report artifact. The asynchronous
+	// audit export is installed on the task framework the same way.
 	ioSvc := io.New(io.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids,
-		Records: recordsSvc, Query: querySvc, Views: viewsSvc,
+		Records: recordsSvc, Imports: recordsSvc, Query: querySvc, Views: viewsSvc,
 		Jobs: jobsSvc, Limits: cfgSvc.Limits(),
+		Config: cfgSvc, Audit: auditSvc, Dir: d.ArtifactDir,
 	})
 	auditExport := auditSvc.AsyncExport(jobsSvc)
 
