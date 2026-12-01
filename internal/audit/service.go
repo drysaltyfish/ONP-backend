@@ -23,7 +23,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -259,14 +258,17 @@ func (s *Service) retentionLoop(ctx context.Context) {
 	}
 }
 
-// Mount registers the audit and alert administration endpoints under /admin.
-// POST /admin/audit/exports stays unmounted until the M2 task framework;
-// the router therefore answers 404 for it.
-func (s *Service) Mount(r chi.Router) {
-	r.Get("/admin/audit", httpx.Endpoint(s.handleListAudit))
-	r.Get("/admin/audit/export", s.handleExportAudit)
-	r.Get("/admin/alerts", httpx.Endpoint(s.handleListAlerts))
-	r.Post("/admin/alerts/{alert_id}:ack", httpx.Endpoint(s.handleAckAlert))
+// Routes describes the audit and alert administration endpoints. The CSV
+// export is a bare http.HandlerFunc, so it carries no Endpoint adapter. POST
+// /admin/audit/exports stays unmounted until the M2 task framework; the router
+// therefore answers 404 for it.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Get("/admin/audit", httpx.Endpoint(s.handleListAudit)),
+		httpx.Get("/admin/audit/export", s.handleExportAudit),
+		httpx.Get("/admin/alerts", httpx.Endpoint(s.handleListAlerts)),
+		httpx.Post("/admin/alerts/{alert_id}:ack", httpx.Endpoint(s.handleAckAlert)),
+	}
 }
 
 func marshalSummary(value any) (json.RawMessage, error) {

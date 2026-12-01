@@ -8,21 +8,22 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/records"
-	"github.com/go-chi/chi/v5"
 )
 
-// Mount registers the view endpoints under /v1. Every route is a flattened
-// path so the root composition can mount several slices on the same prefixes.
-// The form and sharing endpoints of the OpenAPI document are deliberately not
-// mounted: M1 answers 404 for them.
-func (s *Service) Mount(r chi.Router) {
-	r.Get("/tables/{table_id}/views", httpx.Endpoint(s.handleList))
-	r.Post("/tables/{table_id}/views", httpx.Endpoint(s.handleCreate))
-	r.Get("/views/{view_id}", httpx.Endpoint(s.handleGet))
-	r.Patch("/views/{view_id}", httpx.Endpoint(s.handleUpdate))
-	r.Delete("/views/{view_id}", httpx.Endpoint(s.handleDelete))
-	r.Post("/views/{view_id}/duplicate", httpx.Endpoint(s.handleDuplicate))
-	r.Get("/views/{view_id}/records", httpx.Endpoint(s.handleRecords))
+// Routes describes the view endpoints. Every path is relative to the version
+// prefix, so several slices share the /tables prefix on the same router. The
+// form and sharing endpoints of the OpenAPI document are deliberately absent:
+// M1 answers 404 for them.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Get("/tables/{table_id}/views", httpx.Endpoint(s.handleList)),
+		httpx.Post("/tables/{table_id}/views", httpx.Endpoint(s.handleCreate)),
+		httpx.Get("/views/{view_id}", httpx.Endpoint(s.handleGet)),
+		httpx.Patch("/views/{view_id}", httpx.Endpoint(s.handleUpdate)),
+		httpx.Delete("/views/{view_id}", httpx.Endpoint(s.handleDelete)),
+		httpx.Post("/views/{view_id}/duplicate", httpx.Endpoint(s.handleDuplicate)),
+		httpx.Get("/views/{view_id}/records", httpx.Endpoint(s.handleRecords)),
+	}
 }
 
 // viewRecordsResponse is the view read envelope: the shared page plus the

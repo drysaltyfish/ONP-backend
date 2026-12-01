@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/link"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/events"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -70,12 +72,14 @@ type Runtime struct {
 	Query   *query.Service
 	Views   *views.Service
 	Collab  *collab.Service
-	// Identity issues and validates sessions; callers need it for Bootstrap
-	// and for the public-path set.
+	// Identity issues and validates sessions; callers need it for Bootstrap.
 	Identity      *identity.Service
 	Bus           *events.Bus
 	Authenticator server.Authenticator
-	Mount         func(chi.Router)
+	// Mount registers the route table on the versioned router. It is derived
+	// from Routes, so the registrations, the public-path predicate and the
+	// table itself cannot drift apart.
+	Mount func(chi.Router)
 }
 
 // Build assembles the service graph. It performs no migration, no listener and
@@ -210,19 +214,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	bus.Subscribe(identity.EventAuthzChanged, collabSvc.OnEvent)
 	bus.Subscribe(identity.EventAuthChanged, collabSvc.OnEvent)
 
-	mount := func(v1 chi.Router) {
-		ident.Mount(v1)
-		policySvc.Mount(v1)
-		dataSvc.Mount(v1)
-		recordsSvc.Mount(v1)
-		querySvc.Mount(v1)
-		viewsSvc.Mount(v1)
-		collabSvc.Mount(v1)
-		cfgSvc.Mount(v1)
-		auditSvc.Mount(v1)
-	}
-
-	return &Runtime{
+	rt := &Runtime{
 		Audit:         auditSvc,
 		Config:        cfgSvc,
 		Policy:        policySvc,
@@ -234,22 +226,48 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Identity:      ident,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
-		Mount:         mount,
-	}, nil
+	}
+	routes := rt.Routes()
+	if err := routes.Validate(); err != nil {
+		return nil, fmt.Errorf("app: route table: %w", err)
+	}
+	rt.Mount = func(v1 chi.Router) { httpx.Mount(v1, routes) }
+	return rt, nil
 }
 
-// PublicPaths reports the requests that must skip bearer authentication:
-// the identity service's credential endpoints plus the collaboration
-// handshake, which authenticates itself so every failure answers 403 without
-// upgrading the connection.
-func (r *Runtime) PublicPaths() func(*http.Request) bool {
-	isPublic := r.Identity.PublicPaths()
-	return func(req *http.Request) bool {
-		if isPublic(req) {
-			return true
-		}
-		return req.Method == http.MethodGet && req.URL.Path == "/v1/collab"
+// Routes returns the single route table of the service: every slice's routes in
+// composition order. The root composition mounts this table and derives the
+// server's public-path predicate from it, so no slice can register a route the
+// table does not describe and no hand-written whitelist can drift from the
+// registrations.
+func (r *Runtime) Routes() httpx.Routes {
+	if r == nil {
+		return nil
 	}
+	var routes httpx.Routes
+	for _, source := range []func() []httpx.Route{
+		r.Identity.Routes,
+		r.Policy.Routes,
+		r.Data.Routes,
+		r.Records.Routes,
+		r.Query.Routes,
+		r.Views.Routes,
+		r.Collab.Routes,
+		r.Config.Routes,
+		r.Audit.Routes,
+	} {
+		routes = append(routes, source()...)
+	}
+	return routes
+}
+
+// PublicPaths reports the requests that must skip bearer authentication. It is
+// derived from the route table: the public set is exactly the AuthNone entries,
+// the two credential endpoints and the collaboration handshake, which
+// authenticates itself so every failure answers 403 without upgrading the
+// connection.
+func (r *Runtime) PublicPaths() func(*http.Request) bool {
+	return r.Routes().PublicPaths()
 }
 
 // Close releases what Build created: the event bus and the config cache. It

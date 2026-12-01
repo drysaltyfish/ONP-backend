@@ -9,17 +9,18 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/records"
-	"github.com/go-chi/chi/v5"
 )
 
-// Mount registers the record read endpoints under /v1. Every route is a
-// flattened path so the root composition can mount several slices on the same
-// prefixes; the method distinguishes the read routes from the write routes of
+// Routes describes the record read endpoints. Every path is relative to the
+// version prefix, so several slices share the /tables prefix on the same
+// router; the method distinguishes the read routes from the write routes of
 // ticket 07.
-func (s *Service) Mount(r chi.Router) {
-	r.Get("/tables/{table_id}/records", httpx.Endpoint(s.handleList))
-	r.Post("/tables/{table_id}/records:query", httpx.Endpoint(s.handleQuery))
-	r.Get("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleGetRecord))
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Get("/tables/{table_id}/records", httpx.Endpoint(s.handleList)),
+		httpx.Post("/tables/{table_id}/records:query", httpx.Endpoint(s.handleQuery)),
+		httpx.Get("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleGetRecord)),
+	}
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
