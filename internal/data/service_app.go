@@ -69,7 +69,7 @@ func (s *Service) CreateApp(ctx context.Context, in AppInput) (App, error) {
 	if _, err := s.policy.EnsureOwnerBinding(ctx, tx, sub.TenantID, app.ID, sub.UserID); err != nil {
 		return App{}, err
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "app.create", ResourceType: "app", ResourceID: app.ID,
 		After: map[string]any{"name": app.Name},
 	}); err != nil {
@@ -246,7 +246,7 @@ func (s *Service) UpdateApp(ctx context.Context, appID string, patch AppPatch) (
 		}
 		return App{}, errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "app.update", ResourceType: "app", ResourceID: locked.ID,
 		Before: before, After: map[string]any{"name": locked.Name, "description": locked.Description},
 	}); err != nil {
@@ -284,7 +284,7 @@ func (s *Service) DeleteApp(ctx context.Context, appID string) error {
 	if err := softDeleteApp(ctx, tx, sub.TenantID, appID, now); err != nil {
 		return errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "app.delete", ResourceType: "app", ResourceID: appID,
 		Before: map[string]any{"name": app.Name},
 	}); err != nil {
@@ -339,7 +339,7 @@ func (s *Service) RestoreApp(ctx context.Context, appID string) (App, error) {
 	}
 	app.DeletedAt = nil
 	app.UpdatedAt = now
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "app.restore", ResourceType: "app", ResourceID: appID,
 		After: map[string]any{"name": app.Name},
 	}); err != nil {
