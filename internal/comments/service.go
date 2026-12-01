@@ -206,16 +206,17 @@ func (s *Service) Update(ctx context.Context, commentID string, patch Patch) (Co
 	row, rowErr := commentByID(ctx, s.pool, sub.TenantID, commentID)
 	current, err := db.One("comment", row, rowErr)
 	if err != nil {
-		return Comment{}, errCommentNotFound()
+		return Comment{}, hiddenComment(err)
 	}
 	target, err := s.target(ctx, s.pool, sub.TenantID, current.RecordID)
 	if err != nil {
-		return Comment{}, errCommentNotFound()
+		return Comment{}, hiddenComment(err)
 	}
 	// A comment is only as visible as the record it belongs to: an invisible
-	// record hides its comments behind the same 404.
+	// record hides its comments behind the same 404, while every other failure
+	// (an unauthenticated subject, a database fault) keeps its classification.
 	if err := s.readable(ctx, target, current.RecordID); err != nil {
-		return Comment{}, errCommentNotFound()
+		return Comment{}, hiddenComment(err)
 	}
 	manage, err := s.canManage(ctx, sub, target)
 	if err != nil {
@@ -236,7 +237,7 @@ func (s *Service) Update(ctx context.Context, commentID string, patch Patch) (Co
 		locked, lockErr := commentByIDForUpdate(ctx, tx, sub.TenantID, commentID)
 		stored, err := db.One("comment", locked, lockErr)
 		if err != nil {
-			return errCommentNotFound()
+			return hiddenComment(err)
 		}
 		bodyChanged := stored.Body != body
 		stored.Body = body
@@ -285,14 +286,14 @@ func (s *Service) Delete(ctx context.Context, commentID string) error {
 	row, rowErr := commentByID(ctx, s.pool, sub.TenantID, commentID)
 	current, err := db.One("comment", row, rowErr)
 	if err != nil {
-		return errCommentNotFound()
+		return hiddenComment(err)
 	}
 	target, err := s.target(ctx, s.pool, sub.TenantID, current.RecordID)
 	if err != nil {
-		return errCommentNotFound()
+		return hiddenComment(err)
 	}
 	if err := s.readable(ctx, target, current.RecordID); err != nil {
-		return errCommentNotFound()
+		return hiddenComment(err)
 	}
 	manage, err := s.canManage(ctx, sub, target)
 	if err != nil {
@@ -305,7 +306,7 @@ func (s *Service) Delete(ctx context.Context, commentID string) error {
 		locked, lockErr := commentByIDForUpdate(ctx, tx, sub.TenantID, commentID)
 		stored, err := db.One("comment", locked, lockErr)
 		if err != nil {
-			return errCommentNotFound()
+			return hiddenComment(err)
 		}
 		now := s.now()
 		if err := softDeleteComment(ctx, tx, sub.TenantID, stored.ID, now); err != nil {
@@ -317,6 +318,25 @@ func (s *Service) Delete(ctx context.Context, commentID string) error {
 			After:  map[string]any{"table_id": stored.TableID, "record_id": stored.RecordID},
 		})
 	})
+}
+
+// hiddenComment folds the answers that mean "you cannot see this comment" onto
+// the surface's single 404: the record is outside the caller's read scope or
+// row predicate, the comment belongs to another tenant or is soft deleted.
+// Everything else - a missing policy or record dependency, an unauthenticated
+// subject, a database fault - keeps its own classification and is re-raised, so
+// the slice never reports a broken database as a missing comment
+// (docs/agents/persistence.md §2: the db layer classifies, the slice re-raises).
+func hiddenComment(err error) error {
+	typed, ok := errs.As(err)
+	if !ok {
+		return err
+	}
+	switch typed.Code {
+	case "comment.not_found", "resource.not_found", policy.CodePermDenied, policy.CodeRowForbidden:
+		return errCommentNotFound()
+	}
+	return err
 }
 
 // --- helpers ---
