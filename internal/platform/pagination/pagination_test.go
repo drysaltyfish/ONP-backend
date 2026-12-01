@@ -13,20 +13,18 @@ type provider int
 
 func (p provider) PageLimit(string) int { return int(p) }
 
-func TestParseMutualExclusion(t *testing.T) {
+func TestOffsetRejectsMutuallyExclusiveCursor(t *testing.T) {
 	r := httptest.NewRequest("GET", "/?offset=1&cursor=x", nil)
-	if _, err := pagination.Parse(r, nil, ""); err == nil {
-		t.Fatal("expected error")
-	}
+	assertCode(t, func() error { _, err := pagination.Offset(r, nil, ""); return err }(), "pagination.cursor_unsupported")
 }
 
-func TestParseEffectiveLimit(t *testing.T) {
+func TestOffsetEffectiveLimit(t *testing.T) {
 	r := httptest.NewRequest("GET", "/?limit=600", nil)
-	if _, err := pagination.Parse(r, provider(500), ""); err == nil {
+	if _, err := pagination.Offset(r, provider(500), ""); err == nil {
 		t.Fatal("expected page limit error")
 	}
 	r = httptest.NewRequest("GET", "/?limit=600", nil)
-	if _, err := pagination.Parse(r, nil, ""); err != nil {
+	if _, err := pagination.Offset(r, nil, ""); err != nil {
 		t.Fatalf("protocol max should allow 600: %v", err)
 	}
 }
