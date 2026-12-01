@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
@@ -72,7 +74,7 @@ func (s *Service) GetRecord(ctx context.Context, tableID, recordID string, field
 	if err != nil {
 		return records.Record{}, err
 	}
-	items := []records.Record{narrow(record, selection, nil)}
+	items := []records.Record{narrow(cat, record, selection, nil)}
 	if err := s.decorate(ctx, scope.Table, scope.Fields, items); err != nil {
 		return records.Record{}, err
 	}
@@ -160,13 +162,11 @@ func emptyPage(offsetMode bool) Page {
 }
 
 // narrow applies an explicit field selection and a view mask to a record that
-// is already permission trimmed.
-func narrow(record records.Record, selection, mask map[string]struct{}) records.Record {
-	if selection == nil && mask == nil {
-		return record
-	}
+// is already permission trimmed, and adds the key of every field computed on
+// read (a lookup) so the result decorator can fill it.
+func narrow(cat *catalog, record records.Record, selection, mask map[string]struct{}) records.Record {
 	out := record
-	out.Data = make(map[string]any, len(record.Data))
+	out.Data = make(map[string]any, len(record.Data)+len(cat.list))
 	for fieldID, value := range record.Data {
 		if selection != nil {
 			if _, ok := selection[fieldID]; !ok {
@@ -180,7 +180,33 @@ func narrow(record records.Record, selection, mask map[string]struct{}) records.
 		}
 		out.Data[fieldID] = value
 	}
+	for _, field := range cat.list {
+		if !computedOnRead(field) || !cat.isReadable(field.ID) {
+			continue
+		}
+		if _, present := out.Data[field.ID]; present {
+			continue
+		}
+		if selection != nil {
+			if _, ok := selection[field.ID]; !ok {
+				continue
+			}
+		}
+		if mask != nil {
+			if _, ok := mask[field.ID]; !ok {
+				continue
+			}
+		}
+		out.Data[field.ID] = nil
+	}
 	return out
+}
+
+// computedOnRead reports whether a field type is derived at read time instead of
+// being stored in the row. The projection still emits its key so the result
+// decorator keeps one rule: it only rewrites values already present.
+func computedOnRead(field data.Field) bool {
+	return field.Type == fieldtype.Lookup
 }
 
 // project trims one raw record to the readable fields (and the optional view
@@ -197,7 +223,7 @@ func project(cat *catalog, record records.Record, selection, mask map[string]str
 			}
 			continue
 		}
-		if !present {
+		if !present && !computedOnRead(field) {
 			continue
 		}
 		if selection != nil {
@@ -210,6 +236,8 @@ func project(cat *catalog, record records.Record, selection, mask map[string]str
 				continue
 			}
 		}
+		// A field computed on read has no stored cell: the key is emitted as
+		// null so the result decorator can fill it, exactly like a stored null.
 		out.Data[field.ID] = value
 	}
 	sort.Strings(omitted)

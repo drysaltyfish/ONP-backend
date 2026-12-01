@@ -45,16 +45,32 @@ func NewDecorator(d Deps) *Decorator {
 	return &Decorator{registry: d.registryOf(), targets: d.Targets, q: d.Querier}
 }
 
-// Decorate rewrites every present link cell of items in place. fields are the
-// active fields of the table the records belong to.
+// targetState is what one target table contributes to one page: the per-id
+// summary the link cells expand into, the raw rows a lookup cell reads, and the
+// read scope both are trimmed by. The link and the lookup expansion share one
+// load, which is what keeps a page of lookups at the same statement count as a
+// page of links.
+type targetState struct {
+	summaries map[string]Summary
+	rows      map[string]map[string]any
+	scope     *records.ReadScope
+	alive     bool
+}
+
+// Decorate rewrites every present link cell of items in place and fills the
+// lookup cells the projection emitted. fields are the active fields of the
+// table the records belong to.
 func (d *Decorator) Decorate(ctx context.Context, table data.Table, fields []data.Field, items []records.Record) error {
 	if d.q == nil || len(items) == 0 {
 		return nil
 	}
 	links := linkFields(fields)
 	if len(links) == 0 {
+		// Without a relation field there is nothing to resolve, and a lookup
+		// that lost its relation field keeps the null the projection emitted.
 		return nil
 	}
+	lookupsByLink := lookupFieldsByLink(fields)
 	// ids is grouped by target table so every target is read once. present
 	// records which (record index, field) pairs carry the id.
 	ids := map[string]map[string]struct{}{}
@@ -76,13 +92,13 @@ func (d *Decorator) Decorate(ctx context.Context, table data.Table, fields []dat
 	}
 	sort.Strings(targets)
 
-	summaries := make(map[string]map[string]Summary, len(targets))
+	states := make(map[string]*targetState, len(targets))
 	for _, target := range targets {
-		byID, err := d.summaries(ctx, table, target, ids[target])
+		state, err := d.state(ctx, table, target, ids[target])
 		if err != nil {
 			return err
 		}
-		summaries[target] = byID
+		states[target] = state
 	}
 
 	for index := range items {
@@ -92,6 +108,18 @@ func (d *Decorator) Decorate(ctx context.Context, table data.Table, fields []dat
 				continue
 			}
 			ids := storedIDs(value)
+			// A lookup cell is filled from the same ids, before the relation
+			// cell is replaced by its summary.
+			for _, lookup := range lookupsByLink[field.field.ID] {
+				if _, visible := items[index].Data[lookup.ID]; !visible {
+					continue
+				}
+				_, targetFieldID, ok := LookupSource(lookup)
+				if !ok {
+					continue
+				}
+				items[index].Data[lookup.ID] = d.expandLookup(field, targetFieldID, ids, states[field.target])
+			}
 			if len(ids) == 0 {
 				continue
 			}
@@ -100,12 +128,12 @@ func (d *Decorator) Decorate(ctx context.Context, table data.Table, fields []dat
 				// in the stored order.
 				expanded := make([]Summary, 0, len(ids))
 				for _, id := range ids {
-					expanded = append(expanded, summaryOf(summaries, field.target, id))
+					expanded = append(expanded, summaryOf(states[field.target], id))
 				}
 				items[index].Data[field.field.ID] = expanded
 				continue
 			}
-			items[index].Data[field.field.ID] = summaryOf(summaries, field.target, ids[0])
+			items[index].Data[field.field.ID] = summaryOf(states[field.target], ids[0])
 		}
 	}
 	return nil
@@ -113,26 +141,29 @@ func (d *Decorator) Decorate(ctx context.Context, table data.Table, fields []dat
 
 // summaryOf resolves one target id, reporting an unknown target table as
 // dangling instead of as a resolved value.
-func summaryOf(summaries map[string]map[string]Summary, target, id string) Summary {
-	summary, ok := summaries[target][id]
+func summaryOf(state *targetState, id string) Summary {
+	if state == nil {
+		return Summary{ID: id, Dangling: true}
+	}
+	summary, ok := state.summaries[id]
 	if !ok {
 		return Summary{ID: id, Dangling: true}
 	}
 	return summary
 }
 
-// summaries resolves the state of every id of one target table. It issues one
-// query for the target table and (only when the caller may read it) one for the
-// rows.
-func (d *Decorator) summaries(ctx context.Context, source data.Table, target string, ids map[string]struct{}) (map[string]Summary, error) {
-	out := make(map[string]Summary, len(ids))
+// state resolves one target table for a whole page. It issues one query for the
+// target table and (only when the caller may read it) one for the rows.
+func (d *Decorator) state(ctx context.Context, source data.Table, target string, ids map[string]struct{}) (*targetState, error) {
+	out := &targetState{summaries: make(map[string]Summary, len(ids))}
 	alive, err := d.alive(ctx, source, target)
 	if err != nil {
 		return nil, err
 	}
+	out.alive = alive
 	if !alive {
 		for id := range ids {
-			out[id] = Summary{ID: id, Dangling: true}
+			out.summaries[id] = Summary{ID: id, Dangling: true}
 		}
 		return out, nil
 	}
@@ -144,21 +175,23 @@ func (d *Decorator) summaries(ctx context.Context, source data.Table, target str
 	}
 	if scope == nil {
 		for id := range ids {
-			out[id] = Summary{ID: id}
+			out.summaries[id] = Summary{ID: id}
 		}
 		return out, nil
 	}
+	out.scope = scope
 	primary, primaryReadable := primaryField(scope.Fields, scope.Desc.ReadableFields)
 	rows, err := d.rows(ctx, source.TenantID, target, sortedIDs(ids))
 	if err != nil {
 		return nil, err
 	}
+	out.rows = rows
 	for id := range ids {
 		cellData, found := rows[id]
 		if !found {
 			// The record is deleted or was hard-cleaned: the reference stays and
 			// is marked dangling instead of being rewritten.
-			out[id] = Summary{ID: id, Dangling: true}
+			out.summaries[id] = Summary{ID: id, Dangling: true}
 			continue
 		}
 		summary := Summary{ID: id}
@@ -167,7 +200,7 @@ func (d *Decorator) summaries(ctx context.Context, source data.Table, target str
 				summary.Label = &label
 			}
 		}
-		out[id] = summary
+		out.summaries[id] = summary
 	}
 	return out, nil
 }
