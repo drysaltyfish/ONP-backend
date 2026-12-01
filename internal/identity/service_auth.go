@@ -118,7 +118,7 @@ func (s *Service) Refresh(ctx context.Context, raw string) (TokenPair, error) {
 		if _, err := s.store.RevokeFamily(ctx, tx, token.FamilyID, now); err != nil {
 			return TokenPair{}, errs.Internal(err)
 		}
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: derefString(token.TenantID), ActorID: token.UserID,
 			Action: "auth.refresh_reused", ResourceType: "refresh_token", ResourceID: token.ID,
 		}); err != nil {
@@ -209,7 +209,7 @@ func (s *Service) Logout(ctx context.Context, userID, raw string) error {
 			return errs.Internal(err)
 		}
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: "", ActorID: userID, Action: "auth.logout",
 		ResourceType: "user", ResourceID: userID,
 		After: map[string]any{"revoked": revoked},
@@ -287,7 +287,7 @@ func (s *Service) issueSession(ctx context.Context, user User, attempt LoginAtte
 	if err := s.store.RecordAttempt(ctx, tx, attempt); err != nil {
 		return TokenPair{}, errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: derefString(user.TenantID), ActorID: user.ID,
 		Action: "auth.login", ResourceType: "user", ResourceID: user.ID,
 		After: map[string]any{"username": user.Username, "outcome": "success", "ip_hash": meta.IPHash},
@@ -321,7 +321,7 @@ func (s *Service) rejectLogin(ctx context.Context, rejected error, attempt Login
 		s.logAttemptFailure(ctx, err, reason)
 		return rejected
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: derefString(attempt.TenantID), ActorID: userID,
 		Action: "auth.login_failed", ResourceType: "user", ResourceID: userID,
 		After: map[string]any{"username": attempt.Username, "reason": reason, "ip_hash": attempt.IPHash},
