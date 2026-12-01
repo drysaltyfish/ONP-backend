@@ -29,10 +29,6 @@ func errGroupBound() *errs.Error {
 	return errs.Conflict("group.bound", "group is still bound to a role; unbind it first")
 }
 
-func errNotFound(resource string) *errs.Error {
-	return errs.New("resource.not_found", http.StatusNotFound, resource+" not found")
-}
-
 func errUnsupportedResourceType(rt string) *errs.Error {
 	e := errs.New("validation.unsupported_resource_type", http.StatusUnprocessableEntity,
 		"role bindings only support app, table and view resources")

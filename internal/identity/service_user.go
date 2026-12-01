@@ -94,7 +94,7 @@ func (s *Service) GetUser(ctx context.Context, actor Actor, userID string) (User
 		return User{}, err
 	}
 	if derefString(user.TenantID) != actor.TenantID {
-		return User{}, errNotFound("user")
+		return User{}, errs.NotFound("user")
 	}
 	return user, nil
 }
@@ -134,7 +134,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor Actor, userID string, re
 			return err
 		}
 		if derefString(user.TenantID) != actor.TenantID {
-			return errNotFound("user")
+			return errs.NotFound("user")
 		}
 		if req.GroupIDs != nil {
 			if err := s.requireGroupsInTenant(ctx, tx, actor.TenantID, groupIDs); err != nil {
@@ -212,7 +212,7 @@ func (s *Service) ResetPassword(ctx context.Context, actor Actor, userID, newPas
 			return err
 		}
 		if derefString(user.TenantID) != actor.TenantID {
-			return errNotFound("user")
+			return errs.NotFound("user")
 		}
 		if err := s.store.UpdatePassword(ctx, tx, user.ID, hash, user.AuthEpoch+1, now); err != nil {
 			return err

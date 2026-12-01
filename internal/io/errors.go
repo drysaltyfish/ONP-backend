@@ -16,12 +16,6 @@ func errField(field, reason string) *errs.Error {
 	return errs.Fields(reason, []map[string]any{errs.FieldError(field, reason)})
 }
 
-// errNotFound reports a resource of this slice that does not exist, belongs to
-// another tenant or is not the kind of task this endpoint serves.
-func errNotFound(resource string) *errs.Error {
-	return errs.NotFound(resource)
-}
-
 // errFieldForbidden reports a field selection the caller may not read. The
 // answer is the same whether the field does not exist or is unreadable, so the
 // error cannot be used to probe the schema.

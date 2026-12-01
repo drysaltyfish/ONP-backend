@@ -9,10 +9,6 @@ import (
 // Typed errors of the record write path. Codes are fixed by the specification
 // and by ticket 07; handlers only render them.
 
-func errNotFound(resource string) *errs.Error {
-	return errs.New("resource.not_found", http.StatusNotFound, resource+" not found")
-}
-
 // errValidation builds one 422 with per-field diagnostics.
 func errValidation(message string, fields []map[string]any) *errs.Error {
 	return errs.Fields(message, fields)

@@ -10,6 +10,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/jackc/pgx/v5"
@@ -350,14 +351,14 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 		}
 		archived, archiveID, purgeAfter, archErr := archivedFieldByFieldID(ctx, tx, sub.TenantID, tableID, fieldID)
 		if errors.Is(archErr, pgx.ErrNoRows) {
-			return errNotFound("field")
+			return errs.NotFound("field")
 		}
 		archived, archErr = db.One("field", archived, archErr)
 		if archErr != nil {
 			return archErr
 		}
 		if s.now().After(purgeAfter) {
-			return errNotFound("field")
+			return errs.NotFound("field")
 		}
 		existing, existingErr := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
 		if existingErr == nil {
