@@ -11,6 +11,9 @@ spec:
 harness:
 	go run ./scripts/harnessmetrics
 
+history:
+	bash scripts/flatten-history.sh --check
+
 fmt:
 	go fmt ./...
 
