@@ -113,7 +113,7 @@ func (s *Service) writeContext(ctx context.Context, tableID string, perm policy.
 	}
 	table, err := tableForRead(ctx, s.pool, sub.TenantID, tableID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, errNotFound("table")
 		}
 		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, errs.Internal(err)

@@ -2,9 +2,11 @@ package data
 
 import (
 	"context"
+	"errors"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -28,7 +30,7 @@ func (s *Service) CreateTable(ctx context.Context, appID string, in TableInput) 
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Table{}, errNotFound("app")
 		}
 		return Table{}, errs.Internal(err)
@@ -77,7 +79,7 @@ func (s *Service) createTableTx(ctx context.Context, tx pgx.Tx, app App, in Tabl
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := insertTable(ctx, tx, table); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "tables_app_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tables_app_name_key" {
 			return Table{}, nil, errTableNameConflict()
 		}
 		return Table{}, nil, errs.Internal(err)
@@ -164,7 +166,7 @@ func (s *Service) createFieldTx(ctx context.Context, tx pgx.Tx, table Table, spe
 		field.Property = prepared.Property
 	}
 	if err := insertField(ctx, tx, field); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok {
+		if constraint, ok := db.UniqueViolation(err); ok {
 			switch constraint {
 			case "fields_table_name_key":
 				return Field{}, errFieldNameConflict()
@@ -188,7 +190,7 @@ func (s *Service) ListTables(ctx context.Context, appID string) ([]Table, error)
 	}
 	app, err := appByID(ctx, s.pool, sub.TenantID, appID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errNotFound("app")
 		}
 		return nil, errs.Internal(err)
@@ -225,7 +227,7 @@ func (s *Service) UpdateTable(ctx context.Context, tableID string, patch TablePa
 	defer func() { _ = tx.Rollback(ctx) }()
 	locked, err := tableForUpdate(ctx, tx, sub.TenantID, tableID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Table{}, errNotFound("table")
 		}
 		return Table{}, errs.Internal(err)
@@ -240,7 +242,7 @@ func (s *Service) UpdateTable(ctx context.Context, tableID string, patch TablePa
 	}
 	locked.UpdatedAt = s.now()
 	if err := updateTable(ctx, tx, locked); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "tables_app_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tables_app_name_key" {
 			return Table{}, errTableNameConflict()
 		}
 		return Table{}, errs.Internal(err)
@@ -294,13 +296,13 @@ func (s *Service) RestoreTable(ctx context.Context, tableID string) (Table, erro
 	}
 	table, err := tableByID(ctx, s.pool, sub.TenantID, tableID, true)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Table{}, errNotFound("table")
 		}
 		return Table{}, errs.Internal(err)
 	}
 	if _, err := appByID(ctx, s.pool, sub.TenantID, table.AppID, false); err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Table{}, errNotFound("table")
 		}
 		return Table{}, errs.Internal(err)
@@ -320,7 +322,7 @@ func (s *Service) RestoreTable(ctx context.Context, tableID string) (Table, erro
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tableForUpdate(ctx, tx, sub.TenantID, tableID, true); err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Table{}, errNotFound("table")
 		}
 		return Table{}, errs.Internal(err)
@@ -387,16 +389,16 @@ func (s *Service) tableForManage(ctx context.Context, tableID string) (policy.Su
 
 // activeTable loads a table that is not deleted and whose application is not
 // deleted: a table of a deleted app is inaccessible.
-func (s *Service) activeTable(ctx context.Context, q Querier, tenantID, tableID string) (Table, error) {
+func (s *Service) activeTable(ctx context.Context, q db.Querier, tenantID, tableID string) (Table, error) {
 	table, err := tableByID(ctx, q, tenantID, tableID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Table{}, errNotFound("table")
 		}
 		return Table{}, errs.Internal(err)
 	}
 	if _, err := appByID(ctx, q, tenantID, table.AppID, false); err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Table{}, errNotFound("table")
 		}
 		return Table{}, errs.Internal(err)
