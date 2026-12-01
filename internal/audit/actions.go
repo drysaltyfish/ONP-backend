@@ -179,6 +179,12 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "comment.create", ResourceType: "comment", Fields: []string{"table_id", "record_id", "parent_id", "field_id"}},
 		ActionSpec{Name: "comment.update", ResourceType: "comment", Fields: []string{"table_id", "record_id", "resolved", "body_changed"}},
 		ActionSpec{Name: "comment.delete", ResourceType: "comment", Fields: []string{"table_id", "record_id"}},
+		// M2 ticket 13 appends the mention and inbox actions here. A mention
+		// event reports whether the named principal was notified, which is the
+		// audit fact of an @ that the recipient could not read; the notification
+		// read event names the row it flipped.
+		ActionSpec{Name: "comment.mention", ResourceType: "comment", Fields: []string{"table_id", "record_id", "principal_type", "principal_id", "notified"}},
+		ActionSpec{Name: "notification.read", ResourceType: "notification", Fields: []string{"kind"}},
 		ActionSpec{Name: "audit.export", ResourceType: "audit", AllowSystem: true, Fields: []string{"filters", "rows", "bytes"}},
 		ActionSpec{Name: "audit.purge", ResourceType: "audit", AllowSystem: true, Fields: []string{"retention_days", "deleted", "batches"}},
 	)
