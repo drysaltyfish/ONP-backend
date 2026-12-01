@@ -105,7 +105,7 @@ func (c *catalog) scopeClause(filter, predicate map[string]any) (clause, error) 
 	}
 	predicateClause, err := c.compileFilter(predicate, compileOptions{})
 	if err != nil {
-		return clause{}, fmt.Errorf("%w: %v", errPredicateUnevaluable, err)
+		return clause{}, fmt.Errorf("%w: %w", errPredicateUnevaluable, err)
 	}
 	// The two fragments are compiled by separate compilers, so each one numbers
 	// its placeholders from $1. The predicate is rebased onto the arguments the

@@ -90,7 +90,7 @@ func (d *Doc) ApplyUpdate(update []byte) error {
 		return ErrUpdateTooLarge
 	}
 	if err := d.doc.ApplyUpdate(update); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidUpdate, err)
+		return fmt.Errorf("%w: %w", ErrInvalidUpdate, err)
 	}
 	return nil
 }
@@ -120,7 +120,7 @@ func (d *Doc) Diff(stateVector []byte) ([]byte, error) {
 	}
 	sv, err := ycrdt.DecodeStateVectorV1(stateVector)
 	if err != nil {
-		return nil, fmt.Errorf("%w: state vector: %v", ErrInvalidUpdate, err)
+		return nil, fmt.Errorf("%w: state vector: %w", ErrInvalidUpdate, err)
 	}
 	return ycrdt.EncodeStateAsUpdateV1(d.doc, sv), nil
 }

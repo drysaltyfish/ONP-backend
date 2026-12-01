@@ -342,23 +342,6 @@ func (s *Service) RestoreApp(ctx context.Context, appID string) (App, error) {
 	return app, nil
 }
 
-// appForRead loads an active app and authorizes app:read.
-func (s *Service) appForRead(ctx context.Context, appID string) (policy.Subject, App, error) {
-	sub, err := s.subject(ctx)
-	if err != nil {
-		return policy.Subject{}, App{}, err
-	}
-	row, rowErr := appByID(ctx, s.pool, sub.TenantID, appID, false)
-	app, err := db.One("app", row, rowErr)
-	if err != nil {
-		return policy.Subject{}, App{}, err
-	}
-	if err := s.require(ctx, sub, appResource(app), policy.PermAppRead); err != nil {
-		return policy.Subject{}, App{}, err
-	}
-	return sub, app, nil
-}
-
 // require answers one decision for an already resolved subject.
 func (s *Service) require(ctx context.Context, sub policy.Subject, res policy.Resource, perm policy.Permission) error {
 	decision, err := s.policy.Decide(ctx, sub, res, perm)

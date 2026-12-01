@@ -122,7 +122,7 @@ func (s *Service) CreateField(ctx context.Context, tableID string, in FieldInput
 			field = created
 			return nil
 		})
-		if attempt == 0 && isDeadlock(txErr) {
+		if attempt+1 < createFieldAttempts && isDeadlock(txErr) {
 			continue
 		}
 		field, err = db.One("field", field, txErr)

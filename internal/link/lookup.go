@@ -27,10 +27,6 @@ const (
 	// lookupTypeLabel is the display name of the lookup type. It is not
 	// exported: the registry's Label is the public surface.
 	lookupTypeLabel = "查找引用"
-	// lookupHops is the number of relation hops a lookup may resolve. The M2
-	// contract allows exactly one: a lookup of a lookup is a chain and is
-	// rejected with validation.link_depth_exceeded.
-	lookupHops = 1
 )
 
 // LookupFieldType returns the declaration of the read-only lookup type.
@@ -72,17 +68,6 @@ func LookupSource(field data.Field) (linkFieldID, targetFieldID string, ok bool)
 		return "", "", false
 	}
 	return linkFieldID, targetFieldID, true
-}
-
-// lookupFields lists the lookup fields of a table.
-func lookupFields(fields []data.Field) []data.Field {
-	out := make([]data.Field, 0, 1)
-	for _, field := range fields {
-		if field.Type == fieldtype.Lookup {
-			out = append(out, field)
-		}
-	}
-	return out
 }
 
 // normalizeProperty validates and canonicalizes the property object. Both
