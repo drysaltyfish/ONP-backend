@@ -10,7 +10,6 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/collab"
-	"github.com/bitnp/onp-backend/internal/comments"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
@@ -20,6 +19,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
@@ -60,20 +60,25 @@ type Deps struct {
 	// CursorSecret signs query cursors and JWTSecret signs session tokens.
 	CursorSecret []byte
 	JWTSecret    string
+	// ArtifactDir is the root of the job artifact store; empty falls back to
+	// ARTIFACT_DIR and then to the documented default.
+	ArtifactDir string
 }
 
 // Runtime is the assembled service graph. Build only wires services; starting
 // their background loops and mounting routes is the caller's job.
 type Runtime struct {
-	Audit    *audit.Service
-	Config   *configsvc.Service
-	Policy   *policy.Service
-	Data     *data.Service
-	Records  *records.Service
-	Query    *query.Service
-	Views    *views.Service
-	Comments *comments.Service
-	Collab   *collab.Service
+	Audit   *audit.Service
+	Config  *configsvc.Service
+	Policy  *policy.Service
+	Data    *data.Service
+	Records *records.Service
+	Query   *query.Service
+	Views   *views.Service
+	Collab  *collab.Service
+	// Jobs is the asynchronous task framework (import, export, restore,
+	// reindex). Its worker pool is started by the composition root.
+	Jobs *jobs.Service
 	// Identity issues and validates sessions; callers need it for Bootstrap.
 	Identity      *identity.Service
 	Bus           *events.Bus
@@ -162,12 +167,6 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
 		Registry: fieldtype.Default(), Targets: recordsSvc,
 	}))
-	// Comments reuse the record read seam for visibility and the table action
-	// family for authorization; they never write records.
-	commentsSvc := comments.New(comments.Deps{
-		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
-		Policy: policySvc, Records: recordsSvc,
-	})
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc, CursorSecret: d.CursorSecret,
 		// Link cells are returned as {id,label,dangling} on every read path.
@@ -213,6 +212,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	})
 	recordsSvc.SetPublisher(collabSvc)
 
+	// The job framework only needs the audit sink and the limits provider: the
+	// feature slices register their handlers on it after Build.
+	jobsSvc := jobs.New(jobs.Deps{
+		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
+		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
+	})
+
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
@@ -232,8 +238,8 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Records:       recordsSvc,
 		Query:         querySvc,
 		Views:         viewsSvc,
-		Comments:      commentsSvc,
 		Collab:        collabSvc,
+		Jobs:          jobsSvc,
 		Identity:      ident,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
@@ -263,10 +269,10 @@ func (r *Runtime) Routes() httpx.Routes {
 		r.Records.Routes,
 		r.Query.Routes,
 		r.Views.Routes,
-		r.Comments.Routes,
 		r.Collab.Routes,
 		r.Config.Routes,
 		r.Audit.Routes,
+		r.Jobs.Routes,
 	} {
 		routes = append(routes, source()...)
 	}
@@ -282,11 +288,14 @@ func (r *Runtime) PublicPaths() func(*http.Request) bool {
 	return r.Routes().PublicPaths()
 }
 
-// Close releases what Build created: the event bus and the config cache. It
-// does not close the pool, which the caller owns.
+// Close releases what Build created: the job workers, the event bus and the
+// config cache. It does not close the pool, which the caller owns.
 func (r *Runtime) Close() {
 	if r == nil {
 		return
+	}
+	if r.Jobs != nil {
+		r.Jobs.Close()
 	}
 	if r.Config != nil {
 		r.Config.Close()
