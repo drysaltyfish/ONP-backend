@@ -55,15 +55,15 @@ func (s *Service) handleListAudit(w http.ResponseWriter, r *http.Request) (httpx
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	params, err := pageParams(r, caller.TenantID)
+	form, err := pageForm(r, caller.TenantID)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	page, err := s.ListAudit(r.Context(), filter, params)
+	page, err := s.ListAudit(r.Context(), filter, form)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: pagination.NewBothPage(page.Items, page.Total, page.NextCursor)}, nil
+	return httpx.Result{Status: http.StatusOK, Body: page}, nil
 }
 
 // handleExportAudit streams a CSV attachment and therefore stays a bare
@@ -106,15 +106,15 @@ func (s *Service) handleListAlerts(w http.ResponseWriter, r *http.Request) (http
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	params, err := pageParams(r, caller.TenantID)
+	form, err := pageForm(r, caller.TenantID)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	page, err := s.ListAlerts(r.Context(), filter, params)
+	page, err := s.ListAlerts(r.Context(), filter, form)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: pagination.NewBothPage(page.Items, page.Total, page.NextCursor)}, nil
+	return httpx.Result{Status: http.StatusOK, Body: page}, nil
 }
 
 func (s *Service) handleAckAlert(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -193,15 +193,15 @@ func scopedTenant(requested string, caller adminCaller) (string, error) {
 	return caller.TenantID, nil
 }
 
-// pageParams resolves the paging form of an audit or alert list. Both lists
-// serve offset and cursor paging, so the shared both-form entry decides which
-// one the request picked; pageParams only maps it onto the service input.
-func pageParams(r *http.Request, tenantID string) (PageParams, error) {
+// pageForm resolves the paging form of an audit or alert list. Both lists serve
+// offset and cursor paging, so the shared both-form entry decides which one the
+// request picked and hands the service its Form directly.
+func pageForm(r *http.Request, tenantID string) (pagination.Form, error) {
 	both, err := pagination.ForBoth(r, nil, tenantID)
 	if err != nil {
-		return PageParams{}, err
+		return pagination.Form{}, err
 	}
-	return PageParams{Limit: both.Limit, Offset: both.OffsetPointer(), Cursor: both.Cursor}, nil
+	return both.Form(), nil
 }
 
 func parseTimeParam(value, field string) (time.Time, error) {

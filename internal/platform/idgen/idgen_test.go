@@ -31,3 +31,37 @@ func TestOrKeepsProvidedGenerator(t *testing.T) {
 		t.Fatalf("Or(g) = %v, want the provided instance", got)
 	}
 }
+
+// TestValidAcceptsGeneratedIDs pins the shape check to the generator's own
+// output: every id this package mints is an id by its own definition.
+func TestValidAcceptsGeneratedIDs(t *testing.T) {
+	generator := idgen.NewULID()
+	for i := 0; i < 4; i++ {
+		if id := generator.New(); !idgen.Valid(id) {
+			t.Fatalf("Valid(%q) = false for a generated id", id)
+		}
+	}
+	if !idgen.Valid("01ARZ3NDEKTSV4RRFFQ69G5FAV") {
+		t.Fatal("Valid() rejected the canonical example id")
+	}
+}
+
+// TestValidRejectsWhatIsNotAnID covers the two ways a string can fail: the
+// Crockford alphabet and the 128-bit ULID range.
+func TestValidRejectsWhatIsNotAnID(t *testing.T) {
+	cases := map[string]string{
+		"empty":              "",
+		"too short":          "01ARZ3NDEKTSV4RRFFQ69G5FA",
+		"too long":           "01ARZ3NDEKTSV4RRFFQ69G5FAVV",
+		"excluded letter I":  "01IRZ3NDEKTSV4RRFFQ69G5FAV",
+		"excluded letter U":  "01URZ3NDEKTSV4RRFFQ69G5FAV",
+		"lowercase":          "01arz3ndektsv4rrffq69g5fav",
+		"path separator":     "01ARZ3NDEKTSV4RRFFQ69G5F/V",
+		"overflowing number": "ZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+	}
+	for name, value := range cases {
+		if idgen.Valid(value) {
+			t.Fatalf("%s: Valid(%q) = true", name, value)
+		}
+	}
+}

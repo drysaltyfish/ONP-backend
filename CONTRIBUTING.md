@@ -52,7 +52,7 @@ CI 会跑同一组检查（见 [.github/workflows/ci.yml](.github/workflows/ci.y
 - 数据库访问：`db.InTx`/`db.One`/`db.Collect`；不要新增 `isNoRows`/`uniqueConstraint` 副本；`errs.Internal(err)` 有白名单预算。见 [docs/agents/persistence.md](docs/agents/persistence.md)。
 - 审计写入：`ports.Auditor.Record(ctx, tx, ev)`，与业务同事务。
 - 分页：`pagination.Offset`/`Keyset`/`ForBoth` + `Page[T]`；不支持的形态返回 422。见 [ADR-0007](docs/adr/0007-pagination-shape.md)。
-- 默认值：`clock.Or`/`idgen.Or`/`ports.AuditOr`，不要在构造函数里复制 `if nil`。
+- 默认值：`clock.Or`/`idgen.Or`/`ports.AuditOr`/`ports.AlertOr`，不要在构造函数里复制 `if nil`；没有可用默认的依赖（如 `identity.Deps.Signer`）在构造期失败，不把 nil 留到请求期。
 - 新路由必须进入切片的 `Routes()`，并同步 `docs/api/openapi.yaml` 的 operation 与 `x-milestone`；`go test ./internal/app -run TestRoutes` 会做双向差集。
 
 ## 6. 提交与 PR

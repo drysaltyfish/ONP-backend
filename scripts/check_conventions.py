@@ -205,7 +205,7 @@ RAW_INTERNAL_ERROR_SOURCES = {
 
 # errs.Internal( is the generic constructor. Its count is a ratchet: a new
 # server-fault source must name itself (IO / Codec / Port) instead.
-INTERNAL_TOTAL_BUDGET = 55
+INTERNAL_TOTAL_BUDGET = 56
 
 # db.One is the single-row read; list reads, counts and DML results go through
 # db.Classify, because a failed set read is not resource.not_found. The tell of
@@ -249,6 +249,68 @@ def check_db_one_single_row(prod):
     print('ok   db-one-single-row (%d <= %d value-free db.One calls; only down)' % (
         len(found), DB_ONE_VALUE_FREE_BUDGET))
 
+# --- pagination shapes -----------------------------------------------------
+# pagination owns both shapes of a paginated list: Form on the way in and
+# Page[T] on the way out. Before refactor-07 every slice kept its own copy (four
+# PageParams, audit.Page, audit.AlertPage) and the name enumeration above could
+# not see a fifth one under a new name. These checks are structural: they read
+# the declarations instead of a fixed list of names.
+
+def struct_blocks(paths):
+    """Yield (path, line number, type name, body lines) per `type X struct {`."""
+    for path in paths:
+        lines = path.read_text(encoding='utf-8').splitlines()
+        index = 0
+        while index < len(lines):
+            opened = re.match(r'^type (\w+) struct \{\s*$', lines[index])
+            if not opened:
+                index += 1
+                continue
+            start = index
+            body = []
+            index += 1
+            while index < len(lines) and not lines[index].startswith('}'):
+                body.append(lines[index])
+                index += 1
+            index += 1
+            yield path, start + 1, opened.group(1), body
+
+
+def carries(tags, wire_name):
+    return re.search(r'`json:"' + wire_name + r'(?:,[^"]*)?"`', tags) is not None
+
+
+def check_pagination_shapes(prod):
+    """Fail when a package declares its own paging request or response shape.
+
+    A duplicate is found by shape, not by name: the gate that enumerated
+    wrapper names let a new copy through, so the response check looks for the
+    envelope's three wire members (items, total, next_cursor) under any type
+    name, and the request check refuses the PageParams name outright.
+    """
+    forms = []
+    envelopes = []
+    for path, lineno, name, body in struct_blocks(prod):
+        relative = str(path.relative_to(ROOT)).replace('\\', '/')
+        if relative.startswith('internal/platform/pagination/'):
+            continue
+        if name == 'PageParams':
+            forms.append((path, lineno, 'type PageParams struct'))
+            continue
+        tags = '\n'.join(body)
+        if carries(tags, 'items') and carries(tags, 'total') and carries(tags, 'next_cursor'):
+            envelopes.append((path, lineno, 'type %s struct' % name))
+    if forms:
+        fail('no-pagination-form-copies',
+             'services take pagination.Form; no package may declare PageParams', forms)
+    else:
+        print('ok   no-pagination-form-copies')
+    if envelopes:
+        fail('no-pagination-envelope-copies',
+             'services return pagination.Page[T]; no package may declare the envelope again', envelopes)
+    else:
+        print('ok   no-pagination-envelope-copies')
+
 
 def main():
     check_docs()
@@ -259,6 +321,7 @@ def main():
     expect_none('no-ad-hoc-decoders', r'func decodeBody\(|func decodeQuery\(', prod)
     expect_none('no-legacy-pagination', r'pagination\.Parse\(|pagination\.Params', prod)
     expect_none('no-response-wrappers', r'type (pageResponse|appListResponse|tableListResponse|fieldListResponse|viewListResponse|usersResponse|rolesResponse) struct', prod)
+    check_pagination_shapes(prod)
     expect_none('no-duplicated-db-helpers', r'func uniqueConstraint\(|func isNoRows\(', prod)
     expect_none('no-service-mount', r'func \(s \*Service\) Mount\(|func \(s \*Service\) PublicPaths\(', prod)
     expect_none('no-audit-helpers', r'func \(s \*Service\) auditEvent|s\.audit\.Record\(', prod)

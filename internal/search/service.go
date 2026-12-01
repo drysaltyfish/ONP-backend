@@ -106,10 +106,7 @@ func New(d Deps) (*Service, error) {
 		}
 		index = built
 	}
-	alert := d.Alert
-	if alert == nil {
-		alert = ports.LogAlert{Log: log}
-	}
+	alert := ports.AlertOr(d.Alert, log)
 	svc := &Service{
 		pool: d.Pool, log: log, clock: clk, tokenizer: d.Tokenizer, index: index,
 		jobs: d.Jobs, config: d.Config,

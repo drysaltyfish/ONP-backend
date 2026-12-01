@@ -213,7 +213,7 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 				})
 			}
 		}
-		if err := ensureFieldIndex(ctx, tx, target); err != nil {
+		if err := s.ensureFieldIndex(ctx, tx, target); err != nil {
 			return err
 		}
 		if target.Unique {
@@ -387,7 +387,7 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 			}
 			return err
 		}
-		if err := ensureFieldIndex(ctx, tx, archived); err != nil {
+		if err := s.ensureFieldIndex(ctx, tx, archived); err != nil {
 			return err
 		}
 		if err := restoreFieldValues(ctx, tx, archiveID, fieldID); err != nil {

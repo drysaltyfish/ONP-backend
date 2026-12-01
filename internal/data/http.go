@@ -3,7 +3,6 @@ package data
 import (
 	"net/http"
 
-	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -36,15 +35,6 @@ func (s *Service) Routes() []httpx.Route {
 		httpx.Delete("/tables/{table_id}/fields/{field_id}", httpx.Endpoint(s.handleDeleteField)),
 		httpx.Post("/tables/{table_id}/fields/{field_id}/restore", httpx.Endpoint(s.handleRestoreField)),
 	}
-}
-
-// pageOf returns the slice window an offset request selects. The items-only
-// lists report no total, so the window is clamped to the list bounds: an
-// offset past the end is an empty page rather than an error.
-func pageOf[T any](items []T, p pagination.OffsetRequest) []T {
-	start := min(p.Offset, len(items))
-	end := min(start+p.Limit, len(items))
-	return items[start:end]
 }
 
 // pageLimits returns the page cap provider of the configuration service.
@@ -115,7 +105,3 @@ func (s *Service) handleRestoreApp(w http.ResponseWriter, r *http.Request) (http
 	}
 	return httpx.Result{Status: http.StatusOK, Body: app}, nil
 }
-
-// unusedConfigsvc keeps the import meaningful when the limits provider is
-// wired later; it is removed once the config service is always present.
-var _ = configsvc.KeyAppCount

@@ -100,7 +100,7 @@ func (h *harness) duplexSummaries(data map[string]any, fieldID string) []map[str
 }
 
 func TestDuplexFieldTypeDeclaration(t *testing.T) {
-	reg := fieldtype.Default()
+	reg := stackRegistry(t)
 	if !reg.Exists(fieldtype.DuplexLink) {
 		t.Fatal("the duplex relation type is not registered")
 	}

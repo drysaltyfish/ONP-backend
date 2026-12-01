@@ -34,6 +34,20 @@ func NewItemsPage[T any](items []T) Page[T] {
 	return Page[T]{Items: items}
 }
 
+// Slice builds the offset page of an already loaded list: the window is clamped
+// to the list bounds, so an offset past the end is an empty page rather than an
+// error, and the total is the whole list. It is the in-memory counterpart of
+// the offset entry and replaces the per-slice min clamps (data and policy each
+// had their own copy).
+//
+// A loaded list is offset-paged (ADR-0007): a keyset resource pages in the
+// store, so a keyset Form never reaches here.
+func Slice[T any](items []T, f Form) Page[T] {
+	start := min(max(f.OffsetValue(), 0), len(items))
+	end := min(start+f.Limit, len(items))
+	return NewOffsetPage(items[start:end], len(items))
+}
+
 // NewKeysetPage builds a keyset page. The cursor is reported only while
 // another page exists, so a client never chases a cursor that returns nothing.
 // Total is never reported: counting the remaining rows would turn every page

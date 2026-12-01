@@ -3,12 +3,17 @@
 // normalization, comparability and operators, index strategy, and the
 // primary/unique rules. Ticket 07 normalizes record values with it, ticket 08
 // reads operators and comparability from it, and ticket 11 registers the link
-// type through Register.
+// type through the registration list of its own slice.
+//
+// A registry is built once, by the composition root, and is immutable
+// afterwards: there is no process-wide mutable entry point and no late
+// registration, so every slice normalizes values and builds indexes from the
+// same declarations. See docs/adr/0014-strategy-and-enforcement-in-one-layer.md.
 package fieldtype
 
 import (
 	"errors"
-	"sync"
+	"sync/atomic"
 )
 
 var (
@@ -36,16 +41,30 @@ type ConvertContext struct {
 	OptionFor      func(label string) (string, error)
 }
 
-// Registration declares one field type. The three function fields are the
-// extension points; a new type registers a complete declaration instead of
-// changing a switch somewhere else.
+// IndexSpec is the expression-index strategy of one field type. It is part of
+// the type declaration, not of the data layer: the slice that adds a field
+// type decides how the type is indexed, and data/index.go only renders the
+// spec into DDL.
+type IndexSpec struct {
+	// Kind selects the index family; IndexNone declares no value index at all.
+	Kind IndexKind
+	// Grouped adds the aggregate group index of migration 0012. It is a btree
+	// on the whole JSON value, which a grouped read scans in order; a type
+	// whose cells can be very long (text) or that already carries a GIN index
+	// for its membership filters leaves it off.
+	Grouped bool
+}
+
+// Registration declares one field type. The function fields are the extension
+// points; a new type registers a complete declaration instead of changing a
+// switch somewhere else.
 type Registration struct {
 	Type  Type
 	Label string
 	Kind  ValueKind
 	// Index is the expression-index strategy of the type; IndexNone means the
 	// data layer creates no index for it.
-	Index IndexKind
+	Index IndexSpec
 	// Comparable reports whether ordering operators and sorting are allowed.
 	Comparable bool
 	// Operators are the filter operators ticket 08 may accept for the type.
@@ -78,40 +97,42 @@ type Registration struct {
 	ConvertValue func(raw any, target Type, ctx ConvertContext) (any, error)
 }
 
-// Registry is the extensible field type registry. It is safe for concurrent
-// use; registrations normally happen during composition.
+// Registry is the field type registry. It is built by New and immutable
+// afterwards, so it is safe for concurrent use without a lock and every slice
+// that receives one sees the same declarations.
 type Registry struct {
-	mu     sync.RWMutex
 	byType map[Type]Registration
 	order  []Type
 }
 
-// NewRegistry returns an empty registry.
-func NewRegistry() *Registry {
-	return &Registry{byType: map[Type]Registration{}}
-}
-
-// M1 returns a registry with the fourteen M1 field types registered.
-func M1() *Registry {
-	r := NewRegistry()
-	for _, registration := range m1Registrations() {
-		if err := r.Register(registration); err != nil {
-			panic(err)
+// New builds a registry from the given declarations. A duplicate type, a
+// declaration without its normalizers or an unknown index kind is a
+// composition error: the registry refuses to start instead of silently
+// letting one declaration win.
+func New(registrations ...Registration) (*Registry, error) {
+	r := &Registry{byType: make(map[Type]Registration, len(registrations)), order: make([]Type, 0, len(registrations))}
+	for _, registration := range registrations {
+		if err := validateRegistration(registration); err != nil {
+			return nil, err
 		}
+		if _, exists := r.byType[registration.Type]; exists {
+			return nil, errors.New("field type already registered: " + string(registration.Type))
+		}
+		if registration.Default == nil {
+			registration.Default = map[string]any{}
+		}
+		if registration.Index.Kind == "" {
+			// The zero spec means "no index"; spelling it out keeps every
+			// reader from having to treat the empty kind as a special case.
+			registration.Index.Kind = IndexNone
+		}
+		r.byType[registration.Type] = registration
+		r.order = append(r.order, registration.Type)
 	}
-	return r
+	return r, nil
 }
 
-var defaultRegistry = M1()
-
-// Default returns the process-wide registry. Slices that add types register
-// them here once during composition (ticket 11 registers link).
-func Default() *Registry { return defaultRegistry }
-
-// Register adds one type. Re-registering the same type is an error so that a
-// duplicated registration is a programming error rather than a silent
-// override.
-func (r *Registry) Register(registration Registration) error {
+func validateRegistration(registration Registration) error {
 	if registration.Type == "" {
 		return errors.New("field type is required")
 	}
@@ -121,37 +142,74 @@ func (r *Registry) Register(registration Registration) error {
 	if registration.NormalizeValue == nil {
 		return errors.New("field type " + string(registration.Type) + " has no value normalizer")
 	}
-	if registration.Default == nil {
-		registration.Default = map[string]any{}
+	switch registration.Index.Kind {
+	case "", IndexNone, IndexBTreeText, IndexBTreeNumber, IndexBTreeDate, IndexGIN:
+	default:
+		return errors.New("field type " + string(registration.Type) + " has an unknown index kind: " + string(registration.Index.Kind))
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.byType[registration.Type]; exists {
-		return errors.New("field type already registered: " + string(registration.Type))
-	}
-	r.byType[registration.Type] = registration
-	r.order = append(r.order, registration.Type)
 	return nil
+}
+
+// M1Registrations returns the declarations of the fourteen M1 types in
+// presentation order. Composition appends the declarations of the slices that
+// add field types (link) and builds the one registry of the process with New.
+func M1Registrations() []Registration { return m1Registrations() }
+
+// M1 returns a registry with the fourteen M1 field types registered. It panics
+// when the built-in table is invalid, which that table cannot be at run time.
+func M1() *Registry {
+	r, err := New(m1Registrations()...)
+	if err != nil {
+		panic(err)
+	}
+	return r
+}
+
+// Require returns reg, or panics when it is nil. Constructors use it to state
+// that the registry is a required dependency: a composition that forgets it
+// fails while the graph is built, not on the first request that reads a field.
+func Require(reg *Registry) *Registry {
+	if reg == nil {
+		panic("fieldtype: a registry is required")
+	}
+	return reg
+}
+
+// defaultRegistry is the transitional process registry. Ticket 06 phase 2
+// deletes it together with Default and SetDefault: the io encoder files that
+// still call them are owned by ticket 05 and are migrated once its rewrite
+// lands. Every other caller takes the registry from its Deps.
+var defaultRegistry atomic.Pointer[Registry]
+
+// SetDefault installs the composed registry as the process default. The
+// composition root calls it once, right after New. Transitional; see
+// defaultRegistry.
+func SetDefault(reg *Registry) { defaultRegistry.Store(Require(reg)) }
+
+// Default returns the process-wide registry: the one the composition installed,
+// or the M1 registry when nothing was installed. Transitional; see
+// defaultRegistry. New code takes the registry from its Deps instead.
+func Default() *Registry {
+	if reg := defaultRegistry.Load(); reg != nil {
+		return reg
+	}
+	return M1()
 }
 
 // Lookup returns one declaration.
 func (r *Registry) Lookup(t Type) (Registration, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
 	registration, ok := r.byType[t]
 	return registration, ok
 }
 
 // Exists reports whether a type is registered.
 func (r *Registry) Exists(t Type) bool {
-	_, ok := r.Lookup(t)
+	_, ok := r.byType[t]
 	return ok
 }
 
 // Types lists the registered types in registration order.
 func (r *Registry) Types() []Type {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
 	out := make([]Type, len(r.order))
 	copy(out, r.order)
 	return out
@@ -211,10 +269,21 @@ func (r *Registry) Kind(t Type) ValueKind {
 	return ""
 }
 
-// IndexKind returns the expression-index strategy of a type.
-func (r *Registry) IndexKind(t Type) IndexKind {
+// IndexSpec returns the expression-index strategy of a type. A type that is
+// not registered declares no index.
+func (r *Registry) IndexSpec(t Type) IndexSpec {
 	if registration, ok := r.Lookup(t); ok {
 		return registration.Index
+	}
+	return IndexSpec{}
+}
+
+// IndexKind returns the index family of a type; IndexNone means no value index.
+// A type that is not registered declares no index, like a type whose spec is
+// empty.
+func (r *Registry) IndexKind(t Type) IndexKind {
+	if kind := r.IndexSpec(t).Kind; kind != "" {
+		return kind
 	}
 	return IndexNone
 }

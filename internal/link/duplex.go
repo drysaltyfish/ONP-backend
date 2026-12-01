@@ -1,44 +1,41 @@
 package link
 
 import (
-	"errors"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/idgen"
 )
 
 const (
-	// PropertySymmetryOf names the mirror field of a bidirectional relation. The
-	// forward field and its mirror point at each other through this member.
-	PropertySymmetryOf = "symmetry_of"
+	// propertySymmetryOf names the mirror field of a bidirectional relation.
+	// The forward field and its mirror point at each other through this member.
+	// It is the persisted property key, not part of the package interface.
+	propertySymmetryOf = "symmetry_of"
 	// DuplexTypeLabel is the display name of the bidirectional relation type.
 	DuplexTypeLabel = "双向关联"
-	// MaxDuplexMembers bounds one duplex cell. It matches the other multi-value
+	// maxDuplexMembers bounds one duplex cell. It matches the other multi-value
 	// types so a client cannot build a cell larger than a page.
-	MaxDuplexMembers = fieldtype.MaxMembers
+	maxDuplexMembers = fieldtype.MaxMembers
 )
 
-// RegisterDuplexFieldType registers the bidirectional relation type in reg.
-// Registering the same type twice is an error: a duplicated registration is a
-// composition bug.
+// DuplexFieldType returns the declaration of the bidirectional relation type.
 //
 // The type is multi-value (an ordered, de-duplicated array of target record
 // ids) and declares itself neither primary, unique nor comparable, so the
 // generic field-definition checks reject those flags without a special case.
-func RegisterDuplexFieldType(reg *fieldtype.Registry) error {
-	if reg == nil {
-		return errors.New("link: a field type registry is required")
-	}
-	return reg.Register(fieldtype.Registration{
+func DuplexFieldType() fieldtype.Registration {
+	return fieldtype.Registration{
 		Type:  fieldtype.DuplexLink,
 		Label: DuplexTypeLabel,
 		Kind:  fieldtype.KindLinkIDs,
 		// A duplex cell is an id array: the GIN index on the stored value serves
-		// the membership filters without a per-type expression.
-		Index:      fieldtype.IndexGIN,
+		// the membership filters without a per-type expression. Migration 0012
+		// also indexes it for grouping.
+		Index:      fieldtype.IndexSpec{Kind: fieldtype.IndexGIN, Grouped: true},
 		Comparable: false,
 		Operators: []string{
 			fieldtype.OpEq, fieldtype.OpNeq, fieldtype.OpIsEmpty, fieldtype.OpIsNotEmpty,
@@ -50,7 +47,7 @@ func RegisterDuplexFieldType(reg *fieldtype.Registry) error {
 		Default:           map[string]any{},
 		NormalizeProperty: normalizeDuplexProperty,
 		NormalizeValue:    normalizeDuplexValue,
-	})
+	}
 }
 
 // SymmetryOf returns the mirror field of a bidirectional relation field.
@@ -58,7 +55,7 @@ func SymmetryOf(field data.Field) (string, bool) {
 	if field.Type != fieldtype.DuplexLink {
 		return "", false
 	}
-	symmetry, ok := field.Property[PropertySymmetryOf].(string)
+	symmetry, ok := field.Property[propertySymmetryOf].(string)
 	if !ok || symmetry == "" {
 		return "", false
 	}
@@ -71,7 +68,7 @@ func SymmetryOf(field data.Field) (string, bool) {
 func normalizeDuplexProperty(input map[string]any) (map[string]any, error) {
 	var invalid []fieldtype.AttributeError
 	for key := range input {
-		if key == PropertyTargetTableID || key == PropertySymmetryOf {
+		if key == PropertyTargetTableID || key == propertySymmetryOf {
 			continue
 		}
 		invalid = append(invalid, fieldtype.AttributeError{
@@ -89,7 +86,7 @@ func normalizeDuplexProperty(input map[string]any) (map[string]any, error) {
 	default:
 		text, ok := raw.(string)
 		switch {
-		case !ok || strings.TrimSpace(text) == "", !validID(strings.TrimSpace(text)):
+		case !ok || strings.TrimSpace(text) == "", !idgen.Valid(strings.TrimSpace(text)):
 			invalid = append(invalid, fieldtype.AttributeError{
 				Attribute: "property." + PropertyTargetTableID,
 				Reason:    "must be a data table id",
@@ -98,15 +95,15 @@ func normalizeDuplexProperty(input map[string]any) (map[string]any, error) {
 			out[PropertyTargetTableID] = strings.TrimSpace(text)
 		}
 	}
-	if raw, present := input[PropertySymmetryOf]; present {
+	if raw, present := input[propertySymmetryOf]; present {
 		text, ok := raw.(string)
-		if !ok || !validID(strings.TrimSpace(text)) {
+		if !ok || !idgen.Valid(strings.TrimSpace(text)) {
 			invalid = append(invalid, fieldtype.AttributeError{
-				Attribute: "property." + PropertySymmetryOf,
+				Attribute: "property." + propertySymmetryOf,
 				Reason:    "must be a field id",
 			})
 		} else {
-			out[PropertySymmetryOf] = strings.TrimSpace(text)
+			out[propertySymmetryOf] = strings.TrimSpace(text)
 		}
 	}
 	if len(invalid) > 0 {
@@ -125,9 +122,9 @@ func normalizeDuplexValue(raw any, _ fieldtype.ValueContext) (any, error) {
 	if !ok {
 		return nil, &fieldtype.ValueError{Type: fieldtype.DuplexLink, Reason: "must be an array of record ids"}
 	}
-	if len(ids) > MaxDuplexMembers {
+	if len(ids) > maxDuplexMembers {
 		return nil, &fieldtype.ValueError{Type: fieldtype.DuplexLink,
-			Reason: "must contain at most " + strconv.Itoa(MaxDuplexMembers) + " targets"}
+			Reason: "must contain at most " + strconv.Itoa(maxDuplexMembers) + " targets"}
 	}
 	out := make([]string, 0, len(ids))
 	seen := make(map[string]struct{}, len(ids))

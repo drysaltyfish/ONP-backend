@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/query"
 )
@@ -216,7 +217,7 @@ func decodeFieldRef(payload json.RawMessage, member string) (string, error) {
 // able to use the configuration (D2.2). The filter and sort validation is the
 // query pipeline's own compiler, so a saved configuration is always readable by
 // the read path.
-func validateConfig(fields []data.Field, viewType Type, cfg Config) (Config, error) {
+func validateConfig(fields []data.Field, viewType Type, cfg Config, registry *fieldtype.Registry) (Config, error) {
 	byID := make(map[string]data.Field, len(fields))
 	for _, field := range fields {
 		byID[field.ID] = field
@@ -244,7 +245,7 @@ func validateConfig(fields []data.Field, viewType Type, cfg Config) (Config, err
 				return Config{}, errInvalidField("config.filter", fieldID, "field is not an active field of the table")
 			}
 		}
-		if err := query.ValidateFilter(fields, cfg.Filter); err != nil {
+		if err := query.ValidateFilter(fields, registry, cfg.Filter); err != nil {
 			return Config{}, asValidation(err, "config.filter")
 		}
 	}
@@ -254,7 +255,7 @@ func validateConfig(fields []data.Field, viewType Type, cfg Config) (Config, err
 			return Config{}, errInvalidField("config.sort", key.Field, "field is not an active field of the table")
 		}
 	}
-	if err := query.ValidateSort(fields, cfg.Sort); err != nil {
+	if err := query.ValidateSort(fields, registry, cfg.Sort); err != nil {
 		return Config{}, asValidation(err, "config.sort")
 	}
 
@@ -275,7 +276,7 @@ func validateConfig(fields []data.Field, viewType Type, cfg Config) (Config, err
 	if err := validateGroup(byID, cfg.Group); err != nil {
 		return Config{}, err
 	}
-	if err := validateFormSection(byID, cfg.Form); err != nil {
+	if err := validateFormSection(byID, cfg.Form, registry); err != nil {
 		return Config{}, err
 	}
 	cfg.Form = normalizeFormSection(cfg.Form)
@@ -349,7 +350,7 @@ func collectFieldIDs(value any, out *[]string) {
 // defaultConfig is the configuration of the view created with a table: every
 // field in table order, all visible, no width, the default sort (creation time)
 // and the short row height.
-func defaultConfig(fields []data.Field) Config {
+func defaultConfig(fields []data.Field, registry *fieldtype.Registry) Config {
 	entries := make([]FieldSetting, 0, len(fields))
 	for _, field := range fields {
 		entries = append(entries, FieldSetting{Field: field.ID})
@@ -361,7 +362,7 @@ func defaultConfig(fields []data.Field) Config {
 // visibility and column width of every field that is still present are kept,
 // fields the view never listed are appended as visible, and entries of deleted
 // fields are dropped.
-func rewriteFieldOrder(fields []data.Field, cfg Config) Config {
+func rewriteFieldOrder(fields []data.Field, cfg Config, registry *fieldtype.Registry) Config {
 	current := make(map[string]FieldSetting, len(cfg.Fields))
 	for _, entry := range cfg.Fields {
 		current[entry.Field] = entry
@@ -375,7 +376,7 @@ func rewriteFieldOrder(fields []data.Field, cfg Config) Config {
 		next = append(next, entry)
 	}
 	cfg.Fields = next
-	cfg.Form = rewriteFormFieldOrder(fields, cfg.Form)
+	cfg.Form = rewriteFormFieldOrder(fields, cfg.Form, registry)
 	return cfg
 }
 
@@ -405,7 +406,7 @@ type ReadPlan struct {
 // is dropped as a whole: pruning a leaf out of an or/not group would change the
 // meaning of the stored filter, and the row predicate is applied on top anyway,
 // so dropping it can only widen the caller's own result, never its permissions.
-func EffectiveRead(fields []data.Field, viewType Type, cfg Config) ReadPlan {
+func EffectiveRead(fields []data.Field, viewType Type, cfg Config, registry *fieldtype.Registry) ReadPlan {
 	active := make(map[string]data.Field, len(fields))
 	for _, field := range fields {
 		active[field.ID] = field
@@ -507,7 +508,7 @@ func EffectiveRead(fields []data.Field, viewType Type, cfg Config) ReadPlan {
 	// The form field list degrades the same way: an entry whose field was
 	// deleted is dropped from the form and a field that can no longer be
 	// required is reported instead of failing the read.
-	for _, warning := range formWarnings(cfg.Form, fields) {
+	for _, warning := range formWarnings(cfg.Form, fields, registry) {
 		warn(warning.Field, warning.Code, warning.Message)
 	}
 	return ReadPlan{Filter: filter, Sort: sort, Mask: mask, Group: group, Warnings: warnings}

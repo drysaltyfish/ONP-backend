@@ -63,7 +63,7 @@ func TestPresenceIsAggregatedAndCleared(t *testing.T) {
 
 	alice := h.dial(tableID, token)
 	alice.hello(wait)
-	presence := alice.waitPresence(6*time.Second, func(body map[string]any) bool {
+	presence := alice.waitPresence(wait, func(body map[string]any) bool {
 		return presenceHas(body, ownerID)
 	})
 	if got := presenceUsers(presence); len(got) != 1 || !got[ownerID] {
@@ -72,12 +72,12 @@ func TestPresenceIsAggregatedAndCleared(t *testing.T) {
 
 	bob := h.dial(tableID, h.token(tenantID, member))
 	bob.hello(wait)
-	alice.waitPresence(6*time.Second, func(body map[string]any) bool {
+	alice.waitPresence(wait, func(body map[string]any) bool {
 		return presenceHas(body, ownerID, member)
 	})
 
 	bob.closeNow()
-	alice.waitPresence(6*time.Second, func(body map[string]any) bool {
+	alice.waitPresence(wait, func(body map[string]any) bool {
 		users := presenceUsers(body)
 		if len(users) != 1 {
 			return false
@@ -175,7 +175,7 @@ func TestQueueOverflowDropsPresenceThenClosesTheConnection(t *testing.T) {
 		// The healthy client confirms every write as it goes, so its own queue
 		// never fills and the business operations are demonstrably not lost.
 		confirmed := false
-		deadline := time.Now().Add(20 * time.Second)
+		deadline := time.Now().Add(wait)
 		for !confirmed {
 			if time.Now().After(deadline) {
 				t.Fatalf("healthy client never confirmed op %s", id)
@@ -199,7 +199,7 @@ func TestQueueOverflowDropsPresenceThenClosesTheConnection(t *testing.T) {
 	// 1013 close; reading it here also unblocks the server writer.
 	sawBackpressure := false
 	code := -1
-	closeDeadline := time.Now().Add(30 * time.Second)
+	closeDeadline := time.Now().Add(wait)
 	for time.Now().Before(closeDeadline) {
 		f, err := slow.next(time.Until(closeDeadline))
 		if err != nil {
@@ -258,14 +258,14 @@ func TestPermissionRevocationClosesTheSession(t *testing.T) {
 	h.unbind(tenantID, ownerID, h.appOfTable(tableID), bindingID)
 	h.notifyAuthzChanged(tenantID, member)
 
-	frame, err := watcher.next(5 * time.Second)
+	frame, err := watcher.next(wait)
 	if err != nil {
 		t.Fatalf("watcher did not receive the revocation error: %v", err)
 	}
 	if frame.str("type") != collab.FrameError || frame.str("code") != collab.CodePermission {
 		t.Fatalf("revocation frame = %+v", frame.body)
 	}
-	code := watcher.waitClose(5 * time.Second)
+	code := watcher.waitClose(wait)
 	if code != collab.CloseForbidden {
 		t.Fatalf("close code = %d, want 4403", code)
 	}
@@ -286,7 +286,7 @@ func TestTenantSuspensionAndTableDeletionCloseSessions(t *testing.T) {
 		t.Fatalf("suspend: %v", err)
 	}
 	h.notifyAuthzChanged(tenantID, ownerID)
-	if code := c.waitClose(5 * time.Second); code != collab.CloseForbidden {
+	if code := c.waitClose(wait); code != collab.CloseForbidden {
 		t.Fatalf("close code = %d, want 4403", code)
 	}
 
@@ -301,7 +301,7 @@ func TestTenantSuspensionAndTableDeletionCloseSessions(t *testing.T) {
 		t.Fatalf("delete table: %v", err)
 	}
 	h.notifyAuthzChanged(tenantID, ownerID)
-	if code := c2.waitClose(5 * time.Second); code != collab.CloseForbidden {
+	if code := c2.waitClose(wait); code != collab.CloseForbidden {
 		t.Fatalf("close code = %d, want 4403", code)
 	}
 }
@@ -325,14 +325,14 @@ func TestOversizeMessageIsRejectedAndClosed(t *testing.T) {
 		"type": "op", "id": "too-big", "record_id": recordID, "field_id": title.ID,
 		"base_version": 1, "value": string(big),
 	})
-	frame, err := c.next(5 * time.Second)
+	frame, err := c.next(wait)
 	if err != nil {
 		t.Fatalf("no rejection: %v", err)
 	}
 	if frame.str("code") != collab.CodeMessageBytes {
 		t.Fatalf("rejection = %+v", frame.body)
 	}
-	if code := c.waitClose(5 * time.Second); code != collab.CloseTooLarge {
+	if code := c.waitClose(wait); code != collab.CloseTooLarge {
 		t.Fatalf("close code = %d, want 1009", code)
 	}
 	if h.recordData(recordID)[title.ID] != "a" {
@@ -382,14 +382,14 @@ func TestConnectionLimitAndMessageBytesComeFromConfiguration(t *testing.T) {
 		"type": "op", "id": "big", "record_id": recordID, "field_id": title.ID,
 		"base_version": 1, "value": string(big),
 	})
-	frame, err := first.next(5 * time.Second)
+	frame, err := first.next(wait)
 	if err != nil {
 		t.Fatalf("no rejection: %v", err)
 	}
 	if frame.str("code") != collab.CodeMessageBytes {
 		t.Fatalf("rejection = %+v", frame.body)
 	}
-	if code := first.waitClose(5 * time.Second); code != collab.CloseTooLarge {
+	if code := first.waitClose(wait); code != collab.CloseTooLarge {
 		t.Fatalf("close code = %d, want 1009", code)
 	}
 }
