@@ -85,7 +85,7 @@ go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./.
 | gofmt | `gofmt -l .` | 无输出 | `test` 的 Gofmt 步骤；`milestone` 的 fmt-check | 否 |
 | 依赖整洁 | `go mod tidy -diff` | 无输出 | `test` 的 Module tidy；`milestone` 的 mod-check | 否 |
 | harness ratchet | `go run ./scripts/harnessmetrics` | support=113,208 B（并入集成分支后实测）/ 基线 153,600 B；seams 30/30、duplicates=0 → OK | `test` 的 Test harness ratchet；`milestone` 的 harness | 改文件名不再绕过（票 29 把 support 改成跨测试文件引用口径） |
-| 约定门禁 | `python scripts/check_conventions.py` | 24 条检查全 OK（5 条文档/体量 + 13 条命名 + 6 条结构；docs-links 覆盖 57 个 md、0 断链） | `test` 的 Convention gate；`milestone` 的 conventions | 换标识符名不再绕过：3 条结构检查 + 同文件重复装配守门 |
+| 约定门禁 | `python scripts/check_conventions.py` | 27 条检查全 OK（5 条文档/体量 + 13 条命名 + 6 条结构；docs-links 覆盖 57 个 md、0 断链） | `test` 的 Convention gate；`milestone` 的 conventions | 换标识符名不再绕过：3 条结构检查 + 同文件重复装配守门 |
 | 历史线性化 | `bash scripts/flatten-history.sh --check` | `graph_columns=10` → **红**（线性化是票 32 的收尾） | `history` job；`milestone` 的 history | 否：直接读 `git log --graph` |
 | vet | `go vet ./...` | 无输出 | `test` 的 Vet；`milestone` 的 vet | 否 |
 | 默认测试门禁 | `go test -timeout 30m ./...`（= `make test`） | 本票只跑受影响包（并行代理期间不跑全量）：`search` / `policy` / `jobs` / `io` / `app` 单包 `-count=1` 见票 29 回复 | `milestone` job（`make milestone-check` 的一步） | 否：不指定 `-p`，就是默认并发度 `GOMAXPROCS` |

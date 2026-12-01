@@ -238,7 +238,7 @@ RAW_INTERNAL_ERROR_SOURCES = {
 # so it is registered here instead of edited: the follow-up is db.Classify(err)
 # (or returning the typed error unchanged), after which this number goes back
 # to 56. Never raise it for a new site: name the source instead.
-INTERNAL_TOTAL_BUDGET = 57
+INTERNAL_TOTAL_BUDGET = 56
 
 # A call site that invents the cause (errs.Internal(fmt.Errorf(...)) /
 # errs.Internal(errors.New(...))) names no source: the reason is fabricated
