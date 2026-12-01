@@ -45,7 +45,11 @@ func TestCreateRecordComment(t *testing.T) {
 	}
 
 	// A comment is not a record write: it does not advance the table sequence.
-	if seq := h.tableSeq(f.TableID); seq != 1 {
+	var seq int64
+	if err := h.Pool.QueryRow(context.Background(), "SELECT seq FROM tables WHERE id=$1", f.TableID).Scan(&seq); err != nil {
+		t.Fatalf("read table seq: %v", err)
+	}
+	if seq != 1 {
 		t.Fatalf("table seq after one record and one comment = %d, want 1", seq)
 	}
 	if got := h.auditCount(f.TenantID, "comment.create"); got != 1 {

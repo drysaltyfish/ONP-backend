@@ -36,7 +36,10 @@ const (
 	supportCap = 60 * 1024
 	// supportBaseline is the measured support size of the ratchet. It may
 	// only shrink; raise it in the same commit that removes harness code.
-	supportBaseline = 101356
+	//
+	// M2 raises it once, under the per-ticket quota of spec §7.4: ticket 07
+	// (comments) added 5,892 B of shared harness, within its 6 KiB allotment.
+	supportBaseline = 107248
 	// ctorExemptBaseline is the measured number of legitimate construction
 	// seams. It may only shrink; raising it requires a review of the reason.
 	ctorExemptBaseline = 28

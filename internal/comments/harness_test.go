@@ -20,10 +20,9 @@ func TestMain(m *testing.M) { testutil.Main(m) }
 
 var testIDs = idgen.Or(nil)
 
-// harness is the shared stack plus the comment fixtures. The service graph and
-// the HTTP surface come from testutil.NewStack (app.Build and the production
-// middleware chain); this file only adds the tenant fixture, the role bindings
-// and the response helpers the assertions read.
+// harness is the shared stack plus the comment fixtures: testutil.NewStack owns
+// the service graph and the HTTP surface, this file adds the fixtures and the
+// response helpers.
 type harness struct {
 	t testing.TB
 	*testutil.Stack
@@ -129,17 +128,6 @@ func (h *harness) primaryFieldID(f fixture) string {
 	}
 	h.t.Fatalf("table %s has no primary field", f.TableID)
 	return ""
-}
-
-// tableSeq reads the table sequence number, the record-write counter a comment
-// must never advance.
-func (h *harness) tableSeq(tableID string) int64 {
-	h.t.Helper()
-	var seq int64
-	if err := h.Pool.QueryRow(context.Background(), "SELECT seq FROM tables WHERE id=$1", tableID).Scan(&seq); err != nil {
-		h.t.Fatalf("read table seq: %v", err)
-	}
-	return seq
 }
 
 // auditCount counts the audit rows of one action in a tenant.
