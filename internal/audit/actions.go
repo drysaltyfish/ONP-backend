@@ -117,6 +117,12 @@ func summarizeValue(spec ActionSpec, value any) any {
 	return out
 }
 
+// configSummaryFields is the summary whitelist of the three configuration
+// write actions. configsvc emits exactly this shape (see changeSummary): the
+// scope metadata and a nested details map, so the concrete configuration keys
+// never reach the top level of an audit summary.
+var configSummaryFields = []string{"scope", "scope_id", "changed_keys", "version", "details"}
+
 // DefaultRegistry is the registry shared by every slice. Later slices add
 // their actions here so that names, resource types and summaries stay
 // consistent.
@@ -148,9 +154,15 @@ func DefaultRegistry() *Registry {
 		// Platform-scope configuration has no tenant, so these actions must
 		// accept a tenantless event; without AllowSystem every global write
 		// would roll back on its own audit entry.
-		ActionSpec{Name: "config.write", ResourceType: "config", AllowSystem: true, Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
-		ActionSpec{Name: "config.update", ResourceType: "config", AllowSystem: true, Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
-		ActionSpec{Name: "config.rollback", ResourceType: "config", AllowSystem: true, Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
+		//
+		// The summaries are metadata shaped: scope facts plus one details map
+		// holding the configuration key/value pairs that actually moved.
+		// Keeping the values one level down is what lets this whitelist stay
+		// the sensitive-key and "explainable members" backstop instead of
+		// being relaxed to admit arbitrary configuration keys.
+		ActionSpec{Name: "config.write", ResourceType: "config", AllowSystem: true, Fields: configSummaryFields},
+		ActionSpec{Name: "config.update", ResourceType: "config", AllowSystem: true, Fields: configSummaryFields},
+		ActionSpec{Name: "config.rollback", ResourceType: "config", AllowSystem: true, Fields: configSummaryFields},
 		ActionSpec{Name: "record.create", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields"}},
 		ActionSpec{Name: "record.update", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields", "version", "previous_value", "value"}},
 		ActionSpec{Name: "record.delete", ResourceType: "record", Fields: []string{"table_id", "record_id", "reason", "status"}},

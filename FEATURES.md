@@ -142,8 +142,15 @@ gantt
 | 不存在 | `resource.not_found` | 404 |
 | 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict` | 409 |
 | 校验 | `validation.invalid`（附 `details.fields[]`） | 422 |
-| 限额 | `limit.app_count_exceeded`、`limit.record_count_exceeded`、`limit.rate_exceeded` | 429 / 409 |
+| 限额（配额） | `limit.app_count_exceeded`、`limit.record_count_exceeded` | 409 |
+| 限额（体积） | `limit.import_file_exceeded` | 413 |
+| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large` | 422 |
+| 限额（速率） | `limit.rate_exceeded` | 429 |
 | 服务端 | `internal.error`、`internal.unavailable` | 500 / 503 |
+
+限额类跨四档状态码，**不是只有 429/409**：配额（应用/记录数）409、导入文件体积 413、单次请求内上限
+（导入行数、页大小、批量大小、选项数、恢复条数、导出体积）422、速率与并发连接 429。集成者的通用错误
+处理必须把 413/422 一并归到限额分支，只按 429/409 判会把「缩小请求再试」的限额失败误判成参数校验失败。
 
 ### 5.4 分页
 
@@ -161,7 +168,7 @@ gantt
 | `both`（offset + cursor） | records 列表、records:query、视图取数 `views/{id}/records`、共享视图取数 `shared/views/{token}/records`、admin/audit、admin/alerts | `offset` 或 `cursor` 二选一 + `limit` | offset 页 `items`+`total`；cursor 页 `items`+`next_cursor` |
 | `none` | 其余非列表端点（含 `records:aggregate`、`records:search`、记录级 history、任务详情 `jobs/{id}`、`imports/{id}`、`exports/{id}`、产物下载、`notifications:read`、`admin/audit/exports`、`admin/search:reindex`），以及不分页的小列表（如 `groups/{id}/members`、`tables/{id}/views`） | 无分页参数 | 无 `total`/`next_cursor` |
 
-- `limit` 默认 100、上限 1000（协议上限）；租户配置只能下调上限，不能放宽。
+- `limit` 默认 100、上限 1000（协议上限）；租户配置只能下调上限，不能放宽。默认页大小随租户上限收敛（租户上限低于 100 时默认取该上限），只有请求显式传入的 `limit` 才判上限。
 - 只有 `offset` 的资源收到 `?cursor=` 返回 422 `pagination.cursor_unsupported`：不静默按 offset
   返回第一页，否则客户端会把「第一页」当成「已到末页」。
 - `both` 资源在同一请求里同时给 `offset` 与 `cursor` 仍返回 422 `validation.invalid`（没有优先级）。
