@@ -140,16 +140,16 @@ gantt
 | 认证 | `auth.invalid_credentials`、`auth.token_expired` | 401 |
 | 授权 | `perm.denied`、`field.forbidden`、`scope.insufficient` | 403 |
 | 不存在 | `resource.not_found` | 404 |
-| 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict`、`group.name_conflict`、`tenant.name_conflict`、`user.username_conflict`、`role.bound`、`role.system`、`group.bound`、`idempotency.in_progress`、`idempotency.key_reused` | 409 |
+| 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict`、`group.name_conflict`、`tenant.name_conflict`、`user.username_conflict`、`role.bound`、`role.system`、`group.bound`、`idempotency.in_progress`、`idempotency.key_reused`、`records.table_busy` | 409 |
 | 校验 | `validation.invalid`（附 `details.fields[]`）、`validation.limits_not_supported`、`validation.unsupported_resource_type` | 422 |
 | 请求体 | `request.unsupported_media_type` | 415 |
 | 限额（配额） | `limit.app_count_exceeded`、`limit.record_count_exceeded` | 409 |
 | 限额（体积） | `limit.import_file_exceeded` | 413 |
-| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large`、`limit.mention_count_exceeded` | 422 |
+| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.convert_rows_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large`、`limit.mention_count_exceeded` | 422 |
 | 限额（速率） | `limit.rate_exceeded` | 429 |
 | 功能开关 | `feature.disabled`（F-PLT-003 的开关关闭时） | 501 |
 | 任务终态 | `job.cancelled`、`job.failed`、`job.handler_unavailable` | 非 HTTP 码：任务行终态的 `job.error.code`（`GET /v1/jobs/{job_id}`） |
-| 服务端 | `internal.error`、`internal.unavailable` | 500 / 503 |
+| 服务端 | `internal.error`、`internal.unavailable`、`records.write_timeout`（导入语句超时，可重试） | 500 / 503 |
 
 限额类跨四档状态码，**不是只有 429/409**：配额（应用/记录数）409、导入文件体积 413、单次请求内上限
 （导入行数、页大小、批量大小、选项数、恢复条数、导出体积）422、速率与并发连接 429。集成者的通用错误
@@ -226,6 +226,8 @@ gantt
 | 单条评论提及主体数 | 50 个（`limit.mentions_per_comment`；群组按展开成员各计一个；超限 422 `limit.mention_count_exceeded`） |
 | 单次导入文件 | 50 MiB（`limit.import_file_bytes`） |
 | 单次导入数据行 | 100,000 行（`limit.import_rows`） |
+| 单次类型转换数据行 | 100,000 行（`limit.convert_rows`；超限 422 `limit.convert_rows_exceeded`，提示改走异步任务） |
+| 单次转换批大小 | 1,000 行（`limit.convert_batch`；按主键游标分批读写，内存上界是批大小而不是整表） |
 | 单次表级恢复记录 | 10,000 条（常量 `records.RestoreRecordLimit`，不可热更、不可按租户覆盖） |
 | 搜索返回 | 100 条（默认 20，不翻页） |
 | 单租户请求速率 | 100 req/s（用户级 20 req/s） |

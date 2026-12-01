@@ -5,7 +5,7 @@ import (
 	"unicode/utf8"
 )
 
-// Fragments locates the query terms in one stored text value and returns the
+// fragments locates the query terms in one stored text value and returns the
 // highlight pieces of the response: a plain fragment around each hit, at most
 // maxFragments of them, at most radius runes of context on each side. The match
 // runs in Go instead of ts_headline so the fragment is built from the derived
@@ -15,7 +15,7 @@ import (
 // Matching is case-insensitive and keeps the original spelling: the index is
 // lower-cased, the fragment is not. Overlapping occurrences share one fragment,
 // and a fragment whose context was cut at either end is marked with an ellipsis.
-func Fragments(text string, terms []string, radius, maxFragments int) []string {
+func fragments(text string, terms []string, radius, maxFragments int) []string {
 	if text == "" || len(terms) == 0 || maxFragments <= 0 {
 		return nil
 	}

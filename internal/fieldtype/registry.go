@@ -11,10 +11,7 @@
 // same declarations. See docs/adr/0014-strategy-and-enforcement-in-one-layer.md.
 package fieldtype
 
-import (
-	"errors"
-	"sync/atomic"
-)
+import "errors"
 
 var (
 	// ErrUnknownType reports a type identifier the registry does not know.
@@ -173,27 +170,6 @@ func Require(reg *Registry) *Registry {
 		panic("fieldtype: a registry is required")
 	}
 	return reg
-}
-
-// defaultRegistry is the transitional process registry. Ticket 06 phase 2
-// deletes it together with Default and SetDefault: the io encoder files that
-// still call them are owned by ticket 05 and are migrated once its rewrite
-// lands. Every other caller takes the registry from its Deps.
-var defaultRegistry atomic.Pointer[Registry]
-
-// SetDefault installs the composed registry as the process default. The
-// composition root calls it once, right after New. Transitional; see
-// defaultRegistry.
-func SetDefault(reg *Registry) { defaultRegistry.Store(Require(reg)) }
-
-// Default returns the process-wide registry: the one the composition installed,
-// or the M1 registry when nothing was installed. Transitional; see
-// defaultRegistry. New code takes the registry from its Deps instead.
-func Default() *Registry {
-	if reg := defaultRegistry.Load(); reg != nil {
-		return reg
-	}
-	return M1()
 }
 
 // Lookup returns one declaration.

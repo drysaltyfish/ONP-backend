@@ -57,6 +57,10 @@ type ViewReader interface {
 type JobRunner interface {
 	Submit(ctx context.Context, in jobs.SubmitInput) (jobs.Job, error)
 	Get(ctx context.Context, id string) (jobs.Job, error)
+	// List pages the tasks of one table. The projection of a job row belongs to
+	// the framework: this slice reads it here instead of carrying a second copy
+	// of the columns (ticket 26, item 3).
+	List(ctx context.Context, filter jobs.Filter) ([]jobs.Job, int, error)
 	Register(kind jobs.Kind, handler jobs.Handler)
 	// GuardRetry installs the input check of a retry: an import whose staged
 	// upload is gone cannot be re-run.
@@ -104,9 +108,9 @@ type Deps struct {
 	// directory. Empty falls back to jobs.ArtifactDir(Dir).
 	Dir string
 	// Registry is the field type registry. It is required: the header mapping
-	// and the cell encoding read the same declarations the write path
-	// normalizes with (ticket 06). The encoder files of ticket 05 are still
-	// reading the process registry; this field is their phase 2 input.
+	// (which types the server maintains) and the write path normalize with the
+	// same declarations, so an export/import can never disagree with the record
+	// service about a field type (ticket 06).
 	Registry *fieldtype.Registry
 }
 

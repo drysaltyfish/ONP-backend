@@ -304,7 +304,7 @@ func validateGroup(byID map[string]data.Field, group []string) error {
 			return errSection("config.group", "the group repeats field "+fieldID)
 		}
 		seen[fieldID] = struct{}{}
-		if !groupableField(field.Type) {
+		if !query.GroupableType(field.Type) {
 			return errSection("config.group", "a "+string(field.Type)+" field cannot be a group dimension")
 		}
 	}
@@ -481,7 +481,7 @@ func EffectiveRead(fields []data.Field, viewType Type, cfg Config, registry *fie
 			deleted(fieldID)
 			continue
 		}
-		if !groupableField(field.Type) {
+		if !query.GroupableType(field.Type) {
 			degraded(fieldID, "config.group")
 			continue
 		}

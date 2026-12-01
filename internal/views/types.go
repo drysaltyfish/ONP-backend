@@ -6,27 +6,14 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 )
 
-// This file holds the type-specific half of the view configuration: the type
-// whitelist, the group whitelist and the per-type rules of spec D2.1/D2.2.
+// This file holds the type-specific half of the view configuration: the
+// per-type rules of spec D2.1/D2.2.
 //
-// The whitelists deliberately mirror the query pipeline instead of importing
-// it: a view may only store a configuration the read path can compile, and the
-// aggregate compiler (ticket 03) owns the group dimension rule. Keeping the
-// copy here lets the save path name the offending configuration section, which
-// the read path cannot do.
-
-// groupableField reports whether a field type may be a group dimension. The
-// set matches query's group whitelist: the enumerable types group by their
-// whole stored value, a lookup or a formula has no stored value to group.
-func groupableField(t fieldtype.Type) bool {
-	switch t {
-	case fieldtype.Text, fieldtype.SingleSelect, fieldtype.MultiSelect, fieldtype.Date,
-		fieldtype.Checkbox, fieldtype.User, fieldtype.Link, fieldtype.DuplexLink:
-		return true
-	default:
-		return false
-	}
-}
+// The group dimension rule is not repeated here: validateGroup asks
+// query.GroupableType, the one source the aggregate and the grouped read use,
+// so a view can never store a dimension the read path refuses (F-VEW-003). The
+// save path only adds the section diagnostic ("config.group"), which the read
+// path cannot name.
 
 // selectField reports whether a field type is a select type, the group
 // dimension a kanban board needs.

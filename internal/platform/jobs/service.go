@@ -232,6 +232,35 @@ func (s *Service) Get(ctx context.Context, id string) (Job, error) {
 	return s.decorate(ctx, job), nil
 }
 
+// List returns one page of jobs matching filter, newest first, with the total
+// count of the filter and the derived download URL of each job's first live
+// artifact. It is the single read of the jobs table: a slice that lists tasks
+// (imports, exports) projects these rows instead of carrying a second copy of
+// the columns.
+func (s *Service) List(ctx context.Context, filter Filter) ([]Job, int, error) {
+	if filter.TenantID == "" {
+		filter.TenantID = tenantOf(ctx)
+	}
+	if filter.TenantID == "" {
+		return nil, 0, errs.Unauthorized("tenant.required", "a tenant is required to list jobs")
+	}
+	if filter.Limit <= 0 {
+		filter.Limit = defaultListLimit
+	}
+	items, total, err := listJobs(ctx, s.pool, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	urls, err := artifactURLs(ctx, s.pool, jobIDs(items))
+	if err != nil {
+		return nil, 0, err
+	}
+	for index := range items {
+		items[index].DownloadURL = urls[items[index].ID]
+	}
+	return items, total, nil
+}
+
 // Cancel asks to stop a job. A pending job is cancelled at once. A running job
 // is asked to stop cooperatively: the status stays running until its handler
 // returns, because the handler must first roll its own work back. A job that

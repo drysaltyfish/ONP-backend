@@ -191,10 +191,6 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Transitional: the io encoder files of ticket 05 still read the process
-	// registry until their rewrite lands (ticket 06 phase 2 migrates them and
-	// deletes SetDefault/Default).
-	fieldtype.SetDefault(registry)
 	// The job framework is a constructor input of the slices that queue work
 	// (search, restore, import/export, audit export), so it is built before them
 	// instead of being patched in afterwards: it needs only the pool, the audit

@@ -65,6 +65,9 @@ type writeSession struct {
 	// relations is the prepared relation maintenance of this transaction (ticket
 	// 02 edge table); nil when the table has no relation field.
 	relations RelationMaintenance
+	// hints are the broadcast facts of this write (the merge report and the
+	// character update of a text cell); the publisher receives them explicitly.
+	hints BroadcastHints
 	// summary is set by a bulk write (import, table-level restore): the whole
 	// transaction speaks to the subscribers through one table_changed frame, so
 	// its operations are inserted as suppressed and no per-record audit entry is
@@ -309,7 +312,7 @@ func (sess *writeSession) broadcast(ctx context.Context) {
 		seqs = append(seqs, op.Seq)
 	}
 	status := BroadcastBroadcast
-	if err := sess.s.publisher.Publish(bctx, events); err != nil {
+	if err := sess.s.publisher.Publish(bctx, events, sess.hints); err != nil {
 		status = BroadcastFailed
 		sess.s.log.ErrorContext(bctx, "record broadcast failed",
 			"table_id", sess.table.ID, "first_seq", seqs[0], "count", len(seqs), "error", err)
