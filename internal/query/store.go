@@ -7,8 +7,8 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/records"
+	"github.com/jackc/pgx/v5"
 )
 
 // run executes one compiled plan and projects the rows. It fetches one row more
@@ -24,32 +24,34 @@ func (s *Service) run(ctx context.Context, q db.Querier, built plan, cat *catalo
 		args = append(args, *built.offset)
 	}
 	rows, err := q.Query(ctx, statement, args...)
-	if err != nil {
-		return Page{}, errs.Internal(err)
+	if _, err := db.One("record", []records.Record{}, err); err != nil {
+		return Page{}, err
 	}
 	defer rows.Close()
 
-	items := make([]records.Record, 0, built.limit)
-	hasMore := false
-	for rows.Next() {
-		if len(items) == built.limit {
-			hasMore = true
-			break
-		}
-		record, err := records.ScanRecord(rows)
+	fetched, err := db.Collect(rows, func(row pgx.Rows) (records.Record, error) {
+		record, err := records.ScanRecord(row)
 		if err != nil {
-			return Page{}, errs.Internal(err)
+			return records.Record{}, err
 		}
-		items = append(items, project(cat, record, selection, mask))
-	}
-	if err := rows.Err(); err != nil {
-		return Page{}, errs.Internal(err)
+		return project(cat, record, selection, mask), nil
+	})
+	if _, err := db.One("record", fetched, err); err != nil {
+		return Page{}, err
 	}
 	// Close the cursor before the count query: when q is the caller's
 	// transaction (the collaboration snapshot), a second statement on the same
 	// connection while the rows are open fails with "conn busy". q may be the
 	// pool for a regular page, where the pool would hide the mistake.
 	rows.Close()
+	hasMore := len(fetched) > built.limit
+	items := fetched
+	if hasMore {
+		items = fetched[:built.limit]
+	}
+	if items == nil {
+		items = []records.Record{}
+	}
 	page := Page{Items: items}
 	if len(items) == 0 {
 		page.Items = []records.Record{}
@@ -80,8 +82,9 @@ func (s *Service) run(ctx context.Context, q db.Querier, built plan, cat *catalo
 // count returns the total number of rows the same filter and predicate match.
 func (s *Service) count(ctx context.Context, q db.Querier, built plan) (int, error) {
 	var total int
-	if err := q.QueryRow(ctx, "SELECT count(*) FROM records WHERE "+built.where, built.args...).Scan(&total); err != nil {
-		return 0, errs.Internal(err)
+	scanErr := q.QueryRow(ctx, "SELECT count(*) FROM records WHERE "+built.where, built.args...).Scan(&total)
+	if _, err := db.One("record", total, scanErr); err != nil {
+		return 0, err
 	}
 	return total, nil
 }
