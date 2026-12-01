@@ -30,12 +30,14 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 - 导入语义从「分批提交且可回滚整次」改为「整次单事务，失败/取消整体回滚」。
 - 产物下载统一为 `GET /v1/artifacts/{id}/content`（不再有按业务资源的下载 URL）；审计导出新增异步形态。
 - `make milestone-check` 聚合 spec / harness ratchet / conventions / history / vet，作为 milestone 收尾闸门。
-- harness ratchet 在 M2 收尾按实测重新冻结：support 153,600 B（实测 152,923 B）、construction seams 32（实测 32）。
+- harness ratchet 在 M2 收尾按实测重新冻结：support 153,600 B（实测 153,015 B）、construction seams 32（实测 32）。
+- 规格裁决：F-COL-002 原先「`base_version` 落后 → 返回 `conflict` 并附当前值、不覆盖」的验收被 F-COL-006 取代（最后写入者胜），`conflict` 帧只保留 `record_deleted` 与 `base_version_ahead`；客户端改用 `op_applied.previous_value` 与审计前值提示覆盖（见 FEATURES §11 F-COL-002 的裁决句）。
 
 ### Fixed
 
 - 视图分组配置引用已删字段/主体时按降级 + warning 处理，不再让整张视图不可读。
 - 搜索在分词模型不一致时返回 409 而不是给出与索引不同空间的结果。
+- 文档校准：协同断线补齐上限统一为 10,000（= `collab.DefaultResumeMaxOps`）、harness support 实测统一为 153,015 B、FEATURES §5.3 的限额分类补上 413/422 的 7 个码、openapi 视图创建描述去掉 M1 口径并把从未返回过的 `validation.view_config_unsupported` 换成 422 `validation.invalid` + `details.fields[]`、README 的契约门禁措辞收窄为「挂载与认证不漂移」。
 
 ### Security
 

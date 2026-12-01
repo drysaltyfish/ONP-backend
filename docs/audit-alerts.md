@@ -65,6 +65,35 @@ type RetentionProvider interface { AuditRetentionDays() int }
 
 - `audit_logs` 只追加：触发器拒绝 `UPDATE`、`DELETE`、`TRUNCATE`。唯一例外是 `audit_purge_before(cutoff, batch)`，它在函数内部以 `set_config('onp.audit_purge','on',true)` 打开会话级开关、删除一批后立刻复位并返回条数。
 - 前值/后值按审计动作注册表（`actions.go`）裁剪，只保留可解释字段；`password`、`token`、`authorization` 等键在任何动作下都会被剥离。
+
+### 配置类动作的前后值形状
+
+`config.write` / `config.update` / `config.rollback` 的 `Before` / `After` 是**元数据形状**，
+不是「配置键 → 值」的扁平 map。一次把 `limit.batch_size` 从 500 改成 300 的写入落库为：
+
+```json
+{
+  "scope": "tenant",
+  "scope_id": "tenant-1",
+  "changed_keys": ["limit.batch_size"],
+  "version": 12,
+  "details": {"limit.batch_size": 300}
+}
+```
+
+- `before_summary.details` 是该次写入**之前**的值，`after_summary.details` 是**之后**的值。
+  新增键的旧值、被删除键的新值都是 `null`（JSON null），不是「没有这个键」。
+- `changed_keys` 只列本批次真正变化的键（升序），与 `details` 的键集合一致；
+  `version` 是这次写入新建的版本号，指向 `config_versions` 的同一行事实。
+  回滚（`config.rollback`）同形：`details` 是回滚真正改变的键，`version` 是新版本，
+  不是被回滚到的目标版本。
+- 具体键值放在 `details` 里而不是顶层，是为了让动作白名单继续只放行固定元数据名：
+  白名单外的顶层键（含 `password` / `token` / `authorization` 等敏感键）照旧被
+  `summarizeValue` 丢弃，白名单本身不因配置键动态变化而失效。
+  `details` 的成员只会是配置注册表里的键（`limit.*`、`collab.*`、`audit.*`、`feature.*`），
+  都是带点的名字，不会与 `sensitiveKeys` 的扁平名字（`password`、`body`…）冲突。
+- 写了一批「值没变」的请求时（`changed_keys` 为 `[]`、`details` 为 `{}`），摘要列仍然写入
+  scope 元数据，不再退化成 NULL；读取侧按「`details` 可能为空」处理即可。
 - `Record` 失败时返回错误并发 `audit.write_failed` 告警，调用方必须回滚业务事务；审计与业务写入因此同生共死。
 - 触发器与清理函数是**纵深防御**，不是唯一边界：生产应使用独立的迁移账号与应用账号，应用账号不应持有 DDL 或直接执行任意 SQL 的权限。任何能执行 SQL 的账号都可以设置 `onp.audit_purge`，因此该账号必须与只读/审计查询账号分离。
 - `alerts` 唯一键为 `(tenant_key, fingerprint, window_start)`；`ON CONFLICT` 递增 `event_count` 并更新 first/last seen，因此多实例并发写入不会产生重复行。

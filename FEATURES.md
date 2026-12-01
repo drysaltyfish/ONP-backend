@@ -142,8 +142,15 @@ gantt
 | 不存在 | `resource.not_found` | 404 |
 | 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict` | 409 |
 | 校验 | `validation.invalid`（附 `details.fields[]`） | 422 |
-| 限额 | `limit.app_count_exceeded`、`limit.record_count_exceeded`、`limit.rate_exceeded` | 429 / 409 |
+| 限额（配额） | `limit.app_count_exceeded`、`limit.record_count_exceeded` | 409 |
+| 限额（体积） | `limit.import_file_exceeded` | 413 |
+| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large` | 422 |
+| 限额（速率） | `limit.rate_exceeded` | 429 |
 | 服务端 | `internal.error`、`internal.unavailable` | 500 / 503 |
+
+限额类跨四档状态码，**不是只有 429/409**：配额（应用/记录数）409、导入文件体积 413、单次请求内上限
+（导入行数、页大小、批量大小、选项数、恢复条数、导出体积）422、速率与并发连接 429。集成者的通用错误
+处理必须把 413/422 一并归到限额分支，只按 429/409 判会把「缩小请求再试」的限额失败误判成参数校验失败。
 
 ### 5.4 分页
 
@@ -161,7 +168,7 @@ gantt
 | `both`（offset + cursor） | records 列表、records:query、视图取数 `views/{id}/records`、共享视图取数 `shared/views/{token}/records`、admin/audit、admin/alerts | `offset` 或 `cursor` 二选一 + `limit` | offset 页 `items`+`total`；cursor 页 `items`+`next_cursor` |
 | `none` | 其余非列表端点（含 `records:aggregate`、`records:search`、记录级 history、任务详情 `jobs/{id}`、`imports/{id}`、`exports/{id}`、产物下载、`notifications:read`、`admin/audit/exports`、`admin/search:reindex`），以及不分页的小列表（如 `groups/{id}/members`、`tables/{id}/views`） | 无分页参数 | 无 `total`/`next_cursor` |
 
-- `limit` 默认 100、上限 1000（协议上限）；租户配置只能下调上限，不能放宽。
+- `limit` 默认 100、上限 1000（协议上限）；租户配置只能下调上限，不能放宽。默认页大小随租户上限收敛（租户上限低于 100 时默认取该上限），只有请求显式传入的 `limit` 才判上限。
 - 只有 `offset` 的资源收到 `?cursor=` 返回 422 `pagination.cursor_unsupported`：不静默按 offset
   返回第一页，否则客户端会把「第一页」当成「已到末页」。
 - `both` 资源在同一请求里同时给 `offset` 与 `cursor` 仍返回 422 `validation.invalid`（没有优先级）。
@@ -459,8 +466,9 @@ gantt
 ### F-COL-002 提交单元格操作
 - 里程碑：M1
 - 行为：客户端发送 `op{record_id, field_id, base_version, value}`；服务端校验权限与版本后执行，成功则分配全局 `seq` 并广播。
-- 验收：Given `base_version` 落后且非可合并类型，Then 返回 `conflict` 并附当前值，不覆盖；Given 无字段写权限，Then `forbidden`，连接不断开。
-- API：WebSocket 消息 `op`｜数据：`records`、`operations`｜权限：`record:update` + 字段权限
+- 验收：Given `base_version` 落后且非可合并类型，Then 按 F-COL-006 的后写胜裁决：写入生效、最终值等于后到者、被覆盖值写入审计，**不返回 `conflict`**、不静默丢弃；Given `base_version` 超前或记录已删除，Then 返回 `conflict` 且 `reason` 为 `base_version_ahead` / `record_deleted`，不覆盖；Given 无字段写权限，Then `forbidden`，连接不断开。
+- API：WebSocket 消息 `op`｜数据：`records`、`operations`、`audit_logs`｜权限：`record:update` + 字段权限
+- 裁决（refactor-07，2026-12-01）：本条原先的「`base_version` 落后 → 返回 `conflict` 并附当前值、不覆盖」验收与 F-COL-006 的最后写入者胜互相矛盾，**被 F-COL-006 取代**——实现、`docs/api/collab-protocol.md` 与 F-COL-007 的合并路径都只做后写胜。降级说明：服务端不再把「落后一个版本」当成可拒绝的冲突，客户端收不到带当前值的 `conflict`，必须以 `op_applied` 的服务端值为准，并从 `op_applied.previous_value`（`overwritten=true`）与 `record.update` 审计里的被覆盖前值生成覆盖提示；`conflict` 帧只保留 `record_deleted` 与 `base_version_ahead` 两种「无法裁决」的理由。可合并的文本类型不适用本条，按 F-COL-007 走字符级合并。
 
 ### F-COL-003 操作广播与序号
 - 里程碑：M1
@@ -482,8 +490,8 @@ gantt
 
 ### F-COL-006 冲突裁决与审计
 - 里程碑：M1
-- 行为：不可合并类型采用最后写入者胜（按服务端接收序），被覆盖值写入审计；可合并类型进入合并流程。
-- 验收：Given 两次写入冲突，Then 最终值等于后到者，且审计中可查到被覆盖的前值；Given 同一操作重复投递，Then 按幂等键只生效一次。
+- 行为：不可合并类型采用最后写入者胜（按服务端接收序），被覆盖值写入审计（广播帧 `op_applied.overwritten=true` 并带 `previous_value`，审计为 `record.update` 的前值）；可合并类型进入合并流程。`conflict` 只在无法裁决时发出（`record_deleted` / `base_version_ahead`）；`base_version` 落后属于可裁决，按本条覆盖、不发 `conflict`。
+- 验收：Given 两次写入冲突，Then 最终值等于后到者，且审计中可查到被覆盖的前值；Given `base_version` 落后且字段不可合并，Then 后写者胜、`op_applied.overwritten=true` 并带前值、不返回 `conflict`（F-COL-002 原先「落后即 `conflict`」的验收已被本条取代）；Given 同一操作重复投递，Then 按幂等键只生效一次。
 - API：WebSocket `op` → `op_applied` / `conflict`｜数据：`operations`、`audit_logs`｜权限：系统
 
 ### F-COL-007 文本合并

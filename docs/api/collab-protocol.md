@@ -34,10 +34,13 @@ Upgrade: websocket
 握手成功的第一个服务端帧是 `hello`；客户端在收到 `hello` 之前发送的业务帧被忽略并记日志。
 
 ```json
-{"type":"hello","table_id":"01J...","seq":12,"session_id":"01J...","heartbeat_seconds":20,"resume_max_ops":100000}
+{"type":"hello","table_id":"01J...","seq":12,"session_id":"01J...","heartbeat_seconds":20,"resume_max_ops":10000}
 ```
 
 `seq` 是握手瞬间的表序号：客户端据此判断自己是否漏收。
+
+`resume_max_ops` 是断线补齐的增量上限，取自 configsvc 配置 `collab.resume_max_ops`（默认 10000 条，
+代码常量 `collab.DefaultResumeMaxOps`），不是客户端可协商的值。
 
 ## 消息
 
@@ -216,7 +219,7 @@ Upgrade: websocket
 
 - 每张表的序号单调递增、无空洞；服务端按序号顺序向同表订阅者投递（并发提交造成的乱序在广播侧重排，
   缺口会等待最多 1s，超时按最小待发序号继续并告警）。客户端发现空洞应主动 `resume`。
-- `resume{since}`：保留窗口 = `collab.resume_max_ops`（默认 100000 条）与 `collab.retention_hours`
+- `resume{since}`：保留窗口 = `collab.resume_max_ops`（默认 10000 条）与 `collab.retention_hours`
   （默认 168 小时）取先到者。窗口内从 `since+1` 起分块返回 `ops`（每块 ≤ 500 条，`has_more` 指示是否还有），
   服务端会连续把窗口内的块发完。
 - 窗口外：先发 `snapshot_required{since, oldest_seq}`，再发分块 `snapshot`（每块
@@ -257,7 +260,7 @@ Upgrade: websocket
 | `collab.queue_messages` | 256 | 每连接待发消息条数上限 |
 | `collab.queue_bytes` | 1048576 | 每连接待发字节上限 |
 | `collab.snapshot_chunk_records` | 1000 | 快照分块行数（上限 1000） |
-| `collab.resume_max_ops` | 100000 | 增量保留条数 |
+| `collab.resume_max_ops` | 10000 | 增量保留条数 |
 | `collab.retention_hours` | 168 | 增量保留时长（与条数取先到者） |
 | `limit.collab_connections` | 500 | 单租户并发连接数，握手期 429 |
 
