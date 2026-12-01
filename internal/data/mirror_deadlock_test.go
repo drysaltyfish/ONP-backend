@@ -41,6 +41,7 @@ func TestConcurrentOppositeDuplexRelationsBothSucceed(t *testing.T) {
 		{secondTable, firstTable},
 	}
 	statuses := make([]int, len(targets))
+	bodies := make([]string, len(targets))
 	var wg sync.WaitGroup
 	for index, pair := range targets {
 		wg.Add(1)
@@ -51,6 +52,7 @@ func TestConcurrentOppositeDuplexRelationsBothSucceed(t *testing.T) {
 				"property": map[string]any{"target_table_id": target},
 			})
 			statuses[index] = res.status
+			bodies[index] = string(res.raw)
 		}(index, pair.tableID, pair.target)
 	}
 	<-barrier.entered
@@ -60,7 +62,7 @@ func TestConcurrentOppositeDuplexRelationsBothSucceed(t *testing.T) {
 
 	for index, status := range statuses {
 		if status != http.StatusCreated {
-			t.Fatalf("duplex relation %d = %d, want both sides created", index, status)
+			t.Fatalf("duplex relation %d = %d body=%s, want both sides created", index, status, bodies[index])
 		}
 	}
 	for _, tableID := range []string{firstTable, secondTable} {

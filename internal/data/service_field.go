@@ -71,54 +71,65 @@ func (s *Service) CreateField(ctx context.Context, tableID string, in FieldInput
 		return Field{}, err
 	}
 	var field Field
-	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
-		if err != nil {
-			return err
-		}
-		if s.limits() != nil {
-			if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindFields, int64(locked.FieldCount), 1); err != nil {
+	// A bidirectional relation locks the peer table inside this transaction, and
+	// the peer is only known after the source table is already locked, so two
+	// requests creating A->B and B->A take the two locks in opposite order.
+	// PostgreSQL aborts one of them with deadlock_detected; the retry runs after
+	// the winner has committed (or the cycle has been broken) and succeeds.
+	for attempt := 0; ; attempt++ {
+		field = Field{}
+		txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
+			if err != nil {
 				return err
 			}
+			if s.limits() != nil {
+				if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindFields, int64(locked.FieldCount), 1); err != nil {
+					return err
+				}
+			}
+			if err := s.hooks.validateField(ctx, tx, locked, nil, in); err != nil {
+				return err
+			}
+			position, positionErr := maxFieldPosition(ctx, tx, locked.ID)
+			position, err = db.One("field", position, positionErr)
+			if err != nil {
+				return err
+			}
+			created, err := s.createFieldTx(ctx, tx, locked, fieldSpec{Input: in}, position+1)
+			if err != nil {
+				return err
+			}
+			// The creation hook may create the mirror field of a bidirectional
+			// relation and record its id in this definition, all in this transaction.
+			created, err = s.attachPeerField(ctx, tx, sub.TenantID, locked, created)
+			if err != nil {
+				return err
+			}
+			if _, err := adjustFieldCount(ctx, tx, locked.ID, 1); err != nil {
+				return err
+			}
+			if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+				TenantID: sub.TenantID, Action: "field.create", ResourceType: "field", ResourceID: created.ID,
+				After: map[string]any{"table_id": created.TableID, "name": created.Name, "type": string(created.Type)},
+			}); err != nil {
+				return err
+			}
+			if err := idempotency.CompleteJSONInTx(ctx, tx, 201, created); err != nil {
+				return err
+			}
+			field = created
+			return nil
+		})
+		if attempt == 0 && isDeadlock(txErr) {
+			continue
 		}
-		if err := s.hooks.validateField(ctx, tx, locked, nil, in); err != nil {
-			return err
-		}
-		position, positionErr := maxFieldPosition(ctx, tx, locked.ID)
-		position, err = db.One("field", position, positionErr)
+		field, err = db.One("field", field, txErr)
 		if err != nil {
-			return err
+			return Field{}, err
 		}
-		created, err := s.createFieldTx(ctx, tx, locked, fieldSpec{Input: in}, position+1)
-		if err != nil {
-			return err
-		}
-		// The creation hook may create the mirror field of a bidirectional
-		// relation and record its id in this definition, all in this transaction.
-		created, err = s.attachPeerField(ctx, tx, sub.TenantID, locked, created)
-		if err != nil {
-			return err
-		}
-		if _, err := adjustFieldCount(ctx, tx, locked.ID, 1); err != nil {
-			return err
-		}
-		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-			TenantID: sub.TenantID, Action: "field.create", ResourceType: "field", ResourceID: created.ID,
-			After: map[string]any{"table_id": created.TableID, "name": created.Name, "type": string(created.Type)},
-		}); err != nil {
-			return err
-		}
-		if err := idempotency.CompleteJSONInTx(ctx, tx, 201, created); err != nil {
-			return err
-		}
-		field = created
-		return nil
-	})
-	field, err = db.One("field", field, txErr)
-	if err != nil {
-		return Field{}, err
+		return field, nil
 	}
-	return field, nil
 }
 
 // UpdateField applies a field patch: name, description, property, options,
