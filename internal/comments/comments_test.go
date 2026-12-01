@@ -1,6 +1,7 @@
 package comments_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -248,5 +249,71 @@ func TestUpdateComment(t *testing.T) {
 	missing := h.patchComment(f.TenantID, member, "cmt_missing", map[string]any{"body": "x"})
 	if missing.status != http.StatusNotFound || missing.code() != "comment.not_found" {
 		t.Fatalf("unknown comment = %d %s, want 404 comment.not_found", missing.status, missing.raw)
+	}
+}
+
+// Deleting is a soft delete: the comment leaves the list, the row stays for the
+// audit trail, and the author or a comment manager is the only one who may do
+// it. A deleted comment answers comment.not_found from then on.
+func TestDeleteCommentIsSoft(t *testing.T) {
+	h := newHarness(t)
+	f := h.fixture()
+	member := h.user(f.TenantID, "member")
+	h.bindRole(f, member, map[string][]string{
+		"table":  {"read", "comment:create"},
+		"record": {"read"},
+	})
+
+	mine := h.postComment(f, member, map[string]any{"body": "我的评论"})
+	owned := h.postComment(f, f.OwnerID, map[string]any{"body": "所有人的评论"})
+	if mine.status != http.StatusCreated || owned.status != http.StatusCreated {
+		t.Fatalf("create comments = %d %s / %d %s", mine.status, mine.raw, owned.status, owned.raw)
+	}
+	mineID, _ := mine.body["id"].(string)
+	ownedID, _ := owned.body["id"].(string)
+
+	denied := h.deleteComment(f.TenantID, member, ownedID)
+	if denied.status != http.StatusForbidden || denied.code() != "perm.denied" {
+		t.Fatalf("non-author delete = %d %s, want 403 perm.denied", denied.status, denied.raw)
+	}
+	deleted := h.deleteComment(f.TenantID, member, mineID)
+	if deleted.status != http.StatusNoContent {
+		t.Fatalf("author delete = %d %s, want 204", deleted.status, deleted.raw)
+	}
+
+	list := h.listComments(f, f.OwnerID, "")
+	if len(list.items()) != 1 || list.item(0)["id"] != ownedID {
+		t.Fatalf("list after delete = %s, want only the surviving comment", list.raw)
+	}
+	if total, _ := list.body["total"].(float64); total != 1 {
+		t.Fatalf("total after delete = %v, want 1", list.body["total"])
+	}
+
+	// The row is kept: the audit trail points at it.
+	var softDeleted bool
+	if err := h.Pool.QueryRow(context.Background(),
+		"SELECT deleted_at IS NOT NULL FROM comments WHERE id=$1", mineID).Scan(&softDeleted); err != nil {
+		t.Fatalf("read deleted_at: %v", err)
+	}
+	if !softDeleted {
+		t.Fatal("the deleted comment row is gone; a delete must be soft")
+	}
+	if got := h.auditCount(f.TenantID, "comment.delete"); got != 1 {
+		t.Fatalf("comment.delete audit rows = %d, want 1", got)
+	}
+
+	again := h.deleteComment(f.TenantID, f.OwnerID, mineID)
+	if again.status != http.StatusNotFound || again.code() != "comment.not_found" {
+		t.Fatalf("repeated delete = %d %s, want 404 comment.not_found", again.status, again.raw)
+	}
+
+	// comment:manage reaches any comment of the table.
+	theirs := h.postComment(f, member, map[string]any{"body": "又一条"})
+	if theirs.status != http.StatusCreated {
+		t.Fatalf("create comment = %d %s", theirs.status, theirs.raw)
+	}
+	byManager := h.deleteComment(f.TenantID, f.OwnerID, theirs.body["id"].(string))
+	if byManager.status != http.StatusNoContent {
+		t.Fatalf("manager delete = %d %s, want 204", byManager.status, byManager.raw)
 	}
 }
