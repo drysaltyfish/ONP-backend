@@ -317,3 +317,57 @@ func TestDeleteCommentIsSoft(t *testing.T) {
 		t.Fatalf("manager delete = %d %s, want 204", byManager.status, byManager.raw)
 	}
 }
+
+// Publishing needs table comment:create on top of the record read, and a record
+// outside the caller's row predicate is a 404 on both the write and the read
+// path: a comment endpoint never leaks the existence of a row.
+func TestCommentPermissionsAndVisibility(t *testing.T) {
+	h := newHarness(t)
+	f := h.fixture()
+	title := h.primaryFieldID(f)
+
+	// A reader of the table without comment:create may list but not comment.
+	reader := h.user(f.TenantID, "reader")
+	h.bindRole(f, reader, map[string][]string{"table": {"read"}, "record": {"read"}})
+	denied := h.postComment(f, reader, map[string]any{"body": "没有权限"})
+	if denied.status != http.StatusForbidden || denied.code() != "perm.denied" {
+		t.Fatalf("comment without comment:create = %d %s, want 403 perm.denied", denied.status, denied.raw)
+	}
+	if listed := h.listComments(f, reader, ""); listed.status != http.StatusOK {
+		t.Fatalf("list without comment:create = %d %s, want 200", listed.status, listed.raw)
+	}
+
+	// A row predicate that excludes the record hides it from the comment
+	// surface: the answer is the record read's 404, not a permission leak.
+	outsider := h.user(f.TenantID, "outsider")
+	h.bindScopedRole(f, outsider, map[string][]string{"table": {"read", "comment:create"}, "record": {"read"}},
+		map[string]any{"field": title, "op": "eq", "value": "不匹配"})
+	hidden := h.postComment(f, outsider, map[string]any{"body": "看不见的记录"})
+	if hidden.status != http.StatusNotFound || hidden.code() != "resource.not_found" {
+		t.Fatalf("comment on an invisible record = %d %s, want 404 resource.not_found", hidden.status, hidden.raw)
+	}
+	if listed := h.listComments(f, outsider, ""); listed.status != http.StatusNotFound {
+		t.Fatalf("list of an invisible record = %d %s, want 404", listed.status, listed.raw)
+	}
+
+	// A cell comment names an active field of the table; anything else is a
+	// validation failure on field_id.
+	cell := h.postComment(f, f.OwnerID, map[string]any{"body": "单元格评论", "field_id": title})
+	if cell.status != http.StatusCreated {
+		t.Fatalf("cell comment = %d %s", cell.status, cell.raw)
+	}
+	if got, _ := cell.body["field_id"].(string); got != title {
+		t.Fatalf("cell comment field_id = %q, want %q", got, title)
+	}
+	unknown := h.postComment(f, f.OwnerID, map[string]any{"body": "x", "field_id": "fld_missing"})
+	if unknown.status != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown field = %d %s, want 422", unknown.status, unknown.raw)
+	}
+	fields, _ := unknown.details()["fields"].([]any)
+	if len(fields) != 1 {
+		t.Fatalf("unknown field details = %v", unknown.details())
+	}
+	if member, _ := fields[0].(map[string]any)["field"].(string); member != "field_id" {
+		t.Fatalf("unknown field member = %q, want field_id", member)
+	}
+}
