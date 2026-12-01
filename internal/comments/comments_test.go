@@ -52,6 +52,22 @@ func TestCreateRecordComment(t *testing.T) {
 	if seq != 1 {
 		t.Fatalf("table seq after one record and one comment = %d, want 1", seq)
 	}
+	var operations int
+	var version int64
+	if err := h.Pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM operations WHERE table_id=$1", f.TableID).Scan(&operations); err != nil {
+		t.Fatalf("count operations: %v", err)
+	}
+	if operations != 1 {
+		t.Fatalf("operations after one record and one comment = %d, want the record write only", operations)
+	}
+	if err := h.Pool.QueryRow(context.Background(),
+		"SELECT version FROM records WHERE id=$1", f.RecordID).Scan(&version); err != nil {
+		t.Fatalf("read record version: %v", err)
+	}
+	if version != 1 {
+		t.Fatalf("record version after one comment = %d, want 1", version)
+	}
 	if got := h.auditCount(f.TenantID, "comment.create"); got != 1 {
 		t.Fatalf("comment.create audit rows = %d, want 1", got)
 	}
