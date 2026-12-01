@@ -135,6 +135,84 @@ type FieldValueCheck interface {
 - 两阶段的原因是 07 的既有约束：写事务持有表行锁，事务内再借连接池会死锁；授权解析必须在事务外完成。
 - 表没有该类型字段时 `Prepare` 返回 `nil`，无关写入零开销。
 
+## 变更历史与保留（M2-04）
+
+### 端点
+
+| 方法 | 路径 | 权限 | 分页 | 参数 |
+|---|---|---|---|---|
+| GET | `/v1/records/{rid}/history` | `record:read` | `none` | `from`、`to`、`actor_id`、`limit` |
+| GET | `/v1/tables/{id}/history` | `record:read` | `offset` | `from`、`to`、`actor_id`、`record_id`、`limit`、`offset` |
+
+`from`/`to` 是 RFC 3339 时间戳，闭区间；`limit` 记录级默认 100、上限 1000（超限
+`limit.page_size_exceeded`），表级走 `pagination.Offset`（带 `cursor` 返回 422
+`pagination.cursor_unsupported`）。
+
+响应：
+
+```json
+{
+  "items": [
+    {"seq": 12, "record_id": "01J...", "field_id": "01J...", "actor_id": "01J...",
+     "kind": "cell_write", "before": "旧值", "after": "新值",
+     "request_id": "req-01J...", "at": "2025-05-01T09:00:00Z"}
+  ],
+  "total": 3,
+  "fields_omitted": ["01J..."]
+}
+```
+
+- 表级历史报 `total`，记录级历史只报 `items`（`x-pagination: none`）。
+- `fields_omitted` 只在确有字段被裁剪时出现；条目整体省略，旧值与新值都不会下发。
+- 记录级事件（`record_deleted`、`record_restored`）没有 `field_id`，因此不会被字段裁剪丢弃；
+  软删记录的记录级历史仍可读（删除不是读取权限的终点，行谓词仍然生效）。
+
+### 语义
+
+- 事实源就是 `operations`；一次写入的多条操作共享 `request_id`，**不折叠**，逐条返回。
+- 排序固定为 `created_at DESC, seq DESC`（序号做次序键，页边界不重不漏），`at` 一律 UTC。
+- 行谓词与字段裁剪和记录读路径同源：表级历史把行谓词按 `records` 解释后收窄 `record_id` 集合，
+  记录级历史对目标记录判定谓词，越权一律 404（不泄露存在性）。
+- 保留窗口是**策略**而不只是清理计划：早于 `history.retention_days`（默认 180，租户可覆盖）的操作
+  即使尚未被清理也不返回；`from` 早于窗口时夹到窗口下界（不报错），窗口外条目不会出现在任何一页。
+- `Service.HistoryWindow(ctx, tableID)` 回答「最早可恢复点」（`earliest_restorable_at` 与
+  `earliest_restorable_seq`）；`Service.RestorableAt(ctx, tableID, at)` 在目标早于窗口时返回
+  422 `validation.history_unavailable`，`details` 带 `earliest_restorable_at`、
+  `earliest_restorable_seq`、`retention_days`。恢复端点（08）直接复用这两处，不再自己算窗口。
+
+### 清理任务
+
+`Service.PurgeOperations(ctx)` 由 `app.Run` 的每日循环调用（与软删数据清理并列）：
+
+- 只删 `operations`，**不删审计**（审计有独立的 `audit.retention_days`）。
+- 每个租户用自己的保留天数；按表分批（5000 条/批）删除，避免长事务压住写入侧追加。
+- 删除前先统计候选并打点（`operations retention purge starting`，带 `tables`/`candidates`），
+  删除后记结果；重复执行幂等。
+- 清理边界即 `min(seq)`：协同补齐不再按时间窗口判断，见下。
+
+### 补齐窗口（与保留窗口分开）
+
+`collab.resume_max_ops`（默认 10,000）管断线补齐，`history.retention_days` 管操作保留，两者独立：
+
+- `resume{since}` 的可补边界 = `max(min(seq), 当前 seq - resume_max_ops + 1)`；
+  `since + 1` 落在边界之前才回 `snapshot_required`。
+- `collab.retention_hours` 不再参与补齐判定（键保留，供旧部署读取，语义已废弃）。
+- 「断线 1 万条 ≤1s」基准不回归：`BenchmarkResume10k` 仍是 20 个 500 条的块。
+
+### 迁移与广播状态
+
+- 迁移 `0013_history_retention.sql`：`operations` 增加 `(table_id, created_at DESC)`、
+  `(record_id, created_at DESC)` 两个索引，`broadcast_status` 的 CHECK 增加 `suppressed`。
+- `records.BroadcastSuppressed` 是批量写（导入、表级恢复）写入的广播状态常量：这些路径的逐条操作
+  不进实时广播，提交后改发一条摘要帧（14/08 使用）。
+
+### 已知代价
+
+- 表级历史在调用者带行谓词时，需要先把该表的活跃记录过一遍进程内谓词解释器再收窄 `record_id`；
+  无行谓词的调用者不付这个代价。查询编译器的 SQL 行谓词在 `internal/query`（records 不能反向依赖），
+  因此这里复用写路径的同一解释器保证读写一致，代价是 scoped 调用者的表级历史为 O(表内记录数)。
+- 记录级历史上限 1000 条，且不提供游标：要翻更早的记录级历史请用表级历史 + `record_id` 过滤。
+
 ## 已知限制
 
 - 行谓词在进程内解释执行（08 拥有查询编译器）；无法求值的谓词（未知字段、未知算子）按“不匹配”处理，

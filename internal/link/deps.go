@@ -5,6 +5,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/records"
 )
 
@@ -25,6 +26,9 @@ type Deps struct {
 	// passes the pool; tests pass a counted wrapper to prove the summary is
 	// grouped instead of issued per record.
 	Querier db.Querier
+	// IDs mints the edge rows the write path appends (ticket 02). It defaults to
+	// the process ULID generator.
+	IDs idgen.Generator
 }
 
 // registryOf returns the configured registry or the process one.

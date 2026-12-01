@@ -1,26 +1,41 @@
-# 表格视图（09）
+# 表格视图（06/M2）
 
-本文说明 `internal/views` 的接口、配置语义与已知取舍，对应工单
-`FEATURES.md` §12「视图」（F-VEW-001～005，M1 仅筛选/排序）。
+本文说明 `internal/views` 的接口、类型矩阵、配置语义、分组取数与降级规则，对应
+`FEATURES.md` §12「视图」（F-VEW-001～005）与 M2 规格 D2.1–D2.4。
 
 ## 端点
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/v1/tables/{id}/views` | `view:read` | 公共视图 + 调用者的个人视图 |
-| POST | `/v1/tables/{id}/views` | `view:manage` | 创建；仅 grid、public/personal |
+| POST | `/v1/tables/{id}/views` | `view:manage` | 创建；五种类型、public/personal |
 | GET | `/v1/views/{id}` | `view:read` | 视图详情 |
 | PATCH | `/v1/views/{id}` | `view:manage` | 名称 + 出现的配置小节；可选 `version` |
 | DELETE | `/v1/views/{id}` | `view:manage` | 软删除；保留至少一个活跃视图 |
 | POST | `/v1/views/{id}/duplicate` | `view:manage` | 复制为独立配置 |
-| GET | `/v1/views/{id}/records` | `view:read` + `record:read` | 按视图取数，复用 08 的查询管道 |
+| GET | `/v1/views/{id}/records` | `view:read` + `record:read` | 按视图取数；分组视图额外返回 `groups` |
 
-`/views/{id}/form` 与 `/views/{id}/sharing` 在 M1 **不挂载**（404）：表单视图与视图
-共享是 M2。
+`/views/{id}/form` 与 `/views/{id}/sharing` 仍**不挂载**（404）：表单配置端点属 11 号票、
+共享与视图级权限属 10 号票。本票只保证它们要用的配置小节能被保存。
 
-视图动作由应用/表绑定继承（M1 无视图级绑定）：判定用的资源是无状态的
+视图动作由应用/表绑定继承：判定用的资源是无状态的
 `policy.Resource{Type: view, TableID: <表>}`，因此 `table:manage` 与 `view:manage`
 在系统角色上的既有映射直接生效。
+
+## 类型矩阵
+
+类型只决定「配置校验规则 + 前端渲染」，**不新增取数端点**（D2.1）：
+
+| `type` | 配置要求 | 说明 |
+|---|---|---|
+| `grid` | 无额外要求；`group` 仍可配（≤2 个可枚举字段） | 表格视图 |
+| `kanban` | `config.group` 恰 1 个 `single_select`/`multi_select` 字段 | 一列一个选项值 |
+| `calendar` | `config.date_field` 必填且为 `date` | 按日期铺开 |
+| `gantt` | `config.start_field` + `config.end_field` 必填、均为 `date`、且不同 | 起止顺序由前端处理，服务端只校验类型与声明 |
+| `form` | `config.form` 必填（对象），其 `fields` 必须是本表字段 | 表单语义属 11 号票；公开提交属 M3 |
+
+类型不在白名单 → 422 `validation.view_type_unsupported`（`details.supported` 列出五种）。
+视图类型在创建时确定，PATCH 不改类型，因此不会出现「切换类型后残留旧小节」。
 
 ## 数据模型
 
@@ -28,10 +43,10 @@
 |---|---|
 | `id` / `tenant_id` / `table_id` | ULID；跨租户或已删除的行一律 404 |
 | `name` | 表内活跃视图名唯一（`lower(name)`，迁移 0009） |
-| `type` | 只存 `grid` |
-| `visibility` | `public` / `personal` |
+| `type` | `grid` / `kanban` / `calendar` / `gantt` / `form` |
+| `visibility` | `public` / `personal`（`restricted` 属 10 号票） |
 | `created_by` | 个人视图的可见性判据 |
-| `config` | jsonb：`filter`、`sort`、`fields`、`row_height` |
+| `config` | jsonb：`filter`、`sort`、`group`、`fields`、`row_height`、`date_field`、`start_field`、`end_field`、`form` |
 | `version` | 乐观锁；PATCH 携带不匹配版本返回 409 |
 | `deleted_at` | 软删除；不级联记录 |
 
@@ -43,32 +58,23 @@
 
 - 创建：不传 `config` 时使用默认配置（全部字段按表序可见、默认排序、行高 short）；
   传了则按传入小节构造，未传的小节取默认值。
-- PATCH：**出现的小节整体替换，未出现的小节保持不变**；`null` 清空该小节；
+- PATCH：**出现的小节整体替换，未出现的小节保持不变**；`null`/`[]`/`{}` 清空该小节；
   `name` 与 `config` 相互独立。每次成功更新 `version + 1` 并写审计 `view.update`。
-- 校验复用 08：筛选走 `query.ValidateFilter`、排序走 `query.ValidateSort`（深度/节点数/
-  算子白名单/值类型/3 键上限），这里只额外限制“字段必须属于本表且未删除”、字段列表
-  去重与列宽区间。引用不存在字段返回 422；引用**当前调用者不可读**的字段则允许保存，
-  取数时按规格返回 403 `field.forbidden`。
-- `group` 非空 → 422 `validation.view_config_unsupported`；`form` 非空同样拒绝；
-  `group: []`、`form: {}`、`null` 视为“未提供”并被丢弃；未知小节返回 422
-  `validation.invalid`。
-
-## 生命周期
-
-- **默认视图**：通过 `data.Hooks.TableCreated` 在**建表事务内**创建（名称“表格”）。应用的
-  默认数据表与显式建表走同一个 `createTableTx`，因此都自动获得默认视图；钩子失败会
-  回滚建表。隐式视图不再单独写 `view.create` 审计，由 `table.create` 覆盖。
-- **字段重排**：`data.Hooks.FieldsReordered` 在同一事务内把所有视图的字段列表重写为
-  新表序，保留每个字段的显隐与列宽，新字段按可见追加，已删除字段的条目丢弃；不递增
-  `version`（这是结构变更的机械结果，不是用户编辑，避免在途编辑无故 409）。之后视图
-  仍可用 PATCH 独立排序。
-- **删除**：软删除；表内只剩一个活跃视图时返回 409 `view.last_view`。
-- **复制**：名称加 `" 副本"`（重名时 `" 副本 2"`、`" 副本 3"`…并按 100 字上限截断），配置
-  深拷贝，可见性跟随源视图，创建者为调用者。
-- **限额**：`limit.view_count`（默认 50，按表计），超限 409 `limit.view_count_exceeded`
-  并在 `details` 给出 `resource/current/limit`。
-- 写入串行化：每个变更事务先对表行加锁（与建字段/重排同一把锁），名称唯一、限额与
-  “最后一个视图”判定不会并发穿透。
+- 校验顺序固定（错误稳定可复现）：字段列表 → `filter` → `sort` → `row_height` →
+  `group` → `form` → 类型规则。任何违规都是 422 `validation.invalid`，且
+  `details.fields[0].field` 指向小节（`config.group`、`config.date_field`、
+  `config.start_field`、`config.end_field`、`config.form` 等）。
+- `group`：最多 2 个字段（与聚合的 `group_by` 上限一致）、不得重复、必须是本表活跃字段、
+  且类型可枚举（`text`、`single_select`、`multi_select`、`date`、`checkbox`、`user`、
+  `link`、`duplex_link`）。白名单与 03 的聚合分组白名单一致，保存时即拒绝，避免「存得下、
+  读不出」。
+- `filter`/`sort` 复用 08：筛选走 `query.ValidateFilter`、排序走 `query.ValidateSort`
+  （深度/节点数/算子白名单/值类型/3 键上限），这里只额外限制「字段必须属于本表且未删除」、
+  字段列表去重与列宽区间。
+- 引用**当前调用者不可读**的字段允许保存，取数时按规格返回 403 `field.forbidden`
+  （筛选、排序、分组同一码，不通过错误差异探测字段）。
+- 未知小节 422 `validation.invalid`。已知但不属于该类型的小节只被存储、不产生效果
+  （类型不可变，因此不会互相干扰）。
 
 ## 视图取数
 
@@ -76,18 +82,87 @@
 
 1. 定位视图与表（跨租户/已删除 → 404），判定 `view:read`；个人视图对非创建者 404。
 2. 视图筛选 → `query.Request.Filter`（与 03 的行谓词在 SQL 里 AND 叠加）；视图排序 →
-   `Sort`；视图可见字段集合 → `Mask`（宽松交集，query 再与权限可读字段取交集）。
-3. 响应与 08 一致（`items`/`total`/`next_cursor`），额外带 `warnings[]`。
+   `Sort`；视图可见字段集合 → `Mask`（宽松交集，query 再与权限可读字段取交集）；
+   分组维度 → `query.Request.GroupOrder`（服务端派生，请求体不携带）。
+3. 响应与 08 一致（`items`/`total`/`next_cursor`），额外带 `warnings[]`；分组视图额外带
+   `groups[]` 与 `groups_truncated`。
+4. 分组视图：`items` 先按分组键（配置顺序，最多 2 维）、再按视图排序、最后按记录 ID
+   稳定收尾。分组键的排序表达式是**整个存储 JSON 值** `(data->'<field_id>')`，与 03 的
+   聚合桶序同一表达式，因此 `items` 中分组键的首次出现顺序与 `groups` 顺序严格一致
+   （多选、复选框、关联这类不可排序字段同样成立）。
 
-- 隐藏字段不出现，也**不**写入 `fields_omitted`（那是权限信息，视图显隐不是）。
-- 视图筛选/排序引用当前调用者不可读字段 → 403 `field.forbidden`（不通过错误差异探测字段）。
-- 已删除字段的降级：字段列表条目被忽略、排序键被丢弃、筛选整体丢弃（在 or/not 里裁剪
-  单个叶子会改变存储筛选的语义；丢弃只会放宽调用者自己的结果，行谓词仍强制 AND），
-  每个受影响的字段产生一条 `warnings[]`：`{field, code: "view.field_deleted", message}`。
-- 分页与 08 同一管道，两种形态都支持（规格标注 `x-pagination: both`）：offset 页返回 `total`，
-  cursor 页返回 `next_cursor`；`offset` 与 `cursor` 同时出现仍是 422 `validation.invalid`，
-  没有优先级。上限取 `limit.page_size`（默认 100、协议上限 1000），租户配置只许下调。
-- 游标由共用 HMAC Codec 签名（密钥 `CURSOR_SECRET`）：篡改、跨表、跨排序一律 422。
+`groups` 摘要不是另写的一套统计：它由**同一次聚合编译**产出（同一 `filter`、同一行谓词、
+同一字段可读性、同一桶上限 1,000），指标只有 `count`：
+
+```json
+{
+  "items": [ { "id": "...", "data": { } } ],
+  "total": 3,
+  "groups": [ { "field_id": "f1", "value": "opt-a", "count": 2 } ],
+  "groups_truncated": false,
+  "warnings": []
+}
+```
+
+- 一维分组：`{field_id, value, count}`，`value` 是存储值（单选/人员/关联为 ID 或 ID 数组）。
+- 二维分组：`{field_id, value, count}` 指向最外层维度，另带 `key`（`{field_id: value, ...}`）
+  标识叶子分组，否则外层一对值无法唯一确定分组。
+- 分组键为 null 的行单独成组（`value: null`），与聚合一致。
+- 超过 1,000 个分组：摘要被截断并置 `groups_truncated: true`（`items` 不受影响），
+  同时写 WARN 日志。
+- **分组 + cursor → 422 `pagination.cursor_unsupported`**：分组视图只走 offset 分页，且分组页
+  不返回 `next_cursor`（键集游标不携带分组维度，不会交给客户端一个用不了的游标）。
+- 分组字段对调用者不可读 → 403 `field.forbidden`。
+
+## 降级（warnings）
+
+视图配置引用的字段被删除或类型改变后，取数**不失败**，而是降级并给出 `warnings[]`：
+
+| 情形 | 行为 | warning |
+|---|---|---|
+| `fields` 条目指向已删字段 | 条目忽略 | `view.field_deleted` |
+| `sort` 键指向已删字段 | 键丢弃 | `view.field_deleted` |
+| `filter` 引用已删字段 | 整个筛选丢弃（在 or/not 里裁剪叶子会改变语义；行谓词仍强制 AND） | `view.field_deleted` |
+| `group` 维度指向已删字段 | 该维度丢弃；全部丢弃时退化为无分组 | `view.field_deleted` |
+| `group` 维度类型不再可枚举 | 该维度丢弃并退化为无分组 | `view.config_degraded` |
+| `date_field`/`start_field`/`end_field` 指向已删字段 | 该小节忽略 | `view.field_deleted` |
+| 类型专属小节字段类型不再是 `date` | 该小节忽略 | `view.config_degraded` |
+
+每个字段最多一条 warning（同一字段被多个小节引用只报一次）。修复方式是用 PATCH 覆盖对应小节，
+修复后取数恢复分组且不再产生 warning。
+
+## 分组索引生命周期
+
+分组取数与聚合的排序/分组都用整个 JSON 值，因此需要 `(table_id, (data->'<field_id>'))` 的
+表达式 btree。迁移 0012 给当时已存在的字段建了 `gidx_<table>_<field>`；**字段新增、类型转换、
+恢复**由 `internal/data` 的字段索引生命周期补建/删除同一 DDL，**删除字段**时随其余索引一起
+删除。类型集合与迁移 0012 一致（`single_select`、`date`、`checkbox`、`user`、`link`、
+`duplex_link`）：`text` 单元格可能长达 10 万字符，放不进 btree；多值类型已有 GIN 索引。
+`internal/views` 不建索引。
+
+## 生命周期
+
+- **默认视图**：通过 `data.Hooks.TableCreated` 在**建表事务内**创建（名称「表格」）。应用的
+  默认数据表与显式建表走同一个 `createTableTx`，因此都自动获得默认视图；钩子失败会
+  回滚建表。隐式视图不再单独写 `view.create` 审计，由 `table.create` 覆盖。
+- **字段重排**：`data.Hooks.FieldsReordered` 在同一事务内把所有视图的字段列表重写为
+  新表序，保留每个字段的显隐与列宽，新字段按可见追加，已删除字段的条目丢弃；不递增
+  `version`（这是结构变更的机械结果，不是用户编辑，避免在途编辑无故 409）。之后视图
+  仍可用 PATCH 独立排序。**重排不改变 `group`**：新增字段不会成为既有分组键（D2.4）。
+- **删除**：软删除；表内只剩一个活跃视图时返回 409 `view.last_view`。
+- **复制**：名称加 `" 副本"`（重名时 `" 副本 2"`、`" 副本 3"`…并按 100 字上限截断），配置
+  深拷贝（含类型与类型专属小节），可见性跟随源视图，创建者为调用者。
+- **限额**：`limit.view_count`（默认 50，按表计），超限 409 `limit.view_count_exceeded`
+  并在 `details` 给出 `resource/current/limit`。
+- 写入串行化：每个变更事务先对表行加锁（与建字段/重排同一把锁），名称唯一、限额与
+  「最后一个视图」判定不会并发穿透。
+
+## 分页
+
+与 08 同一管道：offset 页返回 `total`，cursor 页返回 `next_cursor`；`offset` 与 `cursor`
+同时出现仍是 422 `validation.invalid`，没有优先级。上限取 `limit.page_size`（默认 100、
+协议上限 1000），租户配置只许下调。游标由共用 HMAC Codec 签名（密钥 `CURSOR_SECRET`）：
+篡改、跨表、跨排序一律 422。**分组视图例外：只支持 offset，cursor 一律 422**。
 
 ## 错误码
 
@@ -95,11 +170,11 @@
 |---|---|---|
 | 404 | `resource.not_found` | 跨租户、已删除的视图/表、他人的个人视图、未挂载的表单/共享端点 |
 | 403 | `perm.denied` | 缺少 `view:read`/`view:manage`/`record:read` |
-| 403 | `field.forbidden` | 视图筛选/排序引用调用者不可读字段 |
-| 422 | `validation.view_type_unsupported` | 非 grid |
-| 422 | `validation.view_visibility_unsupported` | restricted |
-| 422 | `validation.view_config_unsupported` | `group`/`form` 非空 |
-| 422 | `validation.invalid` | DSL/排序/字段列表/列宽/行高/未知小节 |
+| 403 | `field.forbidden` | 视图筛选/排序/分组引用调用者不可读字段 |
+| 422 | `validation.view_type_unsupported` | 类型不在 `grid/kanban/calendar/gantt/form` |
+| 422 | `validation.view_visibility_unsupported` | `restricted`（10 号票） |
+| 422 | `validation.invalid` | DSL/排序/字段列表/列宽/行高/未知小节/分组与类型小节违规 |
+| 422 | `pagination.cursor_unsupported` | 分组视图携带 `cursor` |
 | 409 | `view.last_view` | 删除最后一个活跃视图 |
 | 409 | `view.version_conflict` | PATCH 携带过期 `version` |
 | 409 | `view.name_conflict` | 表内活跃视图重名 |
@@ -116,12 +191,19 @@ dataSvc.SetHooks(viewsSvc.Hooks()) // 默认视图 + 重排联动，必须在开
 // mount: viewsSvc.Mount(v1)
 ```
 
-`Records` 只需要 `Page(ctx, tableID, query.Request)`，`*query.Service` 已实现。
+`Records` 需要 `Page(ctx, tableID, query.Request)` 与
+`Aggregate(ctx, tableID, query.AggregateRequest)`，`*query.Service` 两个都已实现，
+因此分组摘要不需要新的装配点。
 
 ## 已知限制
 
+- 视图类型创建后不可修改（PATCH 无 `type`）；切换类型需要复制/新建。
+- `groups` 的二维形态是「外层 `field_id`/`value` + `key`」，不是嵌套树；前端按 `key` 自行嵌套。
+- 分组视图只支持 offset 分页，且分组页不返回 `next_cursor`。
+- 摘要与 `items` 是同一行谓词下的两次读（聚合 + 分页），不是同一快照；两者之间发生的写入
+  可能使计数与当页行短暂不一致（行谓词与可读性始终一致）。
 - 记录负载是 JSON 对象，字段顺序由 `config.fields` 表达，响应里不重复发送顺序信息。
-- 视图配置只有 PATCH，没有“重置为默认”；客户端可发送完整小节覆盖。
-- 分组、共享、表单、看板/日历/甘特/画册与视图级权限均为 M2，M1 明确 422/404。
-- 取数额外开销是两次主键/索引查询（视图行 + 表行）与一次字段列表查询，不含行扫描；
-  08 的 10 万行基准覆盖查询管道本身。
+- 视图配置只有 PATCH，没有「重置为默认」；客户端可发送完整小节覆盖。
+- 共享、表单端点、视图级权限、视图配置协同分别为 10/11/12 号票；本票只保证配置与取数不挡路。
+- 取数额外开销是两次主键/索引查询（视图行 + 表行）与一次字段列表查询；分组视图再加一次
+  聚合（与 03 的基准同路径），不含行扫描。

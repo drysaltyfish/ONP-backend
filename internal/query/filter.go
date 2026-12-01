@@ -290,6 +290,8 @@ func (cp *compiler) buildLeaf(field data.Field, op string, value any) (string, e
 		return cp.compileBool(field, op, value, path)
 	case fieldtype.KindOptionIDs, fieldtype.KindUserIDs:
 		return cp.compileArray(field, op, value, path, text)
+	case fieldtype.KindLinkIDs:
+		return cp.compileLinkIDs(field, op, value, path)
 	case fieldtype.KindUserID:
 		return cp.compileSingleUser(field, op, value, path, text)
 	default:
@@ -408,6 +410,37 @@ func (cp *compiler) compileArray(field data.Field, op string, value any, path, t
 		return "(jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ?& " + cp.arg(members) + "::text[])", nil
 	}
 	return "", errOperatorNotSupported(field.ID, op)
+}
+
+// compileLinkIDs renders a filter on a multi-value relation cell. The stored
+// value is the derived id array, so eq/neq test membership of one id and the
+// membership operators test the set: a filter never reads the edge table.
+func (cp *compiler) compileLinkIDs(field data.Field, op string, value any, path string) (string, error) {
+	switch op {
+	case fieldtype.OpEq, fieldtype.OpNeq:
+		text, ok := value.(string)
+		if !ok {
+			return "", errFilterValue(field.ID, "a relation comparison needs a record id")
+		}
+		param := cp.arg(strings.TrimSpace(text))
+		contains := "(jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ? " + param + ")"
+		if op == fieldtype.OpNeq {
+			return "(NOT " + contains + ")", nil
+		}
+		return contains, nil
+	case fieldtype.OpHasMember, fieldtype.OpHasAll:
+		members, err := cp.memberValues(field, value)
+		if err != nil {
+			return "", err
+		}
+		param := cp.arg(members)
+		if op == fieldtype.OpHasAll {
+			return "(jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ?& " + param + "::text[])", nil
+		}
+		return "(jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ?| " + param + "::text[])", nil
+	default:
+		return "", errOperatorNotSupported(field.ID, op)
+	}
 }
 
 // betweenValues normalizes the two bounds of a range operator. The documented

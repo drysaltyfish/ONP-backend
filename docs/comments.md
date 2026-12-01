@@ -1,7 +1,8 @@
-# 记录与单元格评论（M2-07）
+# 记录与单元格评论（M2-07）与提及通知（M2-13）
 
-本文说明 `internal/comments` 的接口、权限、状态与已知取舍，对应工单
-`.scratch/m2-presentation/issues/07-comments.md` 与 `spec.md` §D3.1/D3.2/D3.7。
+本文说明 `internal/comments` 与 `internal/notifications` 的接口、权限、状态与已知取舍，
+对应工单 `.scratch/m2-presentation/issues/07-comments.md`、`13-mentions-notifications.md`
+与 `spec.md` §D3.1/D3.2/D3.3/D3.7。
 
 评论是**讨论**而不是数据写入：它不改变记录 `version`、不写 `operations`、不推进
 `tables.seq`，因此一次讨论不会让客户端重同步数据。
@@ -57,7 +58,7 @@
 | `root_id` | 可空；线程根。顶级评论两者皆空 |
 | `author_id` | 发表者 |
 | `body` | 1–10,000 字符（按 rune 计），首尾空白不裁剪 |
-| `mentions` | `jsonb` 数组，去空去重；@提及的通知属 M2-13 |
+| `mentions` | `jsonb` 数组，去空去重；结构化解析结果另存 `mentions` 表（见下节） |
 | `resolved_at` / `resolved_by` | 解决标记与解决人，成对出现 |
 | `deleted_at` | 软删除时间 |
 
@@ -82,12 +83,44 @@
 `details.limit` 是上限。计数与插入在记录行锁内完成，两个并发发表不会同时越过上限；
 被拒的请求既不留评论行也不留审计行。
 
+## 提及与通知（M2-13）
+
+评论正文里的 @ 是**文本**，`mentions[]` 是它的**结构化形式**：只接受用户 ID 与组 ID。
+发表评论时逐主体判定「该主体对记录是否有读权限」——复用记录读接缝
+`records.GetRecord`，因此权限、行谓词和可见性与记录读完全一致，评论端点不发明第二套规则。
+
+- 有权限 → 写一条 `mentions`（`notified=true`）+ 一条 `notifications`（kind=`mention`）；
+- 无权限 → `mentions.notified=false`，不产生通知，正文不变；
+- 组按成员展开逐人判定：成员各自判权，只通知有权限者；组本身一条 mention 行，
+  当且仅当至少一名成员被通知时 `notified=true`；
+- 作者提及自己不产生通知（`notified=false`）；
+- 主体不存在、跨租户、已禁用 → 不写 mention 行、不通知、也不报错，正文与 `mentions[]`
+  原样保留，避免评论端点变成账号存在性探针。
+
+`mentions` 与 `notifications` 都在评论事务内写入：评论、提及、通知一起提交或一起回滚。
+迁移见 `0017_notifications.sql`。
+
+## 通知收件箱（M2 最小面）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/v1/notifications` | 只返回调用者本人的通知，`{items,total}`，offset 分页；`unread_only=true` 过滤未读，其 `total` 即未读数 |
+| POST | `/v1/notifications:read` | body `{ids[]}` → 204；幂等（已读行保留首次 `read_at`，不写第二条审计） |
+
+通知只对本人可见：他人的、跨租户的与不存在的 id 一律 404 `resource.not_found`，
+不会泄露通知是否存在。评论软删不删除通知（历史可查），列表用 `resource_deleted=true`
+标注目标已删除。订阅、Webhook 与汇总属 M4（F-CLB-006），本里程碑不翻。
+
 ## 审计
 
 `comment.create` / `comment.update` / `comment.delete` 在业务事务内写入（失败一起回滚），
 已注册进 `audit.DefaultRegistry`。摘要只保留标识与变更标记（`table_id`、`record_id`、
 `parent_id`、`field_id`、`resolved`、`body_changed`）：正文属于讨论内容，审计行不复制它。
 软删除保留行，因此审计条目始终能指回被删除的评论。
+
+提及与收件箱另有两个 action：`comment.mention`（每个主体一条，`notified` 记录是否通知，
+因此「无读权限」本身也是可审计事实）与 `notification.read`（每行一条，只在实际把未读翻成
+已读时写，重复标记不产生第二条）。
 
 ## 错误码
 
@@ -102,7 +135,10 @@
 
 ## 已知取舍
 
-- **`mentions` 只存储**：提及权限判定与通知落库是 M2-13；本票只保证结构、去重与回显。
+- **提及只在发表时判定**：之后被提及者失去读权限不会回收已发出的通知；按提及反查
+  记录也不提供。
+- **仅 `mention` 一种通知**：M2 只写提及通知，订阅、Webhook、汇总属 M4（F-CLB-006）。
 - **列表按 `created_at, id` 升序**：线程根先于回复，便于前端直接渲染；倒序需要另开参数，
   当前不做。
-- **不提供线程折叠/未读**：`resolved_at` 只表示解决标记，未读与订阅属 M4。
+- **评论未读/线程折叠不做**：`resolved_at` 只表示解决标记；通知未读在收件箱里，
+  评论级的未读与订阅属 M4。

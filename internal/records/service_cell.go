@@ -122,6 +122,15 @@ func (sess *writeSession) applyCell(ctx context.Context, req ApplyCellRequest, m
 		if err := sess.validateFieldValues(ctx, map[string]any{req.FieldID: value}); err != nil {
 			return ApplyCellResult{}, err
 		}
+		// A changed relation cell goes through the same edge maintenance as a
+		// record write: the collaboration channel is not a second write path.
+		derived, err := sess.maintainRelations(ctx, record.ID, map[string]any{req.FieldID: value})
+		if err != nil {
+			return ApplyCellResult{}, err
+		}
+		if next, ok := derived[req.FieldID]; ok {
+			value = next
+		}
 	}
 	if value == nil {
 		delete(merged, req.FieldID)

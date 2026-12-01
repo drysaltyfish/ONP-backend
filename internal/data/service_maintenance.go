@@ -36,6 +36,13 @@ func (s *Service) PurgeExpired(ctx context.Context) (PurgeStats, error) {
 		if tableErr != nil {
 			return tableErr
 		}
+		// The purge hook drops the rows of other slices that reference the tables
+		// about to disappear (ticket 02 removes the relation edges that point at
+		// them) and runs even when nothing expired, so orphaned rows are cleaned
+		// by the same daily task.
+		if err := s.hooks.purgeRelations(ctx, tx, tableIDs); err != nil {
+			return err
+		}
 		if len(tableIDs) > 0 {
 			if _, err := tx.Exec(ctx, "DELETE FROM role_bindings WHERE resource_type='table' AND resource_id = ANY($1)", tableIDs); err != nil {
 				return err

@@ -1383,6 +1383,17 @@ paths:
                     items: { $ref: '#/components/schemas/Record' }
                   total: { type: integer }
                   next_cursor: { type: string }
+                  groups:
+                    type: array
+                    description: '分组视图的分组摘要；非分组视图不返回'
+                    items:
+                      type: object
+                      properties:
+                        field_id: { type: string }
+                        value: { nullable: true }
+                        key: { type: object, additionalProperties: true }
+                        count: { type: integer }
+                  groups_truncated: { type: boolean }
                   warnings:
                     type: array
                     description: '已删除字段被忽略时的降级说明；权限裁剪不产生 warning'
@@ -1398,7 +1409,11 @@ paths:
       description: >-
         视图筛选与行级谓词以 AND 叠加：视图只能收窄权限、不能放大。字段为“视图可见
         字段 ∩ 权限可读”，隐藏字段不返回且不写入 fields_omitted。视图配置引用了
-        当前调用者不可读的字段返回 403 field.forbidden。
+        当前调用者不可读的字段返回 403 field.forbidden。分组视图的 items 顺序为
+        “分组键（配置顺序）→ 视图排序 → 记录 ID”；分组只支持 offset，cursor 返回
+        422 pagination.cursor_unsupported，分组页不返回 next_cursor；分组维度不可读
+        返回 403 field.forbidden。类型白名单为 grid/kanban/calendar/gantt/form，
+        逐类型校验失败返回 422 validation.invalid 且 details.fields[].field 指向 config.<section>。
   /views/{view_id}/form:
     parameters:
       - $ref: '#/components/parameters/ViewId'
@@ -1688,8 +1703,7 @@ paths:
     get:
       tags: [comments]
       summary: 记录变更历史
-      x-milestone: false
-      x-reason: M2 · F-CLB-004
+      x-milestone: true
       x-pagination: none
       parameters:
         - name: from
@@ -1713,16 +1727,30 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/HistoryEntry' }
+                  fields_omitted:
+                    type: array
+                    items: { type: string }
   /tables/{table_id}/history:
     parameters:
       - $ref: '#/components/parameters/TableId'
     get:
       tags: [comments]
       summary: 表级变更历史
-      x-milestone: false
-      x-reason: M2 · F-CLB-004
+      x-milestone: true
       x-pagination: offset
       parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: actor_id
+          in: query
+          schema: { type: string }
+        - name: record_id
+          in: query
+          schema: { type: string }
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
       responses:
@@ -1737,6 +1765,9 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/HistoryEntry' }
                   total: { type: integer }
+                  fields_omitted:
+                    type: array
+                    items: { type: string }
   /tables/{table_id}/history:restore:
     parameters:
       - $ref: '#/components/parameters/TableId'
@@ -1769,18 +1800,18 @@ paths:
     get:
       tags: [notifications]
       summary: 我的通知
-      x-milestone: false
-      x-reason: M4 · F-CLB-006
+      x-milestone: true
       x-pagination: offset
       parameters:
-        - name: unread
+        - name: unread_only
           in: query
-          schema: { type: boolean }
+          schema: { type: boolean, default: false }
+          description: 只返回未读；此时 total 即未读数
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
       responses:
         '200':
-          description: 通知列表
+          description: 通知列表（仅本人，created_at 倒序）
           content:
             application/json:
               schema:
@@ -1790,13 +1821,13 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/Notification' }
                   total: { type: integer }
-                  unread_count: { type: integer }
+        '401': { description: 未认证 }
+        '422': { description: 参数非法（validation.invalid） }
   /notifications:read:
     post:
       tags: [notifications]
       summary: 标记已读
-      x-milestone: false
-      x-reason: M4 · F-CLB-006
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
@@ -1804,13 +1835,16 @@ paths:
           application/json:
             schema:
               type: object
+              required: [ids]
               properties:
                 ids:
                   type: array
+                  minItems: 1
                   items: { type: string }
-                all: { type: boolean }
       responses:
-        '204': { description: 已标记 }
+        '204': { description: 已标记（幂等） }
+        '404': { description: 他人/跨租户/不存在 id（resource.not_found） }
+        '422': { description: ids 为空（validation.invalid） }
   /notification-subscriptions:
     get:
       tags: [notifications]
@@ -3899,7 +3933,12 @@ components:
           items: { $ref: '#/components/schemas/SortKey' }
         group:
           type: array
+          maxItems: 2
+          description: '分组维度（字段 ID），最多 2 个；必须为本表活跃的可枚举字段'
           items: { type: string }
+        date_field: { type: string, description: '日历视图的日期字段（date）' }
+        start_field: { type: string, description: '甘特视图开始日期字段（date）' }
+        end_field: { type: string, description: '甘特视图结束日期字段（date，须与 start_field 不同）' }
         fields:
           type: array
           description: '字段显隐与顺序'
@@ -3992,16 +4031,19 @@ components:
         before: { nullable: true }
         after: { nullable: true }
         request_id: { type: string }
+        kind: { type: string, enum: [cell_write, record_deleted, record_restored] }
         at: { type: string, format: date-time }
     Notification:
       type: object
       properties:
         id: { type: string }
-        kind: { type: string, enum: [mention, assigned, record_changed, workflow, system] }
-        title: { type: string }
-        body: { type: string }
-        resource: { type: string, nullable: true }
-        read: { type: boolean }
+        kind: { type: string, enum: [mention] }
+        actor_id: { type: string }
+        resource_type: { type: string, enum: [comment] }
+        resource_id: { type: string }
+        payload: { type: object, additionalProperties: true }
+        read_at: { type: string, format: date-time, nullable: true }
+        resource_deleted: { type: boolean }
         created_at: { type: string, format: date-time }
     Job:
       type: object

@@ -60,16 +60,14 @@ func (d *Decorator) Decorate(ctx context.Context, table data.Table, fields []dat
 	ids := map[string]map[string]struct{}{}
 	for _, item := range items {
 		for _, field := range links {
-			id, ok := storedID(item.Data[field.field.ID])
-			if !ok {
-				continue
+			for _, id := range storedIDs(item.Data[field.field.ID]) {
+				byTarget := ids[field.target]
+				if byTarget == nil {
+					byTarget = map[string]struct{}{}
+					ids[field.target] = byTarget
+				}
+				byTarget[id] = struct{}{}
 			}
-			byTarget := ids[field.target]
-			if byTarget == nil {
-				byTarget = map[string]struct{}{}
-				ids[field.target] = byTarget
-			}
-			byTarget[id] = struct{}{}
 		}
 	}
 	targets := make([]string, 0, len(ids))
@@ -93,20 +91,34 @@ func (d *Decorator) Decorate(ctx context.Context, table data.Table, fields []dat
 			if !present {
 				continue
 			}
-			id, ok := storedID(value)
-			if !ok {
+			ids := storedIDs(value)
+			if len(ids) == 0 {
 				continue
 			}
-			summary, ok := summaries[field.target][id]
-			if !ok {
-				// Unknown target table: report the id as dangling, never as a
-				// resolved value.
-				summary = Summary{ID: id, Dangling: true}
+			if field.field.Type == fieldtype.DuplexLink {
+				// A duplex cell is a set: every member is summarised on its own,
+				// in the stored order.
+				expanded := make([]Summary, 0, len(ids))
+				for _, id := range ids {
+					expanded = append(expanded, summaryOf(summaries, field.target, id))
+				}
+				items[index].Data[field.field.ID] = expanded
+				continue
 			}
-			items[index].Data[field.field.ID] = summary
+			items[index].Data[field.field.ID] = summaryOf(summaries, field.target, ids[0])
 		}
 	}
 	return nil
+}
+
+// summaryOf resolves one target id, reporting an unknown target table as
+// dangling instead of as a resolved value.
+func summaryOf(summaries map[string]map[string]Summary, target, id string) Summary {
+	summary, ok := summaries[target][id]
+	if !ok {
+		return Summary{ID: id, Dangling: true}
+	}
+	return summary
 }
 
 // summaries resolves the state of every id of one target table. It issues one

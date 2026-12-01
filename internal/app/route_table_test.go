@@ -14,6 +14,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/io"
+	"github.com/bitnp/onp-backend/internal/notifications"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -30,18 +31,19 @@ import (
 func routeTable(t *testing.T) httpx.Routes {
 	t.Helper()
 	rt := &app.Runtime{
-		Identity: new(identity.Service),
-		Policy:   new(policy.Service),
-		Data:     new(data.Service),
-		Records:  new(records.Service),
-		Query:    new(query.Service),
-		Views:    new(views.Service),
-		Comments: new(comments.Service),
-		Collab:   new(collab.Service),
-		Config:   new(configsvc.Service),
-		Audit:    new(audit.Service),
-		Jobs:     new(jobs.Service),
-		IO:       new(io.Service),
+		Identity:      new(identity.Service),
+		Policy:        new(policy.Service),
+		Data:          new(data.Service),
+		Records:       new(records.Service),
+		Query:         new(query.Service),
+		Views:         new(views.Service),
+		Comments:      new(comments.Service),
+		Notifications: new(notifications.Service),
+		Collab:        new(collab.Service),
+		Config:        new(configsvc.Service),
+		Audit:         new(audit.Service),
+		Jobs:          new(jobs.Service),
+		IO:            new(io.Service),
 		// The asynchronous audit export is its own endpoint set so the audit
 		// slice keeps the job framework optional; the table still describes it.
 		AuditExport: new(audit.AsyncExport),
@@ -92,8 +94,11 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /groups/{group_id}",
 		"GET /groups/{group_id}/members",
 		"GET /jobs/{job_id}",
+		"GET /notifications",
+		"GET /records/{record_id}/history",
 		"GET /tables/{table_id}",
 		"GET /tables/{table_id}/fields",
+		"GET /tables/{table_id}/history",
 		"GET /tables/{table_id}/records",
 		"GET /tables/{table_id}/records/{record_id}",
 		"GET /tables/{table_id}/views",
@@ -131,6 +136,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"POST /groups/{group_id}/members",
 		"POST /jobs/{job_id}/cancel",
 		"POST /jobs/{job_id}/retry",
+		"POST /notifications:read",
 		"POST /tables/{table_id}/fields",
 		"POST /tables/{table_id}/exports",
 		"POST /tables/{table_id}/fields/reorder",

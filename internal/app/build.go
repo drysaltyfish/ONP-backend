@@ -17,6 +17,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/io"
 	"github.com/bitnp/onp-backend/internal/link"
+	"github.com/bitnp/onp-backend/internal/notifications"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
@@ -70,15 +71,16 @@ type Deps struct {
 // Runtime is the assembled service graph. Build only wires services; starting
 // their background loops and mounting routes is the caller's job.
 type Runtime struct {
-	Audit    *audit.Service
-	Config   *configsvc.Service
-	Policy   *policy.Service
-	Data     *data.Service
-	Records  *records.Service
-	Query    *query.Service
-	Views    *views.Service
-	Comments *comments.Service
-	Collab   *collab.Service
+	Audit         *audit.Service
+	Config        *configsvc.Service
+	Policy        *policy.Service
+	Data          *data.Service
+	Records       *records.Service
+	Query         *query.Service
+	Views         *views.Service
+	Comments      *comments.Service
+	Notifications *notifications.Service
+	Collab        *collab.Service
 	// Jobs is the asynchronous task framework (import, export, restore,
 	// reindex). Its worker pool is started by the composition root.
 	Jobs *jobs.Service
@@ -89,7 +91,10 @@ type Runtime struct {
 	// framework and the audit slice's filter.
 	AuditExport *audit.AsyncExport
 	// Identity issues and validates sessions; callers need it for Bootstrap.
-	Identity      *identity.Service
+	Identity *identity.Service
+	// Link is the relation repair task of ticket 02. The root composition runs it
+	// daily; tests drive it through this field.
+	Link          *link.Repairer
 	Bus           *events.Bus
 	Authenticator server.Authenticator
 	// Mount registers the route table on the versioned router. It is derived
@@ -176,11 +181,26 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
 		Registry: fieldtype.Default(), Targets: recordsSvc,
 	}))
+	// The notification inbox is written by the comment slice and read by the
+	// recipient; it owns the rows and the read flag, not the mention decision.
+	notificationsSvc := notifications.New(notifications.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
+	})
+	// Relation values are derived from the edge table, so every write path goes
+	// through the maintenance instead of storing the submitted set directly.
+	recordsSvc.SetRelationMaintainer(link.NewMaintainer(link.Deps{
+		Registry: fieldtype.Default(), IDs: idgen.Or(ids),
+	}))
+	// The repair task compares the derived relation snapshots with the edge table
+	// and repairs them; app.Run schedules it daily.
+	linkRepair := link.NewRepairer(link.RepairDeps{Pool: pool, Alert: auditSvc, Log: log})
 	// Comments reuse the record read seam for visibility and the table action
-	// family for authorization; they never write records.
+	// family for authorization; they never write records. Mentions reuse the same
+	// read seam for every mentioned principal, so a notification exists only for
+	// a user who could already open the record.
 	commentsSvc := comments.New(comments.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
-		Policy: policySvc, Records: recordsSvc,
+		Policy: policySvc, Records: recordsSvc, Notifications: notificationsSvc,
 	})
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc, CursorSecret: d.CursorSecret,
@@ -200,6 +220,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	// own member, so the view hooks and the link field validator coexist.
 	hooks := viewsSvc.Hooks()
 	hooks.ValidateField = linkValidator.ValidateField
+	// The relation hooks keep the two sides of a bidirectional relation and the
+	// relation edges consistent while the schema changes.
+	linkHooks := link.NewMirrorHooks()
+	hooks.FieldCreated = linkHooks.FieldCreated
+	hooks.FieldDeleting = linkHooks.FieldDeleting
+	hooks.FieldRestored = linkHooks.FieldRestored
+	hooks.PurgeRelations = linkHooks.PurgeRelations
 	dataSvc.SetHooks(hooks)
 	ident := identity.New(identity.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
@@ -263,11 +290,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Query:         querySvc,
 		Views:         viewsSvc,
 		Comments:      commentsSvc,
+		Notifications: notificationsSvc,
 		Collab:        collabSvc,
 		Jobs:          jobsSvc,
 		IO:            ioSvc,
 		AuditExport:   auditExport,
 		Identity:      ident,
+		Link:          linkRepair,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
 	}
@@ -297,6 +326,7 @@ func (r *Runtime) Routes() httpx.Routes {
 		r.Query.Routes,
 		r.Views.Routes,
 		r.Comments.Routes,
+		r.Notifications.Routes,
 		r.Collab.Routes,
 		r.Config.Routes,
 		r.Audit.Routes,

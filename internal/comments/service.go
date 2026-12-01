@@ -2,12 +2,12 @@ package comments
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -41,6 +41,11 @@ type Deps struct {
 	Policy *policy.Service
 	// Records is the read seam of the record slice.
 	Records RecordReader
+	// Notifications delivers the mention notifications inside the comment
+	// transaction. A comment that names someone must not store a mention whose
+	// notification was never delivered, so a missing sink is an internal error
+	// rather than a silent skip.
+	Notifications MentionNotifier
 }
 
 // Service is the comment service.
@@ -52,6 +57,11 @@ type Service struct {
 	auditor ports.Auditor
 	policy  *policy.Service
 	records RecordReader
+	// notifications is the delivery seam of the mention notifications.
+	notifications MentionNotifier
+	// directory resolves the mention principals: existence, tenant and status
+	// of users and groups come from the identity slice, never from a copy.
+	directory *identity.Store
 }
 
 // New builds the service with production defaults for anything omitted.
@@ -66,6 +76,7 @@ func New(d Deps) *Service {
 	return &Service{
 		pool: d.Pool, log: log, clock: clk, ids: ids, auditor: auditor,
 		policy: d.Policy, records: d.Records,
+		notifications: d.Notifications, directory: identity.NewStore(d.Pool),
 	}
 }
 
@@ -91,6 +102,13 @@ func (s *Service) Create(ctx context.Context, recordID string, in CreateInput) (
 		return Comment{}, err
 	}
 	mentions := normalizeMentions(in.Mentions)
+	// The mention decision is taken before the write: the record read seam asks
+	// the authorization layer for each mentioned user, and a failure there must
+	// not leave a half-written discussion behind.
+	targets, err := s.resolveMentions(ctx, sub.TenantID, target.TableID, recordID, sub.UserID, mentions)
+	if err != nil {
+		return Comment{}, err
+	}
 
 	var created Comment
 	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -123,6 +141,11 @@ func (s *Service) Create(ctx context.Context, recordID string, in CreateInput) (
 			AuthorID: sub.UserID, Body: body, Mentions: mentions, CreatedAt: now, UpdatedAt: now,
 		}
 		if err := insertComment(ctx, tx, comment); err != nil {
+			return err
+		}
+		// The mentions, their notifications and the comment are one unit: the
+		// notification rows commit with the discussion they belong to.
+		if err := s.recordMentions(ctx, tx, comment, targets); err != nil {
 			return err
 		}
 		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
@@ -300,7 +323,7 @@ func (s *Service) Delete(ctx context.Context, commentID string) error {
 
 func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
 	if s.policy == nil {
-		return policy.Subject{}, errs.Internal(errors.New("comments: the policy service is not configured"))
+		return policy.Subject{}, errNotConfigured("policy service")
 	}
 	return s.policy.SubjectFrom(ctx)
 }
@@ -347,7 +370,7 @@ func (s *Service) decide(ctx context.Context, sub policy.Subject, target recordT
 // the record read already produces.
 func (s *Service) readable(ctx context.Context, target recordTarget, recordID string) error {
 	if s.records == nil {
-		return errs.Internal(errors.New("comments: the record read pipeline is not configured"))
+		return errNotConfigured("record read pipeline")
 	}
 	_, err := s.records.GetRecord(ctx, target.TableID, recordID)
 	return err
