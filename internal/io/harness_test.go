@@ -647,31 +647,6 @@ func numberedRows(n int, qty string) []string {
 	return rows
 }
 
-// auditActions returns the audit actions recorded for one resource, oldest
-// first. The import events (import.submit/fail/cancel/succeed) all carry the job
-// id, so one id is enough to read the business history of an attempt.
-func (h *harness) auditActions(resourceID string) []string {
-	h.t.Helper()
-	rows, err := h.stack.Pool.Query(context.Background(),
-		`SELECT action FROM audit_logs WHERE resource_id=$1 ORDER BY created_at, id`, resourceID)
-	if err != nil {
-		h.t.Fatalf("query audit: %v", err)
-	}
-	defer rows.Close()
-	var actions []string
-	for rows.Next() {
-		var action string
-		if err := rows.Scan(&action); err != nil {
-			h.t.Fatalf("scan audit action: %v", err)
-		}
-		actions = append(actions, action)
-	}
-	if err := rows.Err(); err != nil {
-		h.t.Fatalf("audit rows: %v", err)
-	}
-	return actions
-}
-
 // countGapAlerts counts the collaboration gap alerts recorded so far. The hub
 // emits an unregistered source, so the audit sink stores it as unclassified and
 // the summary is the stable thing to look for.
