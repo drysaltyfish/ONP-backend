@@ -96,10 +96,11 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	var dataSvc *data.Service
 	var collabSvc *collab.Service
 	auditSvc := audit.New(audit.Deps{
-		Pool:  pool,
-		Log:   log,
-		Clock: clk,
-		IDs:   ids,
+		Pool:         pool,
+		Log:          log,
+		Clock:        clk,
+		IDs:          ids,
+		CursorSecret: d.CursorSecret,
 		Retention: retentionFunc(func() int {
 			if cfgSvc == nil {
 				return 180

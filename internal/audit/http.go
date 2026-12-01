@@ -193,14 +193,28 @@ func scopedTenant(requested string, caller adminCaller) (string, error) {
 	return caller.TenantID, nil
 }
 
+// pageParams resolves the paging form of an audit or alert list. Both lists
+// serve offset and cursor paging, so the request picks one of the two entry
+// points; asking for both at once stays the validation failure clients know.
 func pageParams(r *http.Request, tenantID string) (PageParams, error) {
-	parsed, err := pagination.Parse(r, nil, tenantID)
+	q := r.URL.Query()
+	if q.Has("offset") && q.Has("cursor") {
+		return PageParams{}, errs.Invalid("offset and cursor are mutually exclusive")
+	}
+	if q.Has("cursor") {
+		keyset, err := pagination.Keyset(r, nil, tenantID)
+		if err != nil {
+			return PageParams{}, err
+		}
+		return PageParams{Limit: keyset.Limit, Cursor: keyset.Cursor}, nil
+	}
+	offsetPage, err := pagination.Offset(r, nil, tenantID)
 	if err != nil {
 		return PageParams{}, err
 	}
-	params := PageParams{Limit: parsed.Limit, Cursor: parsed.Cursor}
-	if parsed.Offset != nil {
-		params.Offset = parsed.Offset
+	params := PageParams{Limit: offsetPage.Limit}
+	if q.Get("offset") != "" {
+		params.Offset = &offsetPage.Offset
 	}
 	return params, nil
 }
