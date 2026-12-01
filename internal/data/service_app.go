@@ -5,6 +5,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -68,7 +69,7 @@ func (s *Service) CreateApp(ctx context.Context, in AppInput) (App, error) {
 		}); err != nil {
 			return err
 		}
-		if err := s.completeIdempotency(ctx, tx, 201, app); err != nil {
+		if err := idempotency.CompleteJSONInTx(ctx, tx, 201, app); err != nil {
 			return err
 		}
 		return nil

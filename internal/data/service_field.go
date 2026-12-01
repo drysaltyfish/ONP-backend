@@ -10,6 +10,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/jackc/pgx/v5"
 )
@@ -101,7 +102,7 @@ func (s *Service) CreateField(ctx context.Context, tableID string, in FieldInput
 		}); err != nil {
 			return err
 		}
-		if err := s.completeIdempotency(ctx, tx, 201, created); err != nil {
+		if err := idempotency.CompleteJSONInTx(ctx, tx, 201, created); err != nil {
 			return err
 		}
 		field = created
