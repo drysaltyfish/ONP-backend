@@ -143,13 +143,24 @@ func (st *store) saveText(ctx context.Context, key textKey, seq int64, update, s
 
 // seedText persists a baseline that was built without a write, which is what a
 // text_state request does when the cell has no baseline yet: the next update can
-// then integrate against the same document the client synced with.
+// then integrate against the same document the client synced with. It also drops
+// the deltas the baseline covers, so text_crdt_updates only ever holds the
+// deltas after through_seq.
 func (st *store) seedText(ctx context.Context, key textKey, state, stateVector []byte, throughSeq int64, now time.Time) error {
 	if st.pool == nil {
 		return nil
 	}
-	if err := upsertTextBaseline(ctx, st.pool, key, state, stateVector, throughSeq, now); err != nil {
-		return err
+	err := db.InTx(ctx, st.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := upsertTextBaseline(ctx, tx, key, state, stateVector, throughSeq, now); err != nil {
+			return err
+		}
+		_, execErr := tx.Exec(ctx,
+			"DELETE FROM text_crdt_updates WHERE table_id=$1 AND record_id=$2 AND field_id=$3 AND seq<=$4",
+			key.TableID, key.RecordID, key.FieldID, throughSeq)
+		return execErr
+	})
+	if _, mapped := db.One("text_crdt", struct{}{}, err); mapped != nil {
+		return mapped
 	}
 	return nil
 }
