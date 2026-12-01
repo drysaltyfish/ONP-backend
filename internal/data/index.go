@@ -83,11 +83,8 @@ func groupIndexName(tableID, fieldID string) string {
 // types already carry the GIN index their membership filters use.
 func groupIndexed(t fieldtype.Type) bool {
 	switch t {
-	case fieldtype.SingleSelect, fieldtype.Date, fieldtype.Checkbox, fieldtype.User, fieldtype.Link:
-		return true
-	case fieldtype.Type("duplex_link"):
-		// Ticket 02 registers the relation type; naming it here keeps the index
-		// set independent of whether the registry of this branch knows it.
+	case fieldtype.SingleSelect, fieldtype.Date, fieldtype.Checkbox, fieldtype.User,
+		fieldtype.Link, fieldtype.DuplexLink:
 		return true
 	default:
 		return false

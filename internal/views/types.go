@@ -21,7 +21,7 @@ import (
 func groupableField(t fieldtype.Type) bool {
 	switch t {
 	case fieldtype.Text, fieldtype.SingleSelect, fieldtype.MultiSelect, fieldtype.Date,
-		fieldtype.Checkbox, fieldtype.User, fieldtype.Link, fieldtype.Type("duplex_link"):
+		fieldtype.Checkbox, fieldtype.User, fieldtype.Link, fieldtype.DuplexLink:
 		return true
 	default:
 		return false
