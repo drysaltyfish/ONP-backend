@@ -250,7 +250,7 @@ func (c *catalog) compileAggregate(req AggregateRequest) (aggregatePlan, error) 
 		if err != nil {
 			return aggregatePlan{}, err
 		}
-		if !groupable(field.Type) {
+		if !GroupableType(field.Type) {
 			return aggregatePlan{}, errAggregateNotSupported(fieldID, "this field type cannot be a group dimension")
 		}
 		if _, duplicate := seenGroups[fieldID]; duplicate {
@@ -346,9 +346,15 @@ func computedField(t fieldtype.Type) bool {
 	}
 }
 
-// groupable reports whether a field type may be a group dimension. The
+// GroupableType reports whether a field type may be a group dimension. The
 // multi-value types are grouped by their whole stored value.
-func groupable(t fieldtype.Type) bool {
+//
+// This is the one source of the whitelist (F-VEW-003): the aggregate, the
+// grouped read order and the view configuration validator all ask this
+// function, so a view can never store a dimension the read path refuses. It is
+// exported because package views validates a stored configuration before the
+// read path ever sees it.
+func GroupableType(t fieldtype.Type) bool {
 	switch t {
 	case fieldtype.Text, fieldtype.SingleSelect, fieldtype.MultiSelect, fieldtype.Date,
 		fieldtype.Checkbox, fieldtype.User, fieldtype.Link, duplexLink:

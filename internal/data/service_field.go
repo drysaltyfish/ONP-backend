@@ -203,9 +203,6 @@ func (s *Service) UpdateField(ctx context.Context, tableID, fieldID string, patc
 			if len(result.Conflicts) > 0 {
 				return errConversionFailed(fieldID, string(current.Type), string(target.Type), result.Conflicts)
 			}
-			if err := rewriteValues(ctx, tx, current.ID, result); err != nil {
-				return err
-			}
 			target.Options = result.Options
 			if (target.Type == fieldtype.SingleSelect || target.Type == fieldtype.MultiSelect) && len(result.Options) == 0 {
 				return errValidation("a select field needs at least one option", []map[string]any{

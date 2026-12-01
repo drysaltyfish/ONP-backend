@@ -73,7 +73,7 @@ func (c *catalog) groupOrderField(fieldID string) (data.Field, error) {
 	if !c.isReadable(fieldID) {
 		return data.Field{}, policy.FieldForbidden([]string{fieldID})
 	}
-	if !groupable(field.Type) {
+	if !GroupableType(field.Type) {
 		return data.Field{}, errGroupOrderShape("a " + string(field.Type) + " field cannot be a group dimension")
 	}
 	return field, nil
