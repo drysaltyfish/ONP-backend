@@ -71,6 +71,9 @@ type Service struct {
 	// relations is the late-bound relation maintenance of the edge-table field
 	// types (ticket 02).
 	relations RelationMaintainer
+	// search is the derived full-table search index of ticket 17. The zero value
+	// keeps the index untouched.
+	search SearchIndex
 }
 
 // SetPublisher installs the collaboration fan-out after composition. The
