@@ -66,6 +66,7 @@ func TestDefaultPublisherIsNoop(t *testing.T) {
 	nop := records.New(records.Deps{
 		Pool: h.pool, Audit: h.audit, Alert: h.audit,
 		Policy: h.policy, Config: h.config, Tables: h.data,
+		Registry: h.data.Registry(),
 	})
 	if _, err := nop.CreateRecord(h.ctx(tenant, user), tableID, records.RecordWrite{
 		Data: map[string]any{title.ID: "a"},

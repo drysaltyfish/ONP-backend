@@ -43,7 +43,9 @@ type Deps struct {
 	Config *configsvc.Service
 	// Tables is the data-model slice.
 	Tables TableStore
-	// Registry is the field type registry; it defaults to fieldtype.Default.
+	// Registry is the field type registry. It is required: the write path
+	// normalizes values and the predicate engine compares them with the same
+	// declarations, so there is no process-wide fallback (ticket 06).
 	Registry *fieldtype.Registry
 	// Publisher delivers committed operations to ticket 10. The zero value
 	// discards events, which is the M1 default until collaboration lands.
@@ -95,11 +97,11 @@ func New(d Deps) *Service {
 		log = slog.Default()
 	}
 	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
-	alert := ports.AlertOr(d.Alert, log)
-	registry := d.Registry
-	if registry == nil {
-		registry = fieldtype.Default()
+	alert := d.Alert
+	if alert == nil {
+		alert = ports.LogAlert{Log: log}
 	}
+	registry := fieldtype.Require(d.Registry)
 	publisher := d.Publisher
 	if publisher == nil {
 		publisher = NopPublisher{}
