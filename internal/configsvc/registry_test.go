@@ -40,6 +40,7 @@ func TestRegistryDefaults(t *testing.T) {
 		{"app.create_policy", "all_members"},
 		{"jobs.workers", int64(2)},
 		{"jobs.tenant_concurrency", int64(1)},
+		{"search.model", ""},
 		{"feature.ai", false},
 		{"feature.workflow", false},
 		{"feature.dashboard", false},
@@ -79,6 +80,7 @@ func TestRegistryNormalizesValues(t *testing.T) {
 		{"limit.table_count", 7, int64(7)},
 		{"limit.table_count", int64(7), int64(7)},
 		{"app.create_policy", "tenant_admins", "tenant_admins"},
+		{"search.model", "gse/v1.3.1.765+dict/embedded+rules/1", "gse/v1.3.1.765+dict/embedded+rules/1"},
 		{"feature.ai", true, true},
 	}
 	for _, c := range ok {

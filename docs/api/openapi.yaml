@@ -1191,27 +1191,64 @@ paths:
       - $ref: '#/components/parameters/TableId'
     get:
       tags: [records]
-      summary: 全表搜索
-      x-milestone: false
-      x-reason: M2 · F-REC-009
+      summary: 全表搜索（中文分词 + 高亮片段）
+      description: |
+        用与索引同一分词器把 q 切成词条（去掉标点、保守单字虚词与疑问填充词），以空格
+        连接后交给 PostgreSQL simple 配置的 plainto_tsquery 匹配；record_search 索引在
+        记录写入的同一事务内维护，因此新增、修改、删除与协同渲染后的文本立即生效。
+        缺省检索并返回调用者可读的文本类字段（text/phone/url）；显式 fields 含不可读
+        字段返回 403 field.forbidden。行谓词与字段裁剪沿用记录列表的同一编译与投影，
+        搜索不会成为越权入口。单字查询按「可召回」策略处理；过滤后没有词条时返回空结果
+        而不是空 tsquery。高亮片段在服务端按词条定位生成，不返回 markup。索引模型版本
+        不一致或重建未完成时返回 409 search.reindex_required。
+      x-milestone: true
       x-pagination: none
+      security: [{ bearerAuth: [] }]
       parameters:
         - name: q
           in: query
           required: true
           schema: { type: string }
-        - $ref: '#/components/parameters/Limit'
+          description: 搜索词；空白返回 422 validation.search_query_empty
+        - name: fields
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: { type: string }
+          description: 限定检索与返回字段；不可读字段返回 403 field.forbidden
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
       responses:
         '200':
-          description: 命中记录
+          description: 命中记录与高亮片段
           content:
             application/json:
               schema:
                 type: object
+                required: [items, highlights, truncated]
                 properties:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/Record' }
+                  highlights:
+                    type: object
+                    description: record_id → field_id → 原文片段，按出现位置排序
+                    additionalProperties:
+                      type: object
+                      additionalProperties:
+                        type: array
+                        items: { type: string }
+                  truncated: { type: boolean, description: 命中数超过 limit }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
   /tables/{table_id}/records:validate:
     parameters:
       - $ref: '#/components/parameters/TableId'
@@ -3433,6 +3470,36 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /admin/search:reindex:
+    post:
+      tags: [admin]
+      summary: 触发全表搜索索引全量重建（202 + 任务）
+      description: |
+        平台管理员触发（type=search_reindex）。重建按租户进行：先写入 search.model 的
+        pending 标记，期间该租户的搜索返回 409 search.reindex_required；随后按表分批
+        重写 record_search，完成后写回当前分词模型版本并落 search.reindex 审计。重建
+        幂等可重入，重复提交在未结束时返回同一个任务。
+      x-milestone: true
+      x-pagination: none
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tenant_id: { type: string, description: 要重建的租户；平台管理员必填，缺省用调用者租户 }
+      responses:
+        '202':
+          description: 任务已接受
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: 租户不存在（resource.not_found） }
         '422': { $ref: '#/components/responses/Unprocessable' }
   /admin/alerts:
     get:

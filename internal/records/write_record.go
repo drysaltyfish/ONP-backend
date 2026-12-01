@@ -66,6 +66,9 @@ func (sess *writeSession) createOne(ctx context.Context, writes map[string]any) 
 	if err := insertRecord(ctx, sess.tx, record); err != nil {
 		return Record{}, err
 	}
+	if err := sess.maintainSearchIndex(ctx, record); err != nil {
+		return Record{}, err
+	}
 	for _, field := range sess.set.list {
 		if field.System || sess.s.registry.IsServerAssigned(field.Type) {
 			continue
@@ -189,6 +192,9 @@ func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes
 	if err := updateRecordRow(ctx, sess.tx, record); err != nil {
 		return Record{}, err
 	}
+	if err := sess.maintainSearchIndex(ctx, record); err != nil {
+		return Record{}, err
+	}
 	for _, fieldID := range changed {
 		sess.addOp(Operation{
 			RecordID: record.ID, FieldID: fieldID, BaseVersion: oldVersion, ResultVersion: record.Version,
@@ -225,6 +231,9 @@ func (sess *writeSession) deleteOne(ctx context.Context, recordID string, expect
 	actor := sess.sub.UserID
 	record.UpdatedBy = &actor
 	if err := softDeleteRecordRow(ctx, sess.tx, record, sess.now); err != nil {
+		return Record{}, false, err
+	}
+	if err := sess.dropSearchIndex(ctx, record.ID); err != nil {
 		return Record{}, false, err
 	}
 	record.DeletedAt = &sess.now
@@ -269,6 +278,9 @@ func (sess *writeSession) restoreOne(ctx context.Context, recordID string) (Reco
 	actor := sess.sub.UserID
 	record.UpdatedBy = &actor
 	if err := restoreRecordRow(ctx, sess.tx, record, sess.now); err != nil {
+		return Record{}, false, err
+	}
+	if err := sess.maintainSearchIndex(ctx, record); err != nil {
 		return Record{}, false, err
 	}
 	record.DeletedAt = nil
