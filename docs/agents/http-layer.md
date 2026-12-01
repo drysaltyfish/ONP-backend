@@ -27,7 +27,7 @@
 |---|---|
 | GET /v1/admin/audit/export | 流式 CSV，需要直接写 ResponseWriter |
 | GET /v1/artifacts/{artifact_id}/content | 流式下载产物字节，需要直接写 ResponseWriter（`httpx.Route.Stream()`） |
-| POST /v1/tables/{table_id}/imports | multipart 上传，不能走 JSON 适配器（`httpx.Route.Multipart(limit)`） |
+| POST /v1/tables/{table_id}/imports | multipart 上传，不能走 JSON 适配器（`httpx.Route.Multipart(1 GiB)` 只设协议上限；真正的文件上限由 handler 按热配置 `limit.import_file_bytes` 判定并返回 413） |
 | GET /v1/collab | WebSocket 升级，连接生命周期长于请求 |
 | GET /healthz、GET /readyz | 纯文本探针，位于 platform/server |
 
