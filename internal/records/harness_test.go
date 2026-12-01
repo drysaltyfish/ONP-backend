@@ -18,6 +18,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
@@ -183,7 +184,7 @@ func (h *harness) newServer() *httptest.Server {
 	})
 	r.Route("/v1", func(v1 chi.Router) {
 		v1.Use(idempotency.Middleware(idempotency.NewStore(h.pool)))
-		h.records.Mount(v1)
+		httpx.Mount(v1, h.records.Routes())
 	})
 	return httptest.NewServer(r)
 }

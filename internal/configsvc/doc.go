@@ -9,7 +9,7 @@
 //	cfgSvc := configsvc.New(configsvc.Deps{Pool: pool, Audit: audit, Log: log, Usage: usageProvider})
 //	bus.Subscribe(configsvc.EventConfigChanged, cfgSvc.OnEvent)
 //	cfgSvc.Start(ctx) // 5s reconciliation loop; stop with cfgSvc.Close()
-//	// server.Deps.Mount = func(r chi.Router) { identity.Mount(r); cfgSvc.Mount(r) }
+//	// server.Deps.Mount = httpx.Mount(r, append(identity.Routes(), cfgSvc.Routes()...))
 //	// v1.Use(cfgSvc.RateLimit()) wires the tenant/user token buckets after auth.
 //
 // Feature switches are enforced per endpoint:

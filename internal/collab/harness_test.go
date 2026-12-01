@@ -23,6 +23,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -184,9 +185,9 @@ func (h *harness) router() http.Handler {
 	r := chi.NewRouter()
 	r.Route("/v1", func(v1 chi.Router) {
 		v1.Use(h.authMiddleware())
-		h.data.Mount(v1)
-		h.records.Mount(v1)
-		h.collab.Mount(v1)
+		httpx.Mount(v1, h.data.Routes())
+		httpx.Mount(v1, h.records.Routes())
+		httpx.Mount(v1, h.collab.Routes())
 	})
 	return r
 }

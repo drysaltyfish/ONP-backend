@@ -15,6 +15,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/config"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/testutil"
 	"github.com/go-chi/chi/v5"
@@ -59,9 +60,9 @@ func TestLoginAttemptsAreAudited(t *testing.T) {
 		Authenticator: ident.Authenticator(),
 		Audit:         auditSvc,
 		Alert:         auditSvc,
-		PublicPaths:   ident.PublicPaths(),
+		PublicPaths:   httpx.Routes(ident.Routes()).PublicPaths(),
 		Mount: func(v1 chi.Router) {
-			ident.Mount(v1)
+			httpx.Mount(v1, ident.Routes())
 		},
 	})
 	ts := httptest.NewServer(srv.Handler)

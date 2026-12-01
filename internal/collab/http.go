@@ -5,15 +5,19 @@ import (
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
-	"github.com/go-chi/chi/v5"
 )
 
-// Mount registers the collaboration endpoint under /v1. The route is
-// deliberately outside the request/response timeout: the connection lives
-// until the client leaves.
-func (s *Service) Mount(r chi.Router) {
-	r.Get("/collab", s.handleHandshake)
+// Routes describes the collaboration endpoint. The handshake authenticates
+// itself (the access token may travel in the query string because browsers
+// cannot set Authorization on a WebSocket upgrade), so the route is public to
+// the bearer middleware and outside the request/response timeout: the
+// connection lives until the client leaves.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Get("/collab", s.handleHandshake).Public(),
+	}
 }
 
 // handleHandshake authenticates the request and upgrades it only when every

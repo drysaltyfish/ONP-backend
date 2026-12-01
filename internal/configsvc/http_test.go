@@ -43,7 +43,7 @@ func newAPIClient(t *testing.T, svc *configsvc.Service, extra func(chi.Router)) 
 	r.Use(httpx.RequestID)
 	r.Route("/v1", func(v1 chi.Router) {
 		v1.Use(fakeAuthMiddleware)
-		svc.Mount(v1)
+		httpx.Mount(v1, svc.Routes())
 		if extra != nil {
 			extra(v1)
 		}

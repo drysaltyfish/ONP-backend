@@ -6,22 +6,23 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
-	"github.com/go-chi/chi/v5"
 )
 
-// Mount registers the record write endpoints under /v1. Every route is a
-// flattened path so the root composition can mount several slices on the same
-// prefixes.
-func (s *Service) Mount(r chi.Router) {
-	r.Post("/tables/{table_id}/records", httpx.Endpoint(s.handleCreateRecord))
-	r.Patch("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleUpdateRecord))
-	r.Delete("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleDeleteRecord))
-	r.Post("/tables/{table_id}/records/{record_id}/restore", httpx.Endpoint(s.handleRestoreRecord))
+// Routes describes the record write endpoints. Every path is relative to the
+// version prefix, so several slices share the /tables prefix on the same
+// router.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Post("/tables/{table_id}/records", httpx.Endpoint(s.handleCreateRecord)),
+		httpx.Patch("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleUpdateRecord)),
+		httpx.Delete("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleDeleteRecord)),
+		httpx.Post("/tables/{table_id}/records/{record_id}/restore", httpx.Endpoint(s.handleRestoreRecord)),
 
-	r.Post("/tables/{table_id}/records:batchCreate", httpx.Endpoint(s.handleBatchCreate))
-	r.Post("/tables/{table_id}/records:batchUpdate", httpx.Endpoint(s.handleBatchUpdate))
-	r.Post("/tables/{table_id}/records:batchDelete", httpx.Endpoint(s.handleBatchDelete))
-	r.Post("/tables/{table_id}/records:validate", httpx.Endpoint(s.handleValidateRecords))
+		httpx.Post("/tables/{table_id}/records:batchCreate", httpx.Endpoint(s.handleBatchCreate)),
+		httpx.Post("/tables/{table_id}/records:batchUpdate", httpx.Endpoint(s.handleBatchUpdate)),
+		httpx.Post("/tables/{table_id}/records:batchDelete", httpx.Endpoint(s.handleBatchDelete)),
+		httpx.Post("/tables/{table_id}/records:validate", httpx.Endpoint(s.handleValidateRecords)),
+	}
 }
 
 func (s *Service) handleCreateRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
