@@ -128,16 +128,20 @@ func (s *session) pushTransient(data []byte) queueResult {
 }
 
 // enqueue encodes and queues one business frame, closing the connection on
-// overflow.
-func (s *session) enqueue(v any) {
+// overflow. It reports whether the frame was accepted so a caller that feeds
+// a connection in a loop (the snapshot sender) can stop instead of pouring the
+// rest into a queue that already closed it.
+func (s *session) enqueue(v any) bool {
 	data, err := encode(v)
 	if err != nil {
 		s.svc.log.ErrorContext(s.ctx, "collab frame encode failed", "error", err)
-		return
+		return false
 	}
 	if s.pushFrame(data) == queueOverflow {
 		s.onOverflow()
+		return false
 	}
+	return true
 }
 
 // sendError queues one error frame without closing the connection.
