@@ -175,7 +175,7 @@ func (s *Service) createFieldTx(ctx context.Context, tx pgx.Tx, table Table, spe
 		}
 		return Field{}, err
 	}
-	if err := ensureFieldIndex(ctx, tx, field); err != nil {
+	if err := s.ensureFieldIndex(ctx, tx, field); err != nil {
 		return Field{}, err
 	}
 	return field, nil

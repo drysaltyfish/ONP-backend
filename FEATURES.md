@@ -140,17 +140,30 @@ gantt
 | 认证 | `auth.invalid_credentials`、`auth.token_expired` | 401 |
 | 授权 | `perm.denied`、`field.forbidden`、`scope.insufficient` | 403 |
 | 不存在 | `resource.not_found` | 404 |
-| 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict` | 409 |
-| 校验 | `validation.invalid`（附 `details.fields[]`） | 422 |
+| 冲突 | `record.version_conflict`、`field.type_mismatch`、`table.name_conflict`、`group.name_conflict`、`tenant.name_conflict`、`user.username_conflict`、`role.bound`、`role.system`、`group.bound`、`idempotency.in_progress`、`idempotency.key_reused` | 409 |
+| 校验 | `validation.invalid`（附 `details.fields[]`）、`validation.limits_not_supported`、`validation.unsupported_resource_type` | 422 |
+| 请求体 | `request.unsupported_media_type` | 415 |
 | 限额（配额） | `limit.app_count_exceeded`、`limit.record_count_exceeded` | 409 |
 | 限额（体积） | `limit.import_file_exceeded` | 413 |
-| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large` | 422 |
+| 限额（单次请求量） | `limit.import_rows_exceeded`、`limit.page_size_exceeded`、`limit.batch_size_exceeded`、`limit.option_count_exceeded`、`limit.restore_records_exceeded`、`limit.export_too_large`、`limit.mention_count_exceeded` | 422 |
 | 限额（速率） | `limit.rate_exceeded` | 429 |
+| 功能开关 | `feature.disabled`（F-PLT-003 的开关关闭时） | 501 |
+| 任务终态 | `job.cancelled`、`job.failed`、`job.handler_unavailable` | 非 HTTP 码：任务行终态的 `job.error.code`（`GET /v1/jobs/{job_id}`） |
 | 服务端 | `internal.error`、`internal.unavailable` | 500 / 503 |
 
 限额类跨四档状态码，**不是只有 429/409**：配额（应用/记录数）409、导入文件体积 413、单次请求内上限
 （导入行数、页大小、批量大小、选项数、恢复条数、导出体积）422、速率与并发连接 429。集成者的通用错误
 处理必须把 413/422 一并归到限额分支，只按 429/409 判会把「缩小请求再试」的限额失败误判成参数校验失败。
+
+上表本轮补齐了 15 个「代码里返回、全库却没有登记」的码（refactor-07 票 28）：`feature.disabled`、
+`group.bound`、`group.name_conflict`、`role.bound`、`role.system`、`tenant.name_conflict`、
+`user.username_conflict`、`idempotency.in_progress`、`idempotency.key_reused`、`job.cancelled`、
+`job.failed`、`job.handler_unavailable`、`request.unsupported_media_type`、
+`validation.limits_not_supported`、`validation.unsupported_resource_type`。其中 `job.*` 三个**不是 HTTP
+错误码**：它们是任务行终态的 `error.code`（`GET /v1/jobs/{job_id}` 的 `job.error.code`），出现在 202 之后
+的异步结果里；处理器返回的 typed 错误会原样成为 `error.code`（如 `limit.import_rows_exceeded`），
+`context.Canceled` 归为 `job.cancelled`，其余归为 `job.failed`，进程内没有该类型的 handler 时为
+`job.handler_unavailable`。
 
 ### 5.4 分页
 
@@ -182,7 +195,8 @@ gantt
 ### 5.5 幂等与并发
 
 - 写请求可带 `Idempotency-Key`，24 小时内相同键返回首次结果。
-- 记录更新必须带 `version`（乐观锁）；协同通道内的写入以 `base_version` 表达。冲突返回 `409 record.version_conflict` 并附当前版本，**不覆盖、不静默丢弃**。
+- 记录更新必须带 `version`（乐观锁）；版本不匹配返回 `409 record.version_conflict` 并附当前版本，**不覆盖、不静默丢弃**。
+- 协同通道内的单元格写入用 `base_version` 表达「我基于哪个版本写的」，裁决口径与 §11 `F-COL-006` **同一句**：`base_version` 落后而字段不可合并时按后写胜（LWW）——写入生效、最终值等于后到者、`op_applied.overwritten=true` 并带 `previous_value`、被覆盖前值进审计，**不返回 `conflict`**、不静默丢弃；`conflict` 只在无法裁决时发出（`record_deleted`、`base_version_ahead`）。可合并的文本类型按 `F-COL-007` 走字符级合并。两条通道的差别只在「能否裁决」：REST 的 `version` 不匹配说明调用者拿的不是最新状态，协同的 `base_version` 落后说明同一字段被并发写了两次，后者有确定的胜者，所以不报冲突。
 
 ### 5.6 限流
 
@@ -196,7 +210,7 @@ gantt
 
 ## 6. 非功能与平台约束
 
-### 6.1 默认限额（可热更，按租户覆盖）
+### 6.1 默认限额（可热更、按租户可覆盖；标「常量」的行是编译期固定值）
 
 | 项 | 默认值 |
 |---|---|
@@ -208,19 +222,24 @@ gantt
 | 单选/多选选项数 | 2,000 |
 | 单次批量写入 | 1,000 条 |
 | 单页返回 | 1,000 条 |
-| 单条评论提及主体数 | 50 个（`limit.mentions_per_comment`；群组按展开成员各计一个） |
+| 每表视图数 | 50（`limit.view_count`；超限 409 `limit.view_count_exceeded`） |
+| 单条评论提及主体数 | 50 个（`limit.mentions_per_comment`；群组按展开成员各计一个；超限 422 `limit.mention_count_exceeded`） |
 | 单次导入文件 | 50 MiB（`limit.import_file_bytes`） |
 | 单次导入数据行 | 100,000 行（`limit.import_rows`） |
-| 单次表级恢复记录 | 10,000 条 |
+| 单次表级恢复记录 | 10,000 条（常量 `records.RestoreRecordLimit`，不可热更、不可按租户覆盖） |
 | 搜索返回 | 100 条（默认 20，不翻页） |
 | 单租户请求速率 | 100 req/s（用户级 20 req/s） |
 | 单租户协同连接 | 500 |
 | 单条协同消息 | 64 KB |
 | 任务 worker | 2 个（单租户并发 1） |
-| 每记录评论数 | 1,000 |
+| 每记录评论数 | 1,000（常量，不可热更、不可按租户覆盖） |
 | 审计保留 | 180 天 |
 | 产物保留 | 7 天（过期下载 410） |
 | 单请求超时 | 30 s |
+
+表里标「常量」的两行是编译期固定值，不在 `configsvc` registry 里：单次表级恢复记录数由
+`records.RestoreRecordLimit` 决定，每记录评论数由 `internal/comments` 包内上限决定——两者都不可热更、
+也不可按租户覆盖，调它们要改代码。其余各行都有对应的 registry 键，可热更并按租户覆盖。
 
 限额的租户覆盖只能**下调**全局值，三条口径（refactor-07 票 16，决策 D9）：
 
@@ -652,10 +671,10 @@ gantt
 - API：`POST /v1/records/{record_id}/history:restore`、`POST /v1/tables/{table_id}/history:restore`｜数据：`operations`、`records`、`jobs`（`type=table_restore`）｜权限：`record:update` / `table:manage`
 
 ### F-CLB-006 通知
-- 里程碑：M4
-- 行为：站内通知中心（未读/已读/汇总）+ 出站 Webhook 通知；用户可配置订阅哪些事件（被提及、被分配、我关注的记录变更）。
-- 验收：Given 订阅了记录变更，Then 变更发生后 10 s 内产生一条通知；Given Webhook 失败，Then 重试 3 次后进入告警事件，不阻塞写入。
-- API：`GET /v1/notifications`、`POST /v1/notifications:read`、`GET|POST /v1/notification-subscriptions`｜数据：`notifications`、`notification_subscriptions`｜权限：本人
+- 里程碑：M2（最小收件箱，见 F-CLB-003）、M4（订阅/Webhook/汇总）
+- 行为：站内通知中心（未读/已读/汇总）+ 出站 Webhook 通知；用户可配置订阅哪些事件（被提及、被分配、我关注的记录变更）。**M2 只交付最小收件箱**：`GET /v1/notifications`（只返回本人、offset 分页、`unread_only` 时 `total` 即未读数）与 `POST /v1/notifications:read`（幂等标记已读），两者已随 M2 发布，端点、数据与权限的完整口径写在 F-CLB-003；订阅、Webhook 与汇总仍属 M4。
+- 验收：Given 订阅了记录变更，Then 变更发生后 10 s 内产生一条通知（M4）；Given Webhook 失败，Then 重试 3 次后进入告警事件，不阻塞写入（M4）。
+- API（M4）：`GET|POST /v1/notification-subscriptions`｜数据：`notifications`、`notification_subscriptions`｜权限：本人（M2 的两个收件箱端点见 F-CLB-003）
 
 ---
 
@@ -833,13 +852,14 @@ gantt
 - API：`GET /v1/admin/config/versions`、`POST /v1/admin/config:rollback`｜数据：`config_versions`｜权限：`platform_admin`
 
 ### F-PLT-003 功能开关
-- 里程碑：M1
-- 行为：按租户开关能力（AI、工作流、仪表盘、公开表单、xlsx 导入导出）；关闭时相关端点返回 501 并带 `feature` 名。
-- 验收：Given 关闭工作流，Then 工作流端点 501 而记录接口正常；Given 开关变更，Then 已运行的工作流不被强制中断（下次触发时生效）。
+- 里程碑：M1（开关读写与审计）、M3+（端点门控）
+- 行为：按租户开关能力（AI、工作流、仪表盘、公开表单、xlsx 导入导出）；开关的生效值可读、变更进审计，平台管理员写全局值、租户管理员只读生效值。
+- 端点门控（D15 裁决，2026-12）：M2 没有任何端点可以挂开关（工作流与 AI 属 M3+，xlsx 导入导出已交付且规格未要求门控），因此「关闭时相关端点返回 501 并带 `feature` 名」的语义**随 M3+ 首个需要门控的端点一起交付**，交付时该端点自己的路由挂门控并补这条验收。原先零生产调用方的 `configsvc.RequireFeature` 中间件已删除：留一个没有调用方的中间件会让文档承诺一个二进制里不存在的开关效果。
+- 验收：Given 平台管理员关闭工作流，Then 开关生效值立即变为关闭且写入进审计；Given 租户管理员读取开关，Then 只返回该租户的生效值。端点 501 的验收随 M3+ 门控端点交付。
 - API：`GET|PUT /v1/admin/features`｜数据：`configs`｜权限：`platform_admin` / `tenant_admin`
 
 ### F-PLT-004 限额与用量
-- 里程碑：M1（限额）、M3（用量报表）
+- 里程碑：M1（限额）、M2（用量报表）；`GET /v1/admin/usage` 已随 M2 交付，`GET|PUT /v1/admin/limits` 随 M1。
 - 行为：维护每租户的应用/表/字段/记录/连接/速率限额与实时用量；超限时给出明确错误码与当前用量。
 - 验收：Given 记录数达上限，Then 写入 409 `limit.record_count_exceeded` 并附当前值与上限；Given 用量统计，Then 与真实计数误差 ≤ 1%（允许异步校准）。
 - API：`GET /v1/admin/usage`、`GET|PUT /v1/admin/limits`｜数据：`usage_counters`｜权限：`tenant_admin` / `platform_admin`
@@ -892,13 +912,13 @@ gantt
 | COL 实时协同 | ● | ○(字符级) | | | |
 | VEW 视图 | ●(表格) | ●(全类型) | | | |
 | PRM 权限 | ● | ○(视图级) | | | |
-| CLB 协作 | | ●(评论/历史) | | ○(通知) | |
+| CLB 协作 | | ●(评论/历史/最小收件箱) | | ○(通知订阅/Webhook/汇总) | |
 | IOF 数据进出 | | ●(CSV/JSON/xlsx) | ●(表单) | | |
 | FLW 工作流 | | | | ● | |
 | DSH 仪表盘 | | | | ● | |
 | AIX 智能 | | | | | ● |
 | PGE 页面 | | | | | ● |
-| PLT 平台管理 | ●(配置/审计查询/告警/诊断) | ○(审计导出) | ●(用量/备份/订阅) | | ●(扩展点) |
+| PLT 平台管理 | ●(配置/审计查询/告警/诊断) | ○(审计导出/用量) | ●(备份/订阅) | | ●(扩展点) |
 
 ## 22. 端点总览
 

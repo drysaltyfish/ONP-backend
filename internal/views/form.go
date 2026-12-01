@@ -148,7 +148,7 @@ func (s *Service) FormConfig(ctx context.Context, viewID string) (FormConfig, er
 	if err := requireVisible(located, sub); err != nil {
 		return FormConfig{}, err
 	}
-	return formConfigOf(located.view.Config.Form, located.fields), nil
+	return formConfigOf(located.view.Config.Form, located.fields, s.registry), nil
 }
 
 // UpdateFormConfig replaces the form section of one view. The request is the
@@ -193,7 +193,7 @@ func (s *Service) UpdateFormConfig(ctx context.Context, viewID string, in FormCo
 		}
 		merged := current.Config
 		merged.Form = formSectionOf(in)
-		cfg, err := validateConfig(fields, current.Type, merged)
+		cfg, err := validateConfig(fields, current.Type, merged, s.registry)
 		if err != nil {
 			return err
 		}
@@ -218,7 +218,7 @@ func (s *Service) UpdateFormConfig(ctx context.Context, viewID string, in FormCo
 	// The form section is a configuration section of the view: a committed write
 	// publishes the same view_op as a configuration PATCH (ticket 12, D2.9).
 	s.publishView(ctx, s.viewEvent(EventViewOp, updated, reqctx.UserID(ctx)))
-	return formConfigOf(updated.view.Config.Form, updated.fields), nil
+	return formConfigOf(updated.view.Config.Form, updated.fields, s.registry), nil
 }
 
 // formSectionOf renders one requested configuration back into the stored form
@@ -281,7 +281,7 @@ func optionalText(value *string) any {
 // entries in their stored order (renumbered positions), the limits with their
 // defaults filled in and the warnings of the entries that were dropped. A view
 // without a form section renders the empty shape.
-func formConfigOf(form map[string]any, fields []data.Field) FormConfig {
+func formConfigOf(form map[string]any, fields []data.Field, registry *fieldtype.Registry) FormConfig {
 	out := FormConfig{
 		Fields:      make([]FormField, 0),
 		SubmitLimit: submitLimitOf(form),
@@ -322,7 +322,7 @@ func formConfigOf(form map[string]any, fields []data.Field) FormConfig {
 			continue
 		}
 		required := entry.required
-		if required && !fieldtype.Default().CanBeRequired(field.Type) {
+		if required && !registry.CanBeRequired(field.Type) {
 			warn(entry.fieldID, WarningConfigDegraded, "the field can no longer be required and is reported as optional")
 			required = false
 		}
@@ -469,7 +469,7 @@ func sortFormEntries(entries []formEntry) {
 // entry whose field was deleted is dropped, a field the form never listed is
 // appended hidden (a new table column must not appear on a form nobody edited),
 // and an entry that can no longer be required loses the flag.
-func rewriteFormFieldOrder(fields []data.Field, form map[string]any) map[string]any {
+func rewriteFormFieldOrder(fields []data.Field, form map[string]any, registry *fieldtype.Registry) map[string]any {
 	if form == nil {
 		return nil
 	}
@@ -488,7 +488,7 @@ func rewriteFormFieldOrder(fields []data.Field, form map[string]any) map[string]
 			next = append(next, map[string]any{"field_id": field.ID, "hidden": true})
 			continue
 		}
-		required := entry.required && fieldtype.Default().CanBeRequired(field.Type)
+		required := entry.required && registry.CanBeRequired(field.Type)
 		stored := map[string]any{"field_id": field.ID, "required": required, "hidden": entry.hidden}
 		if entry.hint != "" {
 			stored["hint"] = entry.hint
@@ -510,7 +510,7 @@ func rewriteFormFieldOrder(fields []data.Field, form map[string]any) map[string]
 // read: an entry whose field was deleted and an entry that can no longer be
 // required. It mirrors the effective read of every other configuration
 // section.
-func formWarnings(form map[string]any, fields []data.Field) []Warning {
+func formWarnings(form map[string]any, fields []data.Field, registry *fieldtype.Registry) []Warning {
 	if form == nil {
 		return nil
 	}
@@ -537,7 +537,7 @@ func formWarnings(form map[string]any, fields []data.Field) []Warning {
 			warn(entry.fieldID, WarningFieldDeleted, "the field no longer exists and was ignored")
 			continue
 		}
-		if entry.required && !fieldtype.Default().CanBeRequired(field.Type) {
+		if entry.required && !registry.CanBeRequired(field.Type) {
 			warn(entry.fieldID, WarningConfigDegraded, "the field can no longer be required and is reported as optional")
 		}
 	}
@@ -549,7 +549,7 @@ func formWarnings(form map[string]any, fields []data.Field) []Warning {
 // flag the field type allows, and the submission limits. The stored field list
 // may use the bare-id shorthand ticket 06 wrote; both shapes are validated and
 // the array order plus the requested positions decide the form order.
-func validateFormSection(byID map[string]data.Field, form map[string]any) error {
+func validateFormSection(byID map[string]data.Field, form map[string]any, registry *fieldtype.Registry) error {
 	if form == nil {
 		return nil
 	}
@@ -593,7 +593,7 @@ func validateFormSection(byID map[string]data.Field, form map[string]any) error 
 				return errFormEntry(index, entry.fieldID, "the form repeats field "+entry.fieldID)
 			}
 			seen[entry.fieldID] = struct{}{}
-			if entry.required && !fieldtype.Default().CanBeRequired(field.Type) {
+			if entry.required && !registry.CanBeRequired(field.Type) {
 				return errFormEntry(index, entry.fieldID,
 					"a "+string(field.Type)+" field cannot be required on a form")
 			}

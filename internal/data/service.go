@@ -33,7 +33,9 @@ type Deps struct {
 	Config *configsvc.Service
 	// Hooks are the seams later slices use (default view, link field).
 	Hooks Hooks
-	// Registry is the field type registry; it defaults to fieldtype.Default.
+	// Registry is the field type registry. It is required: the service
+	// validates definitions and builds indexes from the same declarations, so
+	// there is no process-wide fallback to diverge from (ticket 06).
 	Registry *fieldtype.Registry
 }
 
@@ -59,10 +61,7 @@ func New(d Deps) *Service {
 		log = slog.Default()
 	}
 	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
-	registry := d.Registry
-	if registry == nil {
-		registry = fieldtype.Default()
-	}
+	registry := fieldtype.Require(d.Registry)
 	return &Service{
 		pool: d.Pool, clock: clk, ids: ids, auditor: auditor, log: log,
 		policy: d.Policy, config: d.Config, hooks: d.Hooks, registry: registry,

@@ -19,6 +19,7 @@ import (
 	"log/slog"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
@@ -106,23 +107,29 @@ type Deps struct {
 	// Dir is the artifact root; the staged uploads live under its staging/
 	// directory. Empty falls back to jobs.ArtifactDir(Dir).
 	Dir string
+	// Registry is the field type registry. It is required: the header mapping
+	// and the cell encoding read the same declarations the write path
+	// normalizes with (ticket 06). The encoder files of ticket 05 are still
+	// reading the process registry; this field is their phase 2 input.
+	Registry *fieldtype.Registry
 }
 
 // Service is the export slice.
 type Service struct {
-	pool    *pgxpool.Pool
-	log     *slog.Logger
-	clock   clock.Clock
-	ids     idgen.Generator
-	records ReadScopeReader
-	imports ImportWriter
-	query   PageReader
-	views   ViewReader
-	jobs    JobRunner
-	limits  pagination.LimitProvider
-	config  *configsvc.Service
-	auditor ports.Auditor
-	dir     string
+	pool     *pgxpool.Pool
+	log      *slog.Logger
+	clock    clock.Clock
+	ids      idgen.Generator
+	records  ReadScopeReader
+	imports  ImportWriter
+	query    PageReader
+	views    ViewReader
+	jobs     JobRunner
+	limits   pagination.LimitProvider
+	config   *configsvc.Service
+	auditor  ports.Auditor
+	dir      string
+	registry *fieldtype.Registry
 }
 
 // New builds the export service and registers its job handler. A nil job
@@ -137,8 +144,9 @@ func New(d Deps) *Service {
 		pool: d.Pool, log: log, clock: clock.Or(d.Clock), ids: idgen.Or(d.IDs),
 		records: d.Records, imports: d.Imports, query: d.Query, views: d.Views,
 		jobs: d.Jobs, limits: d.Limits, config: d.Config,
-		auditor: ports.NewAuditor(ports.AuditOr(d.Audit, log), clock.Or(d.Clock), log),
-		dir:     jobs.ArtifactDir(d.Dir),
+		auditor:  ports.NewAuditor(ports.AuditOr(d.Audit, log), clock.Or(d.Clock), log),
+		dir:      jobs.ArtifactDir(d.Dir),
+		registry: fieldtype.Require(d.Registry),
 	}
 	if d.Jobs != nil {
 		// The handlers are registered here, not by the composition root: the

@@ -86,6 +86,16 @@ _Avoid_: 灰度、白名单、权限
 数据表的索引列，建表时自动创建，决定记录在表格中的标识与默认展示；不可删除、不可移动。
 _Avoid_: 首列、标题列、索引字段
 
+**字段类型声明（Field Type Registration）**：
+一种字段类型的完整声明：显示名、值形态、属性校验、取值归一化、可与哪些类型互转、能否作主字段/唯一/必填，以及它如何被索引。注册表由组合根构造一次后不可变，读写两条路径都从同一份声明取值。
+代码标识：`fieldtype.Registration`、`fieldtype.Registry`（`fieldtype.New(...)`）；关系类型由 `link.Registrations()` 追加。
+_Avoid_: 类型表、注册全局、Register 方法
+
+**索引策略（Index Spec）**：
+字段类型声明里「这一列怎么建表达式索引」的那一项：索引用哪种形态（文本 btree / numeric btree / 日期 btree / GIN，或完全不建），以及是否额外建分组索引。数据层只负责把策略渲染成 DDL，不再按类型写分支。
+代码标识：`fieldtype.IndexSpec`（`Index.Kind` + `Index.Grouped`），渲染点 `data.fieldIndexDDL`。
+_Avoid_: 索引类型 switch、硬编码索引
+
 **表序号（Table Sequence）**：
 单张数据表内单调递增、无空洞的协同序号，用于广播排序与断线补齐。
 代码标识：数据表字段 seq（tables.seq），协同侧由 hub 推进。
@@ -150,3 +160,49 @@ _Avoid_: 索引版本、分析器、词表
 被授予某个受限视图可见性的对象，取值为用户或用户组；restricted 视图至少有一个主体。
 代码标识：view_subjects(subject_type, subject_id)。
 _Avoid_: 白名单成员、共享对象、协作者
+
+**评论（Comment）**：
+记录或单元格上的一条讨论，可带一层线程回复与解决标记；评论是讨论而不是数据写入——不改变记录 `version`、
+不写 `operations`、不推进表 `seq`。
+代码标识：`comments` 表与 `internal/comments` 包；动作族 `comment:create`（发表/回复）与 `comment:manage`
+（改删任意评论、解决任意线程）。
+_Avoid_: 留言、备注、annotation
+
+**通知（Notification）**：
+投递给某个主体的站内消息，来源是评论里的 @提及；只投递给对目标记录有读权限的主体。本人收件箱用
+`GET /v1/notifications` 读取（offset 分页，`unread_only` 时 `total` 即未读数），`POST /v1/notifications:read`
+幂等标记已读；订阅与 Webhook 仍属 M4（F-CLB-006）。
+代码标识：`notifications` 表与 `internal/notifications` 包。
+_Avoid_: 消息、推送、提醒
+
+**提及（Mention）**：
+评论正文里对用户或用户组的结构化引用（请求体 `mentions[]`）；组按成员展开、逐人判权，额度按**解析成本**
+计（给出的 ID 数 + 群组展开出的成员数），上限是 `limit.mentions_per_comment`（默认 50），超限 422
+`limit.mention_count_exceeded` 且被拒请求不落任何行。
+代码标识：`mentions` 表与 `internal/comments/mentions.go`。
+_Avoid_: @、引用、tag
+
+**表单（Form）**：
+视图的一种呈现类型：把记录字段排成可填写的表单项并控制可见与必填；配置是视图配置的一个区段，公开提交
+端点属 M3。
+代码标识：`views.FormConfig`、`views` 包 `config.go` 里的 `"form"` 视图类型。
+_Avoid_: 问卷、填报表、收集表
+
+**共享令牌（Share Token）**：
+绑定到一个 `restricted` 视图的短期访问凭证：只存哈希、明文仅在创建响应出现一次、可撤销，且仍然需要登录
+——令牌只解锁视图，不放宽记录与字段权限。
+代码标识：`view_share_tokens` 表与 `views.DefaultShareTokenTTL`（30 天）。
+_Avoid_: 分享链接、公开链接、越权凭证
+
+**在线状态（Presence）**：
+协同通道里广播的瞬时成员状态（在线成员、正在编辑的单元格、光标位置）；不落库、不进入审计，高频变化按
+节流合并而非逐条转发。
+代码标识：`collab.FramePresence`（帧类型 `presence`）。
+_Avoid_: 心跳、在线列表、光标同步
+
+**抑制广播（Suppressed Broadcast）**：
+一次批量写入（导入、表级恢复）把逐条操作的广播状态置为抑制：操作照常落库并为历史与审计所见，但不逐条
+广播，提交后只发一条摘要帧（如 `table_changed{reason:"restore"}`），客户端据此整体刷新。
+代码标识：`records.BroadcastSuppressed`（落库为 `operations.broadcast_status`）。
+_Avoid_: 静默写入、不广播、批量跳过
+

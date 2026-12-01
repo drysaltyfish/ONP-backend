@@ -32,12 +32,18 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 - `make milestone-check` 聚合 spec / harness ratchet / conventions / history / vet，作为 milestone 收尾闸门。
 - harness ratchet 在 M2 收尾按实测重新冻结：support 153,600 B（实测 153,015 B）、construction seams 32（实测 32）。
 - 规格裁决：F-COL-002 原先「`base_version` 落后 → 返回 `conflict` 并附当前值、不覆盖」的验收被 F-COL-006 取代（最后写入者胜），`conflict` 帧只保留 `record_deleted` 与 `base_version_ahead`；客户端改用 `op_applied.previous_value` 与审计前值提示覆盖（见 FEATURES §11 F-COL-002 的裁决句）。
+- 规格口径统一（refactor-07 票 28）：FEATURES §5.5 与 §11 F-COL-006 现在是**同一句**——REST 更新是乐观锁（版本不匹配返回 409 `record.version_conflict`），协同 `base_version` 落后是后写胜（不返回 `conflict`，`op_applied.overwritten=true` 并带前值）；此后改这条语义要同时改两处。
+
+### Removed
+
+- 删除 `configsvc.RequireFeature` 中间件（零生产调用方，D15）：F-PLT-003 的「关闭时相关端点 501」语义改为随 M3+ 首个需要门控的端点一起交付；开关的读写、生效值与变更审计全部保留（见 FEATURES §20 F-PLT-003）。
 
 ### Fixed
 
 - 视图分组配置引用已删字段/主体时按降级 + warning 处理，不再让整张视图不可读。
 - 搜索在分词模型不一致时返回 409 而不是给出与索引不同空间的结果。
 - 文档校准：协同断线补齐上限统一为 10,000（= `collab.DefaultResumeMaxOps`）、harness support 实测统一为 153,015 B、FEATURES §5.3 的限额分类补上 413/422 的 7 个码、openapi 视图创建描述去掉 M1 口径并把从未返回过的 `validation.view_config_unsupported` 换成 422 `validation.invalid` + `details.fields[]`、README 的契约门禁措辞收窄为「挂载与认证不漂移」。
+- 文档校准（refactor-07 票 28）：§21 里程碑矩阵按 `x-milestone` 回填（`GET /admin/usage` 归 M2；通知最小收件箱归 M2，订阅/Webhook/汇总留 M4）、F-CLB-006 的 API 行拆出 M2 部分并指回 F-CLB-003、§5.3 补齐 15 个已实现但全库无登记的错误码与 `limit.mention_count_exceeded`、§6.1 补 `limit.view_count`（默认 50）并把表级恢复与每记录评论数两行标成编译期常量、ARCHITECTURE §5 合并 `internal/link` 重复行、docs/testing.md 的契约门禁改为「已强制」、docs/api/overview.md 把 `GET /jobs/{job_id}` 归回 `none`、GLOSSARY 补评论/通知/表单/提及/共享令牌/presence/抑制广播七个 M2 名词、openapi 的 `mentions` 补 `maxItems: 50` 与 comments/notifications:read 的两处 422 限额码、`/admin/search:reindex` 的 `requestBody.required` 改为 `true`。
 
 ### Security
 
