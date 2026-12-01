@@ -1,13 +1,13 @@
 # 测试策略
 
-本仓库的测试分四层。CI 每次提交跑规格校验、单元测试与集成测试（测试进程内起 embedded-postgres）；契约层目前是各包的点状断言，路由与规格的双向差集按 ADR-0006 落地后转为强制门禁。
+本仓库的测试分四层。CI 每次提交跑规格校验、单元测试与集成测试（测试进程内起 embedded-postgres）；契约层由各包的点状断言与 `internal/app` 的路由↔规格双向差集组成，差集门禁已按 ADR-0006 落地，随 `go test ./...` 在 CI 强制。
 
 | 层 | 范围 | 工具 | 门禁 |
 |---|---|---|---|
 | 规格校验 | `docs/api/openapi.yaml` 语法、`$ref` 完整性、操作完整性 | `scripts/validate_openapi.py` | 必须通过 |
 | 单元测试 | 纯函数：DSL→SQL 编译、字段校验、权限判定、合并算法 | `go test` | 必须通过，覆盖率 ≥ 70% |
 | 集成测试 | 真实 PostgreSQL：事务、约束、迁移、行级权限、协同序号 | `go test`（每包 TestMain 起 embedded-postgres） | 必须通过 |
-| 契约测试 | 挂载路由与 `docs/api/openapi.yaml` 的双向差集 | `internal/app` 的差集用例 + `scripts/validate_openapi.py` | 落地后强制（ADR-0006） |
+| 契约测试 | 挂载路由与 `docs/api/openapi.yaml` 的双向差集（含鉴权一致性） | `internal/app` 的三个 `TestRoutes*` + `scripts/validate_openapi.py` | 已强制（ADR-0006）：进 `go test ./...`，CI 每次提交都跑 |
 
 ## 约定
 
