@@ -22,15 +22,10 @@ func (s *Service) Mount(r chi.Router) {
 	r.Delete("/apps/{app_id}/role-bindings/{binding_id}", httpx.Endpoint(s.handleDeleteBinding))
 }
 
-type listResponse[T any] struct {
-	Items []T `json:"items"`
-	Total int `json:"total"`
-}
-
 // --- roles ---
 
 func (s *Service) handleListRoles(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	p, err := pagination.Parse(r, nil, reqctx.TenantID(r.Context()))
+	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -39,7 +34,7 @@ func (s *Service) handleListRoles(w http.ResponseWriter, r *http.Request) (httpx
 		return httpx.Result{}, err
 	}
 	pages, total := pageRoles(roles, p)
-	return httpx.Result{Status: http.StatusOK, Body: listResponse[Role]{Items: pages, Total: total}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(pages, total)}, nil
 }
 
 func (s *Service) handleCreateRole(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -84,7 +79,7 @@ func (s *Service) handleDeleteRole(w http.ResponseWriter, r *http.Request) (http
 // --- bindings ---
 
 func (s *Service) handleListBindings(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	p, err := pagination.Parse(r, nil, reqctx.TenantID(r.Context()))
+	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -93,7 +88,7 @@ func (s *Service) handleListBindings(w http.ResponseWriter, r *http.Request) (ht
 		return httpx.Result{}, err
 	}
 	pages, total := pageBindings(bindings, p)
-	return httpx.Result{Status: http.StatusOK, Body: listResponse[RoleBinding]{Items: pages, Total: total}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(pages, total)}, nil
 }
 
 func (s *Service) handleCreateBinding(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -117,29 +112,21 @@ func (s *Service) handleDeleteBinding(w http.ResponseWriter, r *http.Request) (h
 
 // pageRoles applies the shared offset pagination to an in-memory list; roles
 // per app are small and the store already returns them ordered.
-func pageRoles(roles []Role, p pagination.Params) ([]Role, int) {
+func pageRoles(roles []Role, p pagination.OffsetRequest) ([]Role, int) {
 	total := len(roles)
 	start, end := pageBounds(total, p)
 	return roles[start:end], total
 }
 
-func pageBindings(bindings []RoleBinding, p pagination.Params) ([]RoleBinding, int) {
+func pageBindings(bindings []RoleBinding, p pagination.OffsetRequest) ([]RoleBinding, int) {
 	total := len(bindings)
 	start, end := pageBounds(total, p)
 	return bindings[start:end], total
 }
 
-func pageBounds(total int, p pagination.Params) (int, int) {
-	offset := 0
-	if p.Offset != nil {
-		offset = *p.Offset
-	}
-	if offset > total {
-		offset = total
-	}
-	end := offset + p.Limit
-	if end > total {
-		end = total
-	}
-	return offset, end
+// pageBounds clamps the requested window to the list: an offset past the end
+// is an empty page, not an error.
+func pageBounds(total int, p pagination.OffsetRequest) (int, int) {
+	offset := min(p.Offset, total)
+	return offset, min(offset+p.Limit, total)
 }

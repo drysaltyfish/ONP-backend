@@ -8,6 +8,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -43,15 +44,15 @@ func (s *Service) handleListTenants(w http.ResponseWriter, r *http.Request) (htt
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	p, err := pageParams(r)
+	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	items, total, err := s.ListTenants(r.Context(), actor, p.Limit, offsetOf(p))
+	items, total, err := s.ListTenants(r.Context(), actor, p.Limit, p.Offset)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: listResponse[Tenant]{Items: items, Total: total}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(items, total)}, nil
 }
 
 func (s *Service) handleGetTenant(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -105,15 +106,15 @@ func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) (httpx
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	p, err := pageParams(r)
+	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	items, total, err := s.ListUsers(r.Context(), actor, p.Limit, offsetOf(p))
+	items, total, err := s.ListUsers(r.Context(), actor, p.Limit, p.Offset)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: listResponse[User]{Items: items, Total: total}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(items, total)}, nil
 }
 
 func (s *Service) handleGetUser(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -186,15 +187,15 @@ func (s *Service) handleListGroups(w http.ResponseWriter, r *http.Request) (http
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	p, err := pageParams(r)
+	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	items, total, err := s.ListGroups(r.Context(), actor, p.Limit, offsetOf(p))
+	items, total, err := s.ListGroups(r.Context(), actor, p.Limit, p.Offset)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: listResponse[Group]{Items: items, Total: total}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(items, total)}, nil
 }
 
 func (s *Service) handleGetGroup(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -247,7 +248,7 @@ func (s *Service) handleGroupMembers(w http.ResponseWriter, r *http.Request) (ht
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: listResponse[User]{Items: members, Total: len(members)}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(members, len(members))}, nil
 }
 
 func (s *Service) handleAddGroupMembers(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -283,11 +284,4 @@ func (s *Service) handleRemoveGroupMembers(w http.ResponseWriter, r *http.Reques
 		return httpx.Result{}, err
 	}
 	return httpx.Result{Status: http.StatusNoContent}, nil
-}
-
-func offsetOf(p pagination.Params) int {
-	if p.Offset == nil {
-		return 0
-	}
-	return *p.Offset
 }

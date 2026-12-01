@@ -24,10 +24,6 @@ func (s *Service) Mount(r chi.Router) {
 	r.Get("/views/{view_id}/records", httpx.Endpoint(s.handleRecords))
 }
 
-type viewListResponse struct {
-	Items []View `json:"items"`
-}
-
 // pageResponse is the view records envelope. total is present in offset mode
 // only, next_cursor while another page exists, warnings when a stored
 // configuration member was ignored.
@@ -43,7 +39,7 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Resu
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: viewListResponse{Items: views}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewItemsPage(views)}, nil
 }
 
 func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {

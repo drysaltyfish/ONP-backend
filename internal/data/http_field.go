@@ -4,14 +4,20 @@ import (
 	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 )
 
 func (s *Service) handleListFields(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	p, err := pagination.Offset(r, s.pageLimits(), reqctx.TenantID(r.Context()))
+	if err != nil {
+		return httpx.Result{}, err
+	}
 	fields, err := s.ListFields(r.Context(), httpx.PathParam(r, "table_id"))
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: fieldListResponse{Items: fields}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewItemsPage(pageOf(fields, p))}, nil
 }
 
 func (s *Service) handleCreateField(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
