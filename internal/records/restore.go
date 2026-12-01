@@ -38,6 +38,10 @@ const (
 	// RestoreFieldInvalid: the historical value is invalid for the field as it
 	// is now defined (its type changed, or a limit shrank since).
 	RestoreFieldInvalid = "field.invalid"
+	// RestoreHistoryIncomplete: the operations needed to answer for the cells of
+	// this record were removed by the retention purge, so a replay leaves the
+	// whole record alone instead of reading "no retained write" as "empty".
+	RestoreHistoryIncomplete = "history.incomplete"
 )
 
 // RestoreWarning names one field a replay did not write back, and why. A
