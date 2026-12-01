@@ -33,9 +33,11 @@
 
 ### 请求体策略（路由级）
 
-`httpx.Route` 的 `Body` 与 `MaxBody` 决定 `httpx.Mount` 给该路由挂什么中间件。
-`server.New` 不再全局挂 `BodyLimit`/`RequireJSON`，只发布组合默认上限
-（`httpx.SetDefaultBodyLimit`），因此一个路由的 body 策略只由路由表描述。
+`httpx.Route` 的 `Body` 与 `MaxBody` 决定 `httpx.Mount` 给该路由挂什么中间件，并**发布**给路由链之外的层。
+`httpx.Mount` 注册路由的同时把每条路由声明的策略编进 `httpx.PolicyFor` 可查询的匹配表；
+`server.New` 不再全局挂 `BodyLimit`/`RequireJSON`，也不再有进程级可变上限，只把组合默认
+（`MaxBodyBytes`，1 MiB）通过 `httpx.BodyDefault` 发布到请求上（装在 `/v1` 链首）。
+因此一个路由的 body 策略只由路由表描述。
 
 | `Body` | 构造 | 媒体类型校验 | 请求体上限 |
 |---|---|---|---|
@@ -45,6 +47,16 @@
 
 `Content-Length` 超过上限的请求在读取前直接 413 `request.too_large`；chunked 请求仍由
 `http.MaxBytesReader` 在读取时截断。新增非 JSON 端点必须同时登记本表。
+
+**任何在 `/v1` 层读 body 的中间件必须走 `httpx.PolicyFor` + `httpx.LimitedBody` /
+`httpx.ReadBody`。** 挂在 `/v1` 上的中间件（幂等层就是其中一个）早于路由自己的闸门，
+直接读 `r.Body` 会让字节在上限生效之前进内存。`PolicyFor(r)` 回答「这条路由允许多大的
+body」，`ReadBody(r)` 是带 413 语义的整块读，`LimitedBody(r)` 是给流式读用的受限 reader；
+`BodyPolicy.Bufferable()` 为假的路由（multipart 上传、stream）一律不许缓冲。
+
+本表是全量口径（五行）。验收文档说的「非 JSON 端点两条」指请求/响应体口径上的那两条
+（multipart 上传与流式下载）；CSV 导出、协同 WebSocket 与健康探针同样跳过 JSON 适配器，
+但它们的理由在上表的「原因」列里各自不同。
 
 白名单新增需在本文件登记；白名单之外出现裸 handler 视为缺陷。
 
@@ -58,6 +70,7 @@
 
 - 请求体一律 httpx.Decode(w, r, &dst)（w 只用于 413 的路由语义），它统一 UseNumber()：小数、大整数按精确值进入 any 目标，不会被 float64 舍入。
 - body 可选（如 `POST /v1/auth/logout`）用 `httpx.DecodeOptional`：空 body 视为「没有 body」，其余语义（UseNumber、单 JSON 值、413）与 `Decode` 完全一致；不要另写 `decodeOptional` 副本。
+- WebSocket 帧用 `httpx.DecodeFrame(data, &dst)`：与 `Decode` 共用同一套数字语义（UseNumber、恰好一个 JSON 值），只是不套请求体上限与 413——帧的大小由 `collab.message_bytes` 管。协同通道不得再用裸 `json.Unmarshal` 解帧。
 - 因此凡是从 map[string]any 里读数字的生产代码，必须同时接受 json.Number。新增此类读取时用共用辅助函数，不要自己写类型断言。
 
 ## 5. 参数与分页
