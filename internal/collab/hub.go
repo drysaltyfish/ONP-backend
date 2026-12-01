@@ -75,6 +75,10 @@ type Deps struct {
 	// compaction is observable without writing hundreds of operations.
 	TextCompactUpdates int
 	TextCompactBytes   int64
+	// ViewAccess filters the view configuration frames by the view:read
+	// decision of the subscriber (ticket 12, D2.9). Nil delivers every view
+	// frame to every subscriber of the table.
+	ViewAccess ViewAccess
 }
 
 // Service is the collaboration channel.
@@ -102,6 +106,8 @@ type Service struct {
 	textCompactUpdates int
 	textCompactBytes   int64
 	textLocks          [textLockShards]sync.Mutex
+	// viewAccess filters the view configuration frames (ticket 12).
+	viewAccess ViewAccess
 
 	mu       sync.Mutex
 	hubs     map[string]*tableHub
@@ -169,11 +175,12 @@ func New(d Deps) *Service {
 		record: d.Record, query: d.Query, auth: d.Auth, alert: alert,
 		heartbeat: heartbeat, idle: idle, gapFlush: gap, limitsFn: d.LimitsOverride,
 		textCompactUpdates: textCompactUpdates, textCompactBytes: textCompactBytes,
-		hubs:     map[string]*tableHub{},
-		sessions: map[string]*session{},
-		byTenant: map[string]int{},
-		ctx:      ctx,
-		cancel:   cancel,
+		viewAccess: d.ViewAccess,
+		hubs:       map[string]*tableHub{},
+		sessions:   map[string]*session{},
+		byTenant:   map[string]int{},
+		ctx:        ctx,
+		cancel:     cancel,
 	}
 	s.store = &store{pool: d.Pool}
 	s.upgrader = websocket.Upgrader{
