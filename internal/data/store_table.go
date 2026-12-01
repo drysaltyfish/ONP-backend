@@ -112,8 +112,3 @@ func expiredTableIDs(ctx context.Context, q db.Querier, cutoff time.Time) ([]str
 
 	return ids, nil
 }
-
-func deleteTableRow(ctx context.Context, q db.Querier, tableID string) error {
-	_, err := q.Exec(ctx, "DELETE FROM tables WHERE id=$1", tableID)
-	return err
-}

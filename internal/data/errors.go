@@ -79,13 +79,6 @@ func errScopeInsufficient(message string) *errs.Error {
 	return errs.Forbidden("scope.insufficient", message)
 }
 
-// errLimit builds a resource-shaped limit error (409) with current and limit.
-func errLimit(code, resource string, current, limit int64) *errs.Error {
-	e := errs.Conflict(code, code+" limit exceeded")
-	e.Details = map[string]any{"resource": resource, "current": current, "limit": limit}
-	return e
-}
-
 func errOptionLimit(current, limit int64) *errs.Error {
 	e := errs.New("limit.option_count_exceeded", http.StatusUnprocessableEntity, "option count limit exceeded")
 	e.Details = map[string]any{"resource": "limit.option_count", "current": current, "limit": limit}

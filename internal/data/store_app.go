@@ -101,13 +101,6 @@ func restoreAppRow(ctx context.Context, q db.Querier, tenantID, appID string, at
 	return err
 }
 
-// appExists reports whether the app exists for the tenant, deleted or not.
-func appExists(ctx context.Context, q db.Querier, tenantID, appID string) (bool, error) {
-	var exists bool
-	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM apps WHERE id=$1 AND tenant_id=$2)", appID, tenantID).Scan(&exists)
-	return exists, err
-}
-
 // expiredAppIDs lists apps soft-deleted before the cutoff.
 func expiredAppIDs(ctx context.Context, q db.Querier, cutoff time.Time) ([]string, error) {
 	rows, err := q.Query(ctx, "SELECT id FROM apps WHERE deleted_at IS NOT NULL AND deleted_at < $1", cutoff)
@@ -126,10 +119,3 @@ func expiredAppIDs(ctx context.Context, q db.Querier, cutoff time.Time) ([]strin
 
 	return ids, nil
 }
-
-func deleteAppRow(ctx context.Context, q db.Querier, appID string) error {
-	_, err := q.Exec(ctx, "DELETE FROM apps WHERE id=$1", appID)
-	return err
-}
-
-var _ = pgx.ErrNoRows
