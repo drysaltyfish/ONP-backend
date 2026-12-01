@@ -107,7 +107,7 @@ func NewRegistry() *Registry {
 		limit(KeyQueueMessages, 256, 65_536),
 		limit(KeyQueueBytes, 1_048_576, 1_073_741_824),
 		limit(KeySnapshotChunkRecords, 1_000, 100_000),
-		limit(KeyResumeMaxOps, 100_000, 10_000_000),
+		limit(KeyResumeMaxOps, 10_000, 10_000_000),
 		limit(KeyRetentionHours, 168, 8_760),
 		{Key: KeyAuditRetentionDays, Type: TypeInt, Default: int64(180), Min: 1, Max: 3_650},
 		{Key: KeyHistoryRetentionDays, Type: TypeInt, Default: int64(180), Min: 1, Max: 3_650, TenantOverridable: true},

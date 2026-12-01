@@ -69,7 +69,7 @@ const (
 	DefaultQueueMessages        = 256
 	DefaultQueueBytes           = 1_048_576
 	DefaultSnapshotChunkRecords = 1_000
-	DefaultResumeMaxOps         = 100_000
+	DefaultResumeMaxOps         = 10_000
 	DefaultRetention            = 168 * time.Hour
 	DefaultHeartbeat            = 20 * time.Second
 	DefaultIdle                 = 60 * time.Second
@@ -93,5 +93,9 @@ type Limits struct {
 	QueueBytes           int
 	SnapshotChunkRecords int
 	ResumeMaxOps         int64
-	Retention            time.Duration
+	// Retention is the legacy collab.retention_hours snapshot. The catch-up
+	// window is now the retained operation log (history.retention_days) narrowed
+	// by ResumeMaxOps, so resume does not consult this member; it stays in the
+	// snapshot until the deprecated key leaves the configuration registry.
+	Retention time.Duration
 }
