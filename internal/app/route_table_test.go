@@ -9,6 +9,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/app"
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/collab"
+	"github.com/bitnp/onp-backend/internal/comments"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/identity"
@@ -33,6 +34,7 @@ func routeTable(t *testing.T) httpx.Routes {
 		Records:  new(records.Service),
 		Query:    new(query.Service),
 		Views:    new(views.Service),
+		Comments: new(comments.Service),
 		Collab:   new(collab.Service),
 		Config:   new(configsvc.Service),
 		Audit:    new(audit.Service),
@@ -117,7 +119,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"POST /tables/{table_id}/fields/{field_id}/restore",
 		"POST /tables/{table_id}/records",
 		"POST /tables/{table_id}/records/{record_id}/restore",
-		"POST /tables/{table_id}/records:aggregate",
+		"POST /records/{record_id}/comments",
 		"POST /tables/{table_id}/records:batchCreate",
 		"POST /tables/{table_id}/records:batchDelete",
 		"POST /tables/{table_id}/records:batchUpdate",
