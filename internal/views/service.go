@@ -194,7 +194,7 @@ func (s *Service) Create(ctx context.Context, tableID string, in Input) (View, e
 		}); err != nil {
 			return err
 		}
-		if err := s.completeIdempotency(ctx, tx, 201, view); err != nil {
+		if err := idempotency.CompleteJSONInTx(ctx, tx, 201, view); err != nil {
 			return err
 		}
 		created = view
@@ -523,22 +523,6 @@ func (s *Service) limits() *configsvc.Limits {
 }
 
 func (s *Service) now() time.Time { return s.clock.Now().UTC() }
-
-// completeIdempotency stores the creation response inside the caller's
-// transaction so a crash after commit cannot create a second view.
-func (s *Service) completeIdempotency(ctx context.Context, tx pgx.Tx, status int, payload any) error {
-	if reqctx.Idem(ctx) == nil {
-		return nil
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	if err := idempotency.CompleteInTx(ctx, tx, status, body); err != nil {
-		return err
-	}
-	return nil
-}
 
 // visibleTo reports whether a caller may see a view: a personal view is only
 // visible to its creator.

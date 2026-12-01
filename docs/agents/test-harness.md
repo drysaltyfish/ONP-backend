@@ -14,6 +14,10 @@
 - 测试认证默认用 `X-Test-Tenant` 适配器：`X-Test-Tenant` 取租户 ID（或 `tenant:user`），`X-Test-User`/`X-Test-Scopes`/`X-Test-Request` 依次细化；请求经生产认证中间件，缺凭据仍返回 401。
 - 适配器只接受合成令牌（`xtest:` 前缀），其余令牌交给真实 `identity.Authenticator`，因此 `NewStack` 上的真实会话同样可用。
 - 需要真实令牌的用例用 `Stack.LoginAs(userID)`：走 `POST /v1/auth/login`，返回带 Bearer 的客户端。租户用户若密码未知，先重置为 `DefaultPassword` 再登录；无租户的平台管理员直接用 `DefaultPassword` 登录，所以它必须用该密码 bootstrap。
+- `testutil.NewStackWith(tb, StackOptions)` 是同一个装配的显式 seam 入口；`NewStack(t)` 等价于 `NewStackWith(t, StackOptions{})`，两者都委托内部 `newStack`，装配只有一份。
+- `StackOptions` 的三个 seam 都是**构造期**输入，`app.Build` 之后无法替换：`Clock` 固定所有服务看到的时间（审计窗口、保留期、模拟跨月的记录版本），`Log` 接收服务日志（审计脱敏、未索引排序降级等断言），`KeepAuditIdle` 暂停审计消费者与保留循环，让测试自己驱动告警队列（`FlushAlerts`）。`app.Deps` 虽然带 `Clock`/`Log`，但 `NewStack` 的公开入口不透出它们，所以需要这个变体入口，而不是另写一份装配。
+- **显式豁免（当前状态）**：`identity` 的 harness 直接从 `identity.New` + `server.New` 装配，不套 `Stack`。它需要在同一数据库上替换审计 sink（故障注入）、使用 `FastPasswordHasher`、固定时钟，并用 `withSink` 重建 HTTP 面；这些差异都发生在构造期，共享 Stack 无法表达。豁免范围仅限该包，新增测试仍应优先用 `Stack`。
+- **显式豁免（当前状态）**：`audit` 的 `useServiceVariant` 在同一数据库上再建一个 `audit.New`，并用固定调用方直接挂 `Routes()`。导出上限、告警队列容量、保留策略与清理批量是 `audit.Deps` 的构造期选项，`app.Build` 不暴露；它是变体服务器，不是第二份装配根。
 
 ## 3. Seed 与懒建作用域
 
@@ -24,7 +28,7 @@
 
 ## 4. 延迟 materialize
 
-- `AppRef.Table(extra...)` 只记录默认字段集（生产 `CreateTable` 的主字段 + 系统字段）加 extra；`TableRef.Field(spec)` 在 materialize 前可继续追加。
+- `AppRef.Table(extra...)` 与 `AppRef.NewTable(fields...)` 实现相同：builder 默认字段集为空，两者只差语义命名（`Table` 读作「生产默认 + extra」，`NewTable` 读作「完全自定义」）。生产 `CreateTable` 仍会建立主字段与四个系统字段。`TableRef.Field(spec)` 在 materialize 前可继续追加。
 - 首次消费（`TableID()`、`View()`、`Record()`）时建表：走生产 `CreateTable`。`TableID` 是方法而不是字段，因为字段读取无法触发建表。
 - materialize 之后再调 `Field()` 是编程错误，直接 `t.Fatalf`。
 - `extra` 只追加不覆盖；要完全自定义字段集用 `AppRef.NewTable(fields...)`（不注入任何 builder 默认字段，生产主字段与系统字段仍由 `CreateTable` 建立）。
@@ -41,3 +45,13 @@
 ## 6. 叶子节点
 
 `FieldRef` 与 `RecordRef` 是终点，不再挂子方法；`ViewRef` 内嵌持久化的 `views.View`，可直接断言 name/visibility/config。父指针不导出，外部不能手工拼 Ref。
+
+## 7. 当前体量与构造点（实测）
+
+- 10 个 `harness_test.go` 合计 **120,417 字节**（约 118KB）；refactor-03 的 A2 目标是 ≤60KB。
+- 测试文件中的服务构造点（`audit.New|configsvc.New|policy.New|data.New|records.New|query.New|views.New|collab.New`）**26 处**；A3 目标是 ≤2。
+- 目标未达成的原因（当前状态，不做指标削减）：
+  - **变体实例**：审计故障 sink 与导出上限、策略缓存双实例、记录发布者桩、configsvc 冷热双实例与基准，都需要在 `app.Build` 之外按不同构造期参数再建一个服务实例；`app.Build` 只组装一套固定 seam 的图。
+  - **benchmark**：基准要单独控制连接池与服务实例来测量冷热路径。
+  - `collab` 保留自有连接生命周期 harness（refactor-03 spec D13/R5）；服务装配仍来自 `app.Build`，但 WebSocket 连接管理不在 `Stack` 内。
+- 这些是当前刻意保留的构造期 seam；把它们并进 `app.Build`/`Stack` 需要新增变体参数，属于后续设计决定，本次重构只记录现状。

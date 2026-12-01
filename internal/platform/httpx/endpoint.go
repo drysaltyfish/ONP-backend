@@ -84,8 +84,8 @@ func Endpoint(fn func(w http.ResponseWriter, r *http.Request) (Result, error)) h
 			return
 		}
 		if res.Body == nil {
-			// A nil body writes the status only, matching the previous
-			// httpx.NoContent behaviour (no Content-Type, empty body).
+			// A nil body writes the status only: no Content-Type and an
+			// empty body, which is what a 204 result means.
 			w.WriteHeader(res.Status)
 			return
 		}

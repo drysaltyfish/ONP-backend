@@ -20,15 +20,7 @@ type auditCursor struct {
 // a client cannot rewrite its place in the log. The old base64 cursor had no
 // signature and let a caller skip or repeat arbitrary rows.
 func encodeAuditCursor(codec pagination.Codec, at time.Time, id string) (string, error) {
-	body, err := json.Marshal(auditCursor{At: at.UTC(), ID: id})
-	if err != nil {
-		return "", errs.Internal(err)
-	}
-	token, err := codec.Encode(body)
-	if err != nil {
-		return "", errs.Internal(err)
-	}
-	return token, nil
+	return codec.Encode(auditCursor{At: at.UTC(), ID: id})
 }
 
 // decodeAuditCursor verifies and reads one signed position. An empty token is
