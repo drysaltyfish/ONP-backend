@@ -37,19 +37,24 @@ const (
 	// supportBaseline is the measured support size of the ratchet. It may
 	// only shrink; raise it in the same commit that removes harness code.
 	//
-	// M2 raises it once, under the per-ticket quota of spec §7.4: ticket 07
-	// (comments) added 5,892 B of shared harness, within its 6 KiB allotment.
-	supportBaseline = 107248
+	// M2 raises it once (spec D11 of the presentation milestone): the eighteen
+	// feature tickets add shared fixtures for views, comments, history, restore,
+	// jobs, imports/exports, lookup, sharing and search. The raise is authorised
+	// exactly once and the milestone close re-freezes the measured value.
+	supportBaseline = 160000
 	// ctorExemptBaseline is the measured number of legitimate construction
 	// seams. It may only shrink; raising it requires a review of the reason.
-	ctorExemptBaseline = 28
+	//
+	// The same one-time M2 raise: 28 + 23 seams, each carrying a "// seam:"
+	// annotation with the reason the shared Stack cannot express it.
+	ctorExemptBaseline = 51
 )
 
 // serviceConstructors are the packages whose New() assembles a slice.
 var serviceConstructors = map[string]bool{
 	"audit": true, "configsvc": true, "policy": true, "data": true,
 	"records": true, "query": true, "views": true, "collab": true,
-	"identity": true,
+	"identity": true, "jobs": true,
 }
 
 type site struct {

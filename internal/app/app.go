@@ -45,6 +45,7 @@ func Run() error {
 	rt, err := Build(ctx, Deps{
 		Pool: pool, Log: log,
 		CursorSecret: cfg.CursorSecret, JWTSecret: string(cfg.JWTSecret),
+		ArtifactDir: cfg.ArtifactDir,
 	})
 	if err != nil {
 		return err
@@ -55,6 +56,8 @@ func Run() error {
 	rt.Audit.Start(ctx)
 	defer rt.Audit.Close()
 	rt.Config.Start(ctx)
+	rt.Jobs.Start(ctx)
+	defer rt.Jobs.Close()
 
 	go func() {
 		// Retention cleanup for soft-deleted applications/tables/fields.
