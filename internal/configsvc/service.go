@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"sort"
 	"strconv"
@@ -222,6 +223,13 @@ func (s *Service) Rollback(ctx context.Context, actor Actor, scope, tenantID str
 		}
 		target[key] = normalized
 	}
+	// A rollback is a new write: the restored practice must obey the ceiling
+	// that is in force now, not the one that was in force when it was recorded.
+	if scope == ScopeTenant {
+		if cerr := s.tenantCeilingViolations(target); cerr != nil {
+			return nil, 0, cerr
+		}
+	}
 	res, err := s.commit(ctx, actor, scope, tenantID, target, true, ActionConfigRollback)
 	if err != nil {
 		return nil, 0, err
@@ -402,7 +410,48 @@ func (s *Service) normalize(items []Item, tenantScope bool) (map[string]any, *er
 	if len(fields) > 0 {
 		return nil, invalidBatch(fields)
 	}
+	if tenantScope {
+		if cerr := s.tenantCeilingViolations(target); cerr != nil {
+			return nil, cerr
+		}
+	}
 	return target, nil
+}
+
+// tenantCeilingViolations reports every limit key whose requested tenant value
+// is above the effective global value. A tenant may only lower a limit, so the
+// global value is the ceiling of every override; the check runs at write time
+// rather than clamping the resolved snapshot, and the ceiling travels with the
+// diagnostics so a rejected write says which global value it collided with
+// (spec ticket 16, decision D9).
+func (s *Service) tenantCeilingViolations(target map[string]any) *errs.Error {
+	fields := []map[string]any{}
+	ceilings := map[string]any{}
+	for _, key := range s.registry.Keys() {
+		spec, ok := s.registry.Spec(key)
+		if !ok || !spec.CappedByGlobal {
+			continue
+		}
+		value, ok := target[key].(int64)
+		if !ok {
+			continue
+		}
+		ceiling := s.limits.Ceiling(key)
+		if value <= ceiling {
+			continue
+		}
+		ceilings[key] = ceiling
+		fields = append(fields, map[string]any{
+			"field":  key,
+			"reason": fmt.Sprintf("value must not exceed the global value %d", ceiling),
+		})
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	e := invalidBatch(fields)
+	e.Details["global"] = ceilings
+	return e
 }
 
 func fieldErrors(e *errs.Error) []map[string]any {
