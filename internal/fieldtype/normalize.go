@@ -1,6 +1,7 @@
 package fieldtype
 
 import (
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
@@ -28,7 +29,7 @@ func normalizeText(raw any, ctx ValueContext) (any, error) {
 		return nil, valueError(Text, "must be a string")
 	}
 	limit := int64(100000)
-	if configured, ok := intValue(ctx.Property["max_length"]); ok && configured > 0 {
+	if configured, ok := NumberOf(ctx.Property["max_length"]); ok && configured > 0 {
 		limit = configured
 	}
 	if int64(utf8.RuneCountInString(value)) > limit {
@@ -47,7 +48,7 @@ func normalizeNumber(raw any, ctx ValueContext) (any, error) {
 		return nil, valueError(Number, "must be a decimal number")
 	}
 	precision := int64(0)
-	if configured, ok := intValue(ctx.Property["precision"]); ok {
+	if configured, ok := NumberOf(ctx.Property["precision"]); ok {
 		precision = configured
 	}
 	if int64(decimalPlaces(canonical)) > precision {
@@ -221,7 +222,7 @@ func normalizeURL(raw any, _ ValueContext) (any, error) {
 }
 
 func normalizeAutoNumber(raw any, _ ValueContext) (any, error) {
-	value, ok := intValue(raw)
+	value, ok := NumberOf(raw)
 	if !ok {
 		return nil, valueError(AutoNumber, "must be an integer")
 	}
@@ -259,6 +260,8 @@ func numericText(raw any) (string, bool) {
 		return strconv.FormatInt(value, 10), true
 	case float64:
 		return strconv.FormatFloat(value, 'f', -1, 64), true
+	case json.Number:
+		return value.String(), true
 	default:
 		return "", false
 	}
