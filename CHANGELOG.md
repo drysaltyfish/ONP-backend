@@ -30,7 +30,7 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 - 导入语义从「分批提交且可回滚整次」改为「整次单事务，失败/取消整体回滚」。
 - 产物下载统一为 `GET /v1/artifacts/{id}/content`（不再有按业务资源的下载 URL）；审计导出新增异步形态。
 - `make milestone-check` 聚合 spec / harness ratchet / conventions / history / vet，作为 milestone 收尾闸门。
-- harness ratchet 在 M2 收尾按实测重新冻结：support 153,600 B（实测 152,923 B）、construction seams 32（实测 32）。
+- harness ratchet 在 M2 收尾按实测重新冻结：support 153,600 B（实测 153,015 B）、construction seams 32（实测 32）。
 
 ### Fixed
 
