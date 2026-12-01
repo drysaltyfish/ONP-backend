@@ -5,7 +5,7 @@ import (
 	"errors"
 	"sort"
 
-	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/records"
@@ -18,7 +18,7 @@ const (
 
 // pageScope reads one page inside one resolved read scope. q is the pool for a
 // regular request and the caller's transaction for the snapshot entry.
-func (s *Service) pageScope(ctx context.Context, q data.Querier, scope records.ReadScope, req Request) (Page, error) {
+func (s *Service) pageScope(ctx context.Context, q db.Querier, scope records.ReadScope, req Request) (Page, error) {
 	cat := s.catalog(scope)
 	selection, err := s.selection(cat, req.Fields)
 	if err != nil {

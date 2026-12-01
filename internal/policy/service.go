@@ -3,11 +3,13 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
@@ -185,7 +187,7 @@ func (s *Service) SeedSystemRoles(ctx context.Context, tx pgx.Tx, tenantID, appI
 			UpdatedAt:   now,
 		}
 		if err := s.store.CreateRole(ctx, tx, role); err != nil {
-			if constraint, ok := uniqueConstraint(err); ok && constraint == "roles_app_name_key" {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
 				return nil, errRoleNameConflict()
 			}
 			return nil, errs.Internal(err)
@@ -201,7 +203,7 @@ func (s *Service) SeedSystemRoles(ctx context.Context, tx pgx.Tx, tenantID, appI
 func (s *Service) EnsureOwnerBinding(ctx context.Context, tx pgx.Tx, tenantID, appID, userID string) (RoleBinding, error) {
 	role, err := s.store.RoleByName(ctx, tx, tenantID, appID, SystemRoleName(SystemOwner))
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return RoleBinding{}, errNotFound("owner role")
 		}
 		return RoleBinding{}, errs.Internal(err)
@@ -293,7 +295,7 @@ func (s *Service) CreateRole(ctx context.Context, appID string, in RoleInput) (R
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := s.store.CreateRole(ctx, tx, role); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "roles_app_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
 			return Role{}, errRoleNameConflict()
 		}
 		return Role{}, errs.Internal(err)
@@ -333,7 +335,7 @@ func (s *Service) GetRole(ctx context.Context, appID, roleID string) (Role, erro
 	}
 	role, err := s.store.Role(ctx, s.pool, sub.TenantID, appID, roleID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Role{}, errNotFound("role")
 		}
 		return Role{}, errs.Internal(err)
@@ -355,7 +357,7 @@ func (s *Service) UpdateRole(ctx context.Context, appID, roleID string, patch Ro
 	defer func() { _ = tx.Rollback(ctx) }()
 	role, err := s.store.RoleForUpdate(ctx, tx, sub.TenantID, appID, roleID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Role{}, errNotFound("role")
 		}
 		return Role{}, errs.Internal(err)
@@ -400,7 +402,7 @@ func (s *Service) UpdateRole(ctx context.Context, appID, roleID string, patch Ro
 	}
 	role.UpdatedAt = s.clock.Now()
 	if err := s.store.UpdateRole(ctx, tx, role); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "roles_app_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
 			return Role{}, errRoleNameConflict()
 		}
 		return Role{}, errs.Internal(err)
@@ -435,7 +437,7 @@ func (s *Service) DeleteRole(ctx context.Context, appID, roleID string) error {
 	defer func() { _ = tx.Rollback(ctx) }()
 	role, err := s.store.RoleForUpdate(ctx, tx, sub.TenantID, appID, roleID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("role")
 		}
 		return errs.Internal(err)
@@ -497,7 +499,7 @@ func (s *Service) CreateBinding(ctx context.Context, appID string, req RoleBindi
 
 	role, err := s.store.Role(ctx, tx, sub.TenantID, appID, req.RoleID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return RoleBinding{}, errNotFound("role")
 		}
 		return RoleBinding{}, errs.Internal(err)
@@ -568,7 +570,7 @@ func (s *Service) DeleteBinding(ctx context.Context, appID, bindingID string) er
 	defer func() { _ = tx.Rollback(ctx) }()
 	binding, err := s.store.Binding(ctx, tx, sub.TenantID, appID, bindingID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("role binding")
 		}
 		return errs.Internal(err)
@@ -595,7 +597,7 @@ func (s *Service) DeleteBinding(ctx context.Context, appID, bindingID string) er
 // checkBindingFields validates a table binding: the table must exist (once the
 // data-model slice provides the checker) and every field referenced by the
 // role must belong to that table.
-func (s *Service) checkBindingFields(ctx context.Context, q Querier, tenantID, appID string, role Role, req RoleBinding) error {
+func (s *Service) checkBindingFields(ctx context.Context, q db.Querier, tenantID, appID string, role Role, req RoleBinding) error {
 	if req.ResourceType != BindTable {
 		return nil
 	}
@@ -627,7 +629,7 @@ func (s *Service) checkBindingFields(ctx context.Context, q Querier, tenantID, a
 }
 
 // checkPrincipal validates that the bound user or group belongs to the tenant.
-func (s *Service) checkPrincipal(ctx context.Context, q Querier, tenantID string, req RoleBinding) error {
+func (s *Service) checkPrincipal(ctx context.Context, q db.Querier, tenantID string, req RoleBinding) error {
 	var (
 		exists bool
 		err    error

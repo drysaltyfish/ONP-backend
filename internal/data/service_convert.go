@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 )
 
@@ -26,7 +27,7 @@ type conversionResult struct {
 // convertFieldValues converts every stored value of a field to the target
 // definition. It never writes: the caller reports the conflicts or applies the
 // result inside its transaction.
-func (s *Service) convertFieldValues(ctx context.Context, q Querier, current, target Field) (conversionResult, error) {
+func (s *Service) convertFieldValues(ctx context.Context, q db.Querier, current, target Field) (conversionResult, error) {
 	stored, err := recordsWithField(ctx, q, current.TableID, current.ID)
 	if err != nil {
 		return conversionResult{}, errs.Internal(err)
@@ -97,7 +98,7 @@ func addConflict(result *conversionResult, recordID string) {
 }
 
 // rewriteValues applies a conversion result to the stored records.
-func rewriteValues(ctx context.Context, q Querier, fieldID string, result conversionResult) error {
+func rewriteValues(ctx context.Context, q db.Querier, fieldID string, result conversionResult) error {
 	return rewriteRecordValues(ctx, q, fieldID, result.IDs, result.Values)
 }
 
@@ -164,7 +165,7 @@ func uniqueText(value any) (string, bool) {
 // rebuildUniqueValues replaces the unique helper rows of a field: it rejects
 // duplicate normalized values with the first conflicting record IDs and then
 // inserts one row per non-empty value.
-func (s *Service) rebuildUniqueValues(ctx context.Context, q Querier, field Field) error {
+func (s *Service) rebuildUniqueValues(ctx context.Context, q db.Querier, field Field) error {
 	stored, err := recordsWithFieldActive(ctx, q, field.TableID, field.ID)
 	if err != nil {
 		return errs.Internal(err)

@@ -3,12 +3,12 @@ package records
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -17,9 +17,6 @@ const recordColumns = "id, tenant_id, table_id, data, version, created_at, creat
 type rowScanner interface {
 	Scan(dest ...any) error
 }
-
-// isNoRows reports a missing row.
-func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 
 // scanRecord decodes one records row.
 func scanRecord(row rowScanner) (Record, error) {
@@ -52,7 +49,7 @@ func scanRecord(row rowScanner) (Record, error) {
 
 // recordByID loads one record of a table. includeDeleted selects the restore
 // path; the default read path never sees a soft-deleted row.
-func recordByID(ctx context.Context, q data.Querier, tenantID, tableID, recordID string, includeDeleted bool) (Record, error) {
+func recordByID(ctx context.Context, q db.Querier, tenantID, tableID, recordID string, includeDeleted bool) (Record, error) {
 	query := "SELECT " + recordColumns + " FROM records WHERE id=$1 AND table_id=$2 AND tenant_id=$3"
 	if !includeDeleted {
 		query += " AND deleted_at IS NULL"
@@ -61,7 +58,7 @@ func recordByID(ctx context.Context, q data.Querier, tenantID, tableID, recordID
 }
 
 // recordForUpdate locks one record row for the rest of the transaction.
-func recordForUpdate(ctx context.Context, q data.Querier, tenantID, tableID, recordID string, includeDeleted bool) (Record, error) {
+func recordForUpdate(ctx context.Context, q db.Querier, tenantID, tableID, recordID string, includeDeleted bool) (Record, error) {
 	query := "SELECT " + recordColumns + " FROM records WHERE id=$1 AND table_id=$2 AND tenant_id=$3"
 	if !includeDeleted {
 		query += " AND deleted_at IS NULL"
@@ -72,7 +69,7 @@ func recordForUpdate(ctx context.Context, q data.Querier, tenantID, tableID, rec
 
 // tableForRead loads an active table whose application is active, without
 // taking the write lock. The dry-run and read paths use it.
-func tableForRead(ctx context.Context, q data.Querier, tenantID, tableID string) (data.Table, error) {
+func tableForRead(ctx context.Context, q db.Querier, tenantID, tableID string) (data.Table, error) {
 	var table data.Table
 	err := q.QueryRow(ctx, `SELECT t.id, t.tenant_id, t.app_id, t.name, t.seq, t.auto_number_seq,
 		t.record_count, t.field_count, t.created_at, t.updated_at, t.deleted_at
@@ -84,7 +81,7 @@ func tableForRead(ctx context.Context, q data.Querier, tenantID, tableID string)
 }
 
 // insertRecord stores a new record row.
-func insertRecord(ctx context.Context, q data.Querier, record Record) error {
+func insertRecord(ctx context.Context, q db.Querier, record Record) error {
 	_, err := q.Exec(ctx, "INSERT INTO records ("+recordColumns+") VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10)",
 		record.ID, record.TenantID, record.TableID, jsonArg(record.Data), record.Version,
 		record.CreatedAt, record.CreatedBy, record.UpdatedAt, record.UpdatedBy, record.DeletedAt)
@@ -92,7 +89,7 @@ func insertRecord(ctx context.Context, q data.Querier, record Record) error {
 }
 
 // updateRecordRow writes the changed data, the bumped version and the updater.
-func updateRecordRow(ctx context.Context, q data.Querier, record Record) error {
+func updateRecordRow(ctx context.Context, q db.Querier, record Record) error {
 	_, err := q.Exec(ctx, `UPDATE records SET data=$1::jsonb, version=$2, updated_at=$3, updated_by=$4
 		WHERE id=$5 AND table_id=$6 AND tenant_id=$7`,
 		jsonArg(record.Data), record.Version, record.UpdatedAt, record.UpdatedBy,
@@ -101,7 +98,7 @@ func updateRecordRow(ctx context.Context, q data.Querier, record Record) error {
 }
 
 // softDeleteRecordRow marks one record deleted.
-func softDeleteRecordRow(ctx context.Context, q data.Querier, record Record, at time.Time) error {
+func softDeleteRecordRow(ctx context.Context, q db.Querier, record Record, at time.Time) error {
 	_, err := q.Exec(ctx, `UPDATE records SET deleted_at=$1, version=$2, updated_at=$1, updated_by=$3
 		WHERE id=$4 AND table_id=$5 AND deleted_at IS NULL`,
 		at, record.Version, record.UpdatedBy, record.ID, record.TableID)
@@ -109,7 +106,7 @@ func softDeleteRecordRow(ctx context.Context, q data.Querier, record Record, at 
 }
 
 // restoreRecordRow clears the deletion mark and bumps the version.
-func restoreRecordRow(ctx context.Context, q data.Querier, record Record, at time.Time) error {
+func restoreRecordRow(ctx context.Context, q db.Querier, record Record, at time.Time) error {
 	_, err := q.Exec(ctx, `UPDATE records SET deleted_at=NULL, version=$1, updated_at=$2, updated_by=$3
 		WHERE id=$4 AND table_id=$5`,
 		record.Version, at, record.UpdatedBy, record.ID, record.TableID)
@@ -120,7 +117,7 @@ func restoreRecordRow(ctx context.Context, q data.Querier, record Record, at tim
 // active-record delta in one statement. The caller holds the table row lock,
 // so no second writer can interleave. Auto numbers are allocated separately,
 // before the record rows are inserted, because their value is part of the row.
-func adjustTableCounters(ctx context.Context, q data.Querier, tableID string, ops, records int64) (seq, recordCount int64, err error) {
+func adjustTableCounters(ctx context.Context, q db.Querier, tableID string, ops, records int64) (seq, recordCount int64, err error) {
 	err = q.QueryRow(ctx, `UPDATE tables
 		SET seq = seq + $1, record_count = record_count + $2
 		WHERE id=$3
@@ -131,7 +128,7 @@ func adjustTableCounters(ctx context.Context, q data.Querier, tableID string, op
 
 // allocateAutoNumbers reserves n consecutive auto numbers and returns the
 // first one. The caller holds the table row lock.
-func allocateAutoNumbers(ctx context.Context, q data.Querier, tableID string, n int64) (int64, error) {
+func allocateAutoNumbers(ctx context.Context, q db.Querier, tableID string, n int64) (int64, error) {
 	if n <= 0 {
 		return 0, nil
 	}
@@ -144,7 +141,7 @@ func allocateAutoNumbers(ctx context.Context, q data.Querier, tableID string, n 
 }
 
 // insertOperations appends the operations of one committed write.
-func insertOperations(ctx context.Context, q data.Querier, ops []Operation) error {
+func insertOperations(ctx context.Context, q db.Querier, ops []Operation) error {
 	const columns = 15
 	const chunk = 200
 	for start := 0; start < len(ops); start += chunk {
@@ -218,7 +215,7 @@ func optionalJSON(kind string, value any) (any, error) {
 
 // markBroadcast moves the operations of one write to their final broadcast
 // state. It runs after the commit, in its own statement.
-func markBroadcast(ctx context.Context, q data.Querier, tableID string, seqs []int64, status string) error {
+func markBroadcast(ctx context.Context, q db.Querier, tableID string, seqs []int64, status string) error {
 	if len(seqs) == 0 {
 		return nil
 	}
@@ -228,7 +225,7 @@ func markBroadcast(ctx context.Context, q data.Querier, tableID string, seqs []i
 }
 
 // uniqueRecordID returns the record that already owns a normalized value.
-func uniqueRecordID(ctx context.Context, q data.Querier, tableID, fieldID, hash string) (string, error) {
+func uniqueRecordID(ctx context.Context, q db.Querier, tableID, fieldID, hash string) (string, error) {
 	var recordID string
 	err := q.QueryRow(ctx, "SELECT record_id FROM record_unique_values WHERE table_id=$1 AND field_id=$2 AND value_hash=$3",
 		tableID, fieldID, hash).Scan(&recordID)
@@ -242,7 +239,7 @@ func uniqueRecordID(ctx context.Context, q data.Querier, tableID, fieldID, hash 
 }
 
 // missingTenantUsers returns the user IDs that do not belong to the tenant.
-func missingTenantUsers(ctx context.Context, q data.Querier, tenantID string, ids []string) ([]string, error) {
+func missingTenantUsers(ctx context.Context, q db.Querier, tenantID string, ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -273,7 +270,7 @@ func missingTenantUsers(ctx context.Context, q data.Querier, tenantID string, id
 
 // latestFieldOperation returns the newest cell write of one field at or before
 // the requested version.
-func latestFieldOperation(ctx context.Context, q data.Querier, tableID, recordID, fieldID string, version int64) (Operation, bool, error) {
+func latestFieldOperation(ctx context.Context, q db.Querier, tableID, recordID, fieldID string, version int64) (Operation, bool, error) {
 	var (
 		op         Operation
 		before     []byte
@@ -304,7 +301,7 @@ func latestFieldOperation(ctx context.Context, q data.Querier, tableID, recordID
 }
 
 // operationByClientOp finds a previously applied collaboration operation.
-func operationByClientOp(ctx context.Context, q data.Querier, tableID, actorID, clientOpID string) (Operation, bool, error) {
+func operationByClientOp(ctx context.Context, q db.Querier, tableID, actorID, clientOpID string) (Operation, bool, error) {
 	var (
 		op         Operation
 		before     []byte

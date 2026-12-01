@@ -9,6 +9,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 )
 
@@ -58,7 +59,7 @@ type normalizedWrite struct {
 
 // normalize validates and canonicalizes the submitted values. An absent member
 // leaves a field untouched; an explicit null clears it.
-func (n *normalizer) normalize(ctx context.Context, q data.Querier, tenantID string, writes map[string]any) (normalizedWrite, error) {
+func (n *normalizer) normalize(ctx context.Context, q db.Querier, tenantID string, writes map[string]any) (normalizedWrite, error) {
 	out := normalizedWrite{Values: make(map[string]any, len(writes))}
 	keys := make([]string, 0, len(writes))
 	for key := range writes {
@@ -119,7 +120,7 @@ func (n *normalizer) normalize(ctx context.Context, q data.Querier, tenantID str
 }
 
 // checkUsers rejects user IDs that are not members of the caller's tenant.
-func (n *normalizer) checkUsers(ctx context.Context, q data.Querier, tenantID string, userValues map[string][]string, out *normalizedWrite) error {
+func (n *normalizer) checkUsers(ctx context.Context, q db.Querier, tenantID string, userValues map[string][]string, out *normalizedWrite) error {
 	all := make([]string, 0, len(userValues))
 	for _, ids := range userValues {
 		all = append(all, ids...)

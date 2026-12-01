@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,7 +25,7 @@ var (
 )
 
 // MissingFields returns the field IDs that do not belong to the table.
-func (c *Checkers) MissingFields(ctx context.Context, q policy.Querier, tenantID, tableID string, ids []string) ([]string, error) {
+func (c *Checkers) MissingFields(ctx context.Context, q db.Querier, tenantID, tableID string, ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -56,7 +57,7 @@ func (c *Checkers) MissingFields(ctx context.Context, q policy.Querier, tenantID
 
 // Exists reports whether the binding target exists in the tenant and, for a
 // table, belongs to the application.
-func (c *Checkers) Exists(ctx context.Context, q policy.Querier, tenantID, appID, resourceType, resourceID string) (bool, error) {
+func (c *Checkers) Exists(ctx context.Context, q db.Querier, tenantID, appID, resourceType, resourceID string) (bool, error) {
 	var exists bool
 	switch resourceType {
 	case "app":

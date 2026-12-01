@@ -11,6 +11,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
@@ -26,8 +27,8 @@ import (
 // application are active and belong to the tenant) and loading field
 // definitions. *data.Service implements it.
 type TableStore interface {
-	LockTable(ctx context.Context, q data.Querier, tenantID, tableID string) (data.Table, error)
-	FieldsForTable(ctx context.Context, q data.Querier, tableID string) ([]data.Field, error)
+	LockTable(ctx context.Context, q db.Querier, tenantID, tableID string) (data.Table, error)
+	FieldsForTable(ctx context.Context, q db.Querier, tableID string) ([]data.Field, error)
 }
 
 // Deps is the composition input of the record service.

@@ -2,12 +2,14 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/server"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -139,7 +141,7 @@ func (a *Authenticator) load(ctx context.Context, userID string) (sessionEntry, 
 	entry := sessionEntry{UserID: userID, LoadedAt: a.clock.Now()}
 	u, err := a.store.User(ctx, a.pool, userID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			entry.Missing = true
 			return entry, nil
 		}
@@ -152,7 +154,7 @@ func (a *Authenticator) load(ctx context.Context, userID string) (sessionEntry, 
 	if u.TenantID != nil {
 		t, err := a.store.Tenant(ctx, a.pool, *u.TenantID)
 		if err != nil {
-			if isNoRows(err) {
+			if errors.Is(err, pgx.ErrNoRows) {
 				entry.Missing = true
 				return entry, nil
 			}

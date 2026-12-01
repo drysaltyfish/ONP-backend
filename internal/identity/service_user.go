@@ -2,10 +2,13 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"strings"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/jackc/pgx/v5"
 )
 
 // CreateUser creates a tenant member with an initial password.
@@ -44,7 +47,7 @@ func (s *Service) CreateUser(ctx context.Context, actor Actor, req CreateUserReq
 		return User{}, err
 	}
 	if err := s.store.CreateUser(ctx, tx, user); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok {
+		if constraint, ok := db.UniqueViolation(err); ok {
 			switch constraint {
 			case "users_username_key":
 				return User{}, errs.Conflict("user.username_conflict", "username already exists")
@@ -88,7 +91,7 @@ func (s *Service) GetUser(ctx context.Context, actor Actor, userID string) (User
 	}
 	user, err := s.store.User(ctx, s.pool, userID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return User{}, errNotFound("user")
 		}
 		return User{}, errs.Internal(err)
@@ -133,7 +136,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor Actor, userID string, re
 	defer func() { _ = tx.Rollback(ctx) }()
 	user, err := s.store.UserForUpdate(ctx, tx, userID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return User{}, errNotFound("user")
 		}
 		return User{}, errs.Internal(err)
@@ -164,7 +167,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor Actor, userID string, re
 	}
 	user.UpdatedAt = now
 	if err := s.store.UpdateUser(ctx, tx, user); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "users_email_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "users_email_key" {
 			return User{}, errs.Conflict("user.email_conflict", "email already exists")
 		}
 		return User{}, errs.Internal(err)
@@ -212,7 +215,7 @@ func (s *Service) ResetPassword(ctx context.Context, actor Actor, userID, newPas
 	defer func() { _ = tx.Rollback(ctx) }()
 	user, err := s.store.UserForUpdate(ctx, tx, userID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("user")
 		}
 		return errs.Internal(err)
