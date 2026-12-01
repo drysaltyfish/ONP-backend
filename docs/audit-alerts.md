@@ -73,19 +73,32 @@ type RetentionProvider interface { AuditRetentionDays() int }
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/admin/audit` | 过滤 `actor_id/resource_type/action/tenant_id/from/to`；`offset` 模式返回 `total`，否则返回 `next_cursor` |
+| GET | `/admin/audit` | 过滤 `actor_id/resource_type/action/tenant_id/from/to`；分页见下 |
 | GET | `/admin/audit/export` | 同步 CSV，上限 10 万行 / 64 MB，超出 422 `limit.export_too_large`；导出本身写一条 `audit.export` |
-| GET | `/admin/alerts` | 过滤 `level/source/acknowledged/tenant_id/from/to` |
+| GET | `/admin/alerts` | 过滤 `level/source/acknowledged/tenant_id/from/to`；分页见下 |
 | POST | `/admin/alerts/{alert_id}:ack` | 204；重复确认幂等并保留首次确认人 |
 | POST | `/admin/audit/exports` | M1 不挂载，返回 404；异步版随 M2 任务框架回归 |
 
 访问只按作用域判定：`platform_admin` 可跨租户，`tenant_admin` 只能读/确认本租户，其他作用域返回 403 `scope.insufficient`。租户管理员显式传其他 `tenant_id` 同样 403。
 
+### 分页
+
+`GET /admin/audit` 与 `GET /admin/alerts` 都支持两种形态（规格标注 `x-pagination: both`），
+请求二选一，没有优先级：
+
+- `?offset=&limit=`：offset 页，返回 `total`。
+- `?cursor=&limit=`：键集页，按 `(created_at, id)` 翻页，返回 `next_cursor`，不返回 `total`。
+- 同时给 `offset` 与 `cursor` 返回 422 `validation.invalid`。
+- 游标由 `internal/platform/pagination.Codec` 做 HMAC-SHA256 签名，密钥与记录查询游标同源
+  （`CURSOR_SECRET`）；篡改、版本不符、形状非法一律 422 `validation.invalid`。
+- **破坏性变更（一次）**：旧的无签名 base64 游标不再被接受，携带者收到 422
+  `validation.invalid`，需要从第一页重新开始。旧游标可被客户端改写时间戳与 ID（跳过或重复
+  任意行），因此不留兼容分支。
+
 ## 已知限制
 
 - 身份切片当前的 `auditEvent` 助手只记录审计失败日志、不向上返回错误（02 的既有实现），因此“审计失败→业务回滚”在身份写入路径上尚未端到端生效；本工单在端口与事务层验证了该行为（故障注入测试），root 接线时若要求端到端回滚需由 02/12 调整该助手。
 - `auth.login` / `auth.login_failed` 已在动作注册表登记，但 02 的登录路径目前只写 `login_attempts`，尚未调用审计端口；补齐属于 02 范围。
-- 游标是不透明 base64，形状校验失败返回 422，但未做 HMAC 签名；01 的 HMAC 游标要求只覆盖记录查询游标。
 - 告警确认只写 `acknowledged_at/by`，不额外产生审计；告警上下文原样入库（调用方不得放入机密值）。
 - 队列、告警消费与每日清理均为进程内单实例语义；多实例下各自消费并依赖唯一键去重。
 - 未挂载异步导出、审计可视化与按字段差异高亮（M2 及 UI 范围）。

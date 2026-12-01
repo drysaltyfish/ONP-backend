@@ -7,7 +7,7 @@
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/v1/tables/{id}/records` | `record:read` | 无筛选列表；`limit`/`offset`/`cursor`；offset 模式返回 `total` |
+| GET | `/v1/tables/{id}/records` | `record:read` | 无筛选列表；`limit` + `offset` 或 `cursor`（二选一） |
 | POST | `/v1/tables/{id}/records:query` | `record:read` | 筛选 DSL + 排序 + 分页 + `fields` |
 | GET | `/v1/tables/{id}/records/{rid}` | `record:read` | 单条读取；`fields` 显式选字段 |
 
@@ -17,8 +17,13 @@
 { "items": [Record...], "total": 123, "next_cursor": "v1...." }
 ```
 
+分页有两个入口（`pagination.Offset` / `pagination.Keyset`），请求带哪个参数就走哪个：
+
 - offset 模式（请求不带 `cursor`）返回 `total`；cursor 模式（带 `cursor`）不返回 `total`。
 - `next_cursor` 在还有下一页时返回，两种模式都有；客户端据此从 offset 切到键集翻页。
+- 同一请求同时给 `offset` 与 `cursor` 返回 422 `validation.invalid`（没有「游标优先」这种优先级）。
+- 规格侧标注 `x-pagination: both`（`docs/api/openapi.yaml`）：只有确实支持两种形态的列表才这样标，
+  见 FEATURES.md §5.4。
 - 数字字段在 `data` 中是 JSON 字符串（07 的传输约定不变）。
 
 ## 错误码
@@ -60,6 +65,10 @@ AST 为 `and`/`or`/`not` 组合，叶子是 `{field, op, value}`；深度 ≤ 5�
 
 游标：`v1.<base64url(payload)>.<base64url(HMAC-SHA256)>`，payload 为
 `{v, t: 表ID, s: 表序号, o: 排序签名, k: 排序元组, i: 记录ID}`。
+
+编解码统一由 `internal/platform/pagination.Codec` 提供（HMAC-SHA256，`v1` 前缀也参与签名，
+不可降级）；query 只提供自己的载荷。同一个 Codec 也被 audit 列表使用，因此「游标只有一处
+编码实现、密钥只有一处来源」（ADR 0007）。
 
 - 篡改、跨表、跨排序、版本不符一律 422 `validation.invalid`（绝不当 500）。
 - 游标不是快照：已提交的更新/删除可能让后续页少行，新写入可能出现在后续页；同一仍存在的记录不会重复。
