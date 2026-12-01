@@ -13,18 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
-	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/testutil"
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -32,20 +29,18 @@ func TestMain(m *testing.M) { testutil.Main(m) }
 
 var testIDs = idgen.NewULID()
 
-// cursorSecret is the fixed HMAC key of the tests.
-var cursorSecret = []byte("0123456789abcdef0123456789abcdef")
-
+// harness is a thin adapter over testutil.Stack: the Stack owns the database,
+// the assembled service graph (with the production logger) and the server.
+// Only the query fixtures and assertions live here.
 type harness struct {
 	t       testing.TB
 	pool    *pgxpool.Pool
 	clock   *clock.Fixed
-	ids     *idgen.ULID
 	data    *data.Service
 	policy  *policy.Service
 	records *records.Service
 	query   *query.Service
 	config  *configsvc.Service
-	audit   *audit.Service
 	logs    *syncBuffer
 	ts      *httptest.Server
 }
@@ -71,59 +66,16 @@ func (b *syncBuffer) String() string {
 
 func newHarness(t testing.TB) *harness {
 	t.Helper()
-	pool := testutil.Pool(t)
 	clk := &clock.Fixed{T: time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)}
-	ids := idgen.NewULID()
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	auditSvc := audit.New(audit.Deps{Pool: pool, Log: log, Clock: clk, IDs: ids})
-	checkers := data.NewCheckers(pool)
-	policySvc := policy.New(policy.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, CacheTTL: time.Second,
-		Fields: checkers, Resources: checkers,
-	})
-	cfg := configsvc.New(configsvc.Deps{Pool: pool, Log: log, Clock: clk, Audit: auditSvc})
-	h := &harness{t: t, pool: pool, clock: clk, ids: ids, policy: policySvc, config: cfg, audit: auditSvc, logs: logs}
-	h.data = data.New(data.Deps{Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Policy: policySvc, Config: cfg})
-	h.records = records.New(records.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Policy: policySvc, Config: cfg, Tables: h.data,
-	})
-	svc, err := query.New(query.Deps{
-		Pool: pool, Log: log, Config: cfg.Limits(), Records: h.records,
-		CursorSecret: cursorSecret,
-	})
-	if err != nil {
-		t.Fatalf("build query service: %v", err)
+	stack := testutil.NewStackWith(t, testutil.StackOptions{Clock: clk, Log: log})
+	return &harness{
+		t: t, pool: stack.Pool, clock: clk,
+		data: stack.Runtime.Data, policy: stack.Runtime.Policy,
+		records: stack.Runtime.Records, query: stack.Runtime.Query,
+		config: stack.Runtime.Config, logs: logs, ts: stack.Server,
 	}
-	h.query = svc
-	h.ts = h.newServer()
-	t.Cleanup(h.ts.Close)
-	return h
-}
-
-func (h *harness) newServer() *httptest.Server {
-	r := chi.NewRouter()
-	r.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			ctx := req.Context()
-			if v := req.Header.Get("X-Test-Tenant"); v != "" {
-				ctx = reqctx.WithTenantID(ctx, v)
-			}
-			if v := req.Header.Get("X-Test-User"); v != "" {
-				ctx = reqctx.WithUserID(ctx, v)
-			}
-			if v := req.Header.Get("X-Test-Request"); v != "" {
-				ctx = reqctx.WithRequestID(ctx, v)
-			}
-			next.ServeHTTP(w, req.WithContext(ctx))
-		})
-	})
-	r.Route("/v1", func(v1 chi.Router) {
-		httpx.Mount(v1, h.data.Routes())
-		httpx.Mount(v1, h.records.Routes())
-		httpx.Mount(v1, h.query.Routes())
-	})
-	return httptest.NewServer(r)
 }
 
 // ctx builds a service-level context for one tenant and user.
@@ -144,7 +96,24 @@ func (h *harness) tenant(name string) string {
 		id, name, now); err != nil {
 		h.t.Fatalf("create tenant %s: %v", name, err)
 	}
+	// The stack serves the production middleware chain, rate limiting included.
+	// Tests issue their requests back to back, so the tenant gets a ceiling far
+	// above anything a fixture needs; every other limit stays at its default.
+	h.raiseRateLimits(id)
 	return id
+}
+
+// raiseRateLimits lifts only the request-rate limits of a fixture tenant.
+func (h *harness) raiseRateLimits(tenantID string) {
+	h.t.Helper()
+	actor := configsvc.Actor{UserID: testIDs.New(), TenantID: tenantID, Scopes: []string{"tenant_admin"}}
+	ctx := reqctx.WithTenantID(context.Background(), tenantID)
+	if _, err := h.config.SetTenantLimits(ctx, actor, tenantID, map[string]int{
+		configsvc.KeyRateTenant: 100_000,
+		configsvc.KeyRateUser:   100_000,
+	}); err != nil {
+		h.t.Fatalf("raise rate limits: %v", err)
+	}
 }
 
 func (h *harness) user(tenantID, username string, scopes ...string) string {
@@ -325,12 +294,12 @@ func (h *harness) send(req request) (apiResponse, error) {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
 	if req.tenant != "" {
-		httpReq.Header.Set("X-Test-Tenant", req.tenant)
+		httpReq.Header.Set(testutil.HeaderTenant, req.tenant)
 	}
 	if req.user != "" {
-		httpReq.Header.Set("X-Test-User", req.user)
+		httpReq.Header.Set(testutil.HeaderUser, req.user)
 	}
-	res, err := http.DefaultClient.Do(httpReq)
+	res, err := h.ts.Client().Do(httpReq)
 	if err != nil {
 		return apiResponse{}, err
 	}
