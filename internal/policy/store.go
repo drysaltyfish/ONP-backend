@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -135,15 +136,16 @@ func (s *Store) Roles(ctx context.Context, q db.Querier, tenantID, appID string)
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]Role, 0, 8)
-	for rows.Next() {
-		r, err := scanRole(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
+	out, err := db.Collect(rows, func(row pgx.Rows) (Role, error) {
+		return scanRole(row)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	if out == nil {
+		out = make([]Role, 0, 8)
+	}
+	return out, nil
 }
 
 // UpdateRole writes the mutable role fields.
@@ -209,15 +211,16 @@ func (s *Store) Bindings(ctx context.Context, q db.Querier, tenantID, appID stri
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]RoleBinding, 0, 8)
-	for rows.Next() {
-		b, err := scanBinding(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, b)
+	out, err := db.Collect(rows, func(row pgx.Rows) (RoleBinding, error) {
+		return scanBinding(row)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	if out == nil {
+		out = make([]RoleBinding, 0, 8)
+	}
+	return out, nil
 }
 
 // DeleteBinding removes one binding and reports whether a row was deleted.
@@ -260,15 +263,18 @@ func (s *Store) GroupIDs(ctx context.Context, q db.Querier, tenantID, userID str
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]string, 0, 4)
-	for rows.Next() {
+	out, err := db.Collect(rows, func(row pgx.Rows) (string, error) {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
+		err := row.Scan(&id)
+		return id, err
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	if out == nil {
+		out = make([]string, 0, 4)
+	}
+	return out, nil
 }
 
 // --- grants ---
@@ -293,32 +299,40 @@ func (s *Store) Grants(ctx context.Context, q db.Querier, tenantID, appID, table
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]Grant, 0, 8)
-	for rows.Next() {
-		var (
-			g                        Grant
-			perms, predicate, fields string
-		)
-		if err := rows.Scan(&g.BindingID, &g.PrincipalType, &g.PrincipalID, &g.BindingResource,
-			&g.BindingResourceID, &g.RoleID, &g.RoleName, &g.System, &perms, &predicate, &fields); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal([]byte(perms), &g.Permissions); err != nil {
-			return nil, err
-		}
-		if predicate != "" {
-			if err := json.Unmarshal([]byte(predicate), &g.RowPredicate); err != nil {
-				return nil, err
-			}
-		}
-		if fields != "" {
-			if err := json.Unmarshal([]byte(fields), &g.FieldPerms); err != nil {
-				return nil, err
-			}
-		}
-		out = append(out, g)
+	out, err := db.Collect(rows, scanGrant)
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	if out == nil {
+		out = make([]Grant, 0, 8)
+	}
+	return out, nil
+}
+
+// scanGrant decodes one grant row of the bindings-and-roles join.
+func scanGrant(row pgx.Rows) (Grant, error) {
+	var (
+		g                        Grant
+		perms, predicate, fields string
+	)
+	if err := row.Scan(&g.BindingID, &g.PrincipalType, &g.PrincipalID, &g.BindingResource,
+		&g.BindingResourceID, &g.RoleID, &g.RoleName, &g.System, &perms, &predicate, &fields); err != nil {
+		return Grant{}, err
+	}
+	if err := json.Unmarshal([]byte(perms), &g.Permissions); err != nil {
+		return Grant{}, err
+	}
+	if predicate != "" {
+		if err := json.Unmarshal([]byte(predicate), &g.RowPredicate); err != nil {
+			return Grant{}, err
+		}
+	}
+	if fields != "" {
+		if err := json.Unmarshal([]byte(fields), &g.FieldPerms); err != nil {
+			return Grant{}, err
+		}
+	}
+	return g, nil
 }
 
 // AppIDs lists the apps in which the subject holds at least one binding.
@@ -336,15 +350,18 @@ func (s *Store) AppIDs(ctx context.Context, q db.Querier, tenantID, userID strin
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]string, 0, 8)
-	for rows.Next() {
+	out, err := db.Collect(rows, func(row pgx.Rows) (string, error) {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
+		err := row.Scan(&id)
+		return id, err
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	if out == nil {
+		out = make([]string, 0, 8)
+	}
+	return out, nil
 }
 
 // --- helpers ---

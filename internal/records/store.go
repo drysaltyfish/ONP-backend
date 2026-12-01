@@ -248,16 +248,17 @@ func missingTenantUsers(ctx context.Context, q db.Querier, tenantID string, ids 
 		return nil, err
 	}
 	defer rows.Close()
-	found := make(map[string]struct{}, len(ids))
-	for rows.Next() {
+	listed, err := db.Collect(rows, func(row pgx.Rows) (string, error) {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		found[id] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
+		err := row.Scan(&id)
+		return id, err
+	})
+	if err != nil {
 		return nil, err
+	}
+	found := make(map[string]struct{}, len(listed))
+	for _, id := range listed {
+		found[id] = struct{}{}
 	}
 	var missing []string
 	for _, id := range ids {

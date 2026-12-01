@@ -4,14 +4,22 @@ import (
 	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 )
 
 func (s *Service) handleListFields(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	p, err := pagination.Offset(r, s.pageLimits(), reqctx.TenantID(r.Context()))
+	if err != nil {
+		return httpx.Result{}, err
+	}
 	fields, err := s.ListFields(r.Context(), httpx.PathParam(r, "table_id"))
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: fieldListResponse{Items: fields}}, nil
+	// total keeps a page from silently hiding fields beyond limit (a table may
+	// hold up to 200 of them).
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(pageOf(fields, p), len(fields))}, nil
 }
 
 func (s *Service) handleCreateField(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {

@@ -145,9 +145,12 @@ func DefaultRegistry() *Registry {
 		// binding.add/remove entries above are kept for compatibility.
 		ActionSpec{Name: "role.binding.create", ResourceType: "role_binding", Fields: []string{"app_id", "role_id", "principal_type", "principal_id", "resource_type", "resource_id"}},
 		ActionSpec{Name: "role.binding.delete", ResourceType: "role_binding", Fields: []string{"app_id", "role_id", "principal_type", "principal_id", "resource_type", "resource_id"}},
-		ActionSpec{Name: "config.write", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
-		ActionSpec{Name: "config.update", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
-		ActionSpec{Name: "config.rollback", ResourceType: "config", Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
+		// Platform-scope configuration has no tenant, so these actions must
+		// accept a tenantless event; without AllowSystem every global write
+		// would roll back on its own audit entry.
+		ActionSpec{Name: "config.write", ResourceType: "config", AllowSystem: true, Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
+		ActionSpec{Name: "config.update", ResourceType: "config", AllowSystem: true, Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
+		ActionSpec{Name: "config.rollback", ResourceType: "config", AllowSystem: true, Fields: []string{"scope", "scope_id", "key", "version", "changed_keys"}},
 		ActionSpec{Name: "record.create", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields"}},
 		ActionSpec{Name: "record.update", ResourceType: "record", Fields: []string{"table_id", "record_id", "fields", "version", "previous_value", "value"}},
 		ActionSpec{Name: "record.delete", ResourceType: "record", Fields: []string{"table_id", "record_id", "reason", "status"}},

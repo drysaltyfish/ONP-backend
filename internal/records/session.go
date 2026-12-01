@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -71,32 +72,36 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 	if err != nil {
 		return err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	locked, err := s.tables.LockTable(ctx, tx, sub.TenantID, tableID)
-	if err != nil {
+	var sess *writeSession
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		locked, err := s.tables.LockTable(ctx, tx, sub.TenantID, tableID)
+		if err != nil {
+			return err
+		}
+		fields, err := s.tables.FieldsForTable(ctx, tx, locked.ID)
+		if err != nil {
+			return err
+		}
+		set := newFieldSet(fields)
+		writable := make(map[string]struct{}, len(desc.WritableFields))
+		for _, fieldID := range desc.WritableFields {
+			writable[fieldID] = struct{}{}
+		}
+		session := &writeSession{
+			s: s, tx: tx, table: locked, set: set, sub: sub, desc: desc, now: s.now(),
+			requestID: reqctx.RequestID(ctx), writable: writable, fieldCheck: check,
+		}
+		if err := fn(session); err != nil {
+			return err
+		}
+		sess = session
+		return session.commit(ctx)
+	})
+	if _, err := db.One("record", Record{}, txErr); err != nil {
 		return err
 	}
-	fields, err := s.tables.FieldsForTable(ctx, tx, locked.ID)
-	if err != nil {
-		return err
-	}
-	set := newFieldSet(fields)
-	writable := make(map[string]struct{}, len(desc.WritableFields))
-	for _, fieldID := range desc.WritableFields {
-		writable[fieldID] = struct{}{}
-	}
-	sess := &writeSession{
-		s: s, tx: tx, table: locked, set: set, sub: sub, desc: desc, now: s.now(),
-		requestID: reqctx.RequestID(ctx), writable: writable, fieldCheck: check,
-	}
-	if err := fn(sess); err != nil {
-		return err
-	}
-	return sess.commit(ctx)
+	sess.broadcast(ctx)
+	return nil
 }
 
 // writeContext resolves everything the write path needs before the
@@ -111,17 +116,16 @@ func (s *Service) writeContext(ctx context.Context, tableID string, perm policy.
 		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{},
 			errs.Internal(errors.New("records: table store is not configured"))
 	}
-	table, err := tableForRead(ctx, s.pool, sub.TenantID, tableID)
+	row, rowErr := tableForRead(ctx, s.pool, sub.TenantID, tableID)
+	table, err := db.One("table", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, errNotFound("table")
-		}
-		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, errs.Internal(err)
+		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, err
 	}
 	if err := s.authorize(ctx, sub, table, perm); err != nil {
 		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, err
 	}
-	fields, err := s.tables.FieldsForTable(ctx, s.pool, table.ID)
+	listed, listErr := s.tables.FieldsForTable(ctx, s.pool, table.ID)
+	fields, err := db.One("field", listed, listErr)
 	if err != nil {
 		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, err
 	}
@@ -181,15 +185,16 @@ func (sess *writeSession) respond(status int, payload any) {
 }
 
 // commit allocates the sequence block, writes the operations and the audit
-// entries, completes the idempotency record and commits. The broadcast runs
-// after the commit and never changes the write result.
+// entries and completes the idempotency record inside the caller's transaction;
+// committing belongs to db.InTx. The broadcast runs after that commit and never
+// changes the write result.
 func (sess *writeSession) commit(ctx context.Context) error {
 	s := sess.s
 	count := int64(len(sess.ops))
 	if count > 0 || sess.records != 0 {
 		seq, _, err := adjustTableCounters(ctx, sess.tx, sess.table.ID, count, sess.records)
 		if err != nil {
-			return errs.Internal(err)
+			return err
 		}
 		if count > 0 {
 			start := seq - count + 1
@@ -199,21 +204,14 @@ func (sess *writeSession) commit(ctx context.Context) error {
 		}
 	}
 	if err := insertOperations(ctx, sess.tx, sess.ops); err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	for _, ev := range sess.audits {
 		if err := s.auditor.Record(ctx, sess.tx, ev); err != nil {
 			return err
 		}
 	}
-	if err := s.completeIdempotency(ctx, sess.tx, sess.status, sess.payload); err != nil {
-		return err
-	}
-	if err := sess.tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
-	}
-	sess.broadcast(ctx)
-	return nil
+	return s.completeIdempotency(ctx, sess.tx, sess.status, sess.payload)
 }
 
 // broadcast delivers the committed operations to the collaboration centre.

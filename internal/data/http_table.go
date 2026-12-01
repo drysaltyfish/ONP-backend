@@ -4,14 +4,22 @@ import (
 	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 )
 
 func (s *Service) handleListTables(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	p, err := pagination.Offset(r, s.pageLimits(), reqctx.TenantID(r.Context()))
+	if err != nil {
+		return httpx.Result{}, err
+	}
 	tables, err := s.ListTables(r.Context(), httpx.PathParam(r, "app_id"))
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: tableListResponse{Items: tables}}, nil
+	// The list is declared as an offset collection, so the page carries the
+	// total: a truncated page without it would hide the remaining tables.
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(pageOf(tables, p), len(tables))}, nil
 }
 
 func (s *Service) handleCreateTable(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
