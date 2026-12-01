@@ -80,14 +80,8 @@ type Service struct {
 
 // New builds the service.
 func New(d Deps) *Service {
-	clk := d.Clock
-	if clk == nil {
-		clk = clock.System{}
-	}
-	ids := d.IDs
-	if ids == nil {
-		ids = idgen.NewULID()
-	}
+	clk := clock.Or(d.Clock)
+	ids := idgen.Or(d.IDs)
 	hasher := d.Hasher
 	if hasher == nil {
 		hasher = DefaultPasswordHasher()
@@ -96,10 +90,7 @@ func New(d Deps) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	audit := d.Audit
-	if audit == nil {
-		audit = ports.LogAudit{Log: log}
-	}
+	audit := ports.AuditOr(d.Audit, log)
 	ttl := d.CacheTTL
 	if ttl <= 0 {
 		ttl = CacheTTL

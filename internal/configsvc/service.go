@@ -61,18 +61,12 @@ func New(d Deps) *Service {
 	if reg == nil {
 		reg = defaultRegistry
 	}
-	clk := d.Clock
-	if clk == nil {
-		clk = clock.System{}
-	}
+	clk := clock.Or(d.Clock)
 	log := d.Log
 	if log == nil {
 		log = slog.Default()
 	}
-	audit := d.Audit
-	if audit == nil {
-		audit = ports.LogAudit{Log: log}
-	}
+	audit := ports.AuditOr(d.Audit, log)
 	publisher := d.Publisher
 	if publisher == nil {
 		publisher = events.SQLPublisher{}
