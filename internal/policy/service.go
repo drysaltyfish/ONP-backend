@@ -3,7 +3,6 @@ package policy
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -97,9 +96,10 @@ func (s *Service) SubjectFrom(ctx context.Context) (Subject, error) {
 		return Subject{}, errs.Unauthorized("auth.token_missing", "missing bearer token")
 	}
 	tenantID := reqctx.TenantID(ctx)
-	groups, err := s.store.GroupIDs(ctx, s.pool, tenantID, userID)
+	listed, listErr := s.store.GroupIDs(ctx, s.pool, tenantID, userID)
+	groups, err := db.One("group", listed, listErr)
 	if err != nil {
-		return Subject{}, errs.Internal(err)
+		return Subject{}, err
 	}
 	return Subject{TenantID: tenantID, UserID: userID, GroupIDs: groups}, nil
 }
@@ -141,9 +141,10 @@ func (s *Service) grantsFor(ctx context.Context, sub Subject, res Resource) ([]G
 		return grants, nil
 	}
 	epoch := s.cache.epoch(sub.TenantID)
-	grants, err := s.store.Grants(ctx, s.pool, sub.TenantID, res.AppID, res.TableID, sub.UserID, sub.GroupIDs)
+	listed, listErr := s.store.Grants(ctx, s.pool, sub.TenantID, res.AppID, res.TableID, sub.UserID, sub.GroupIDs)
+	grants, err := db.One("grant", listed, listErr)
 	if err != nil {
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	s.cache.put(sub.TenantID, sub.UserID, res.Type, res.ID, epoch, grants)
 	return grants, nil
@@ -190,7 +191,7 @@ func (s *Service) SeedSystemRoles(ctx context.Context, tx pgx.Tx, tenantID, appI
 			if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
 				return nil, errRoleNameConflict()
 			}
-			return nil, errs.Internal(err)
+			return nil, err
 		}
 		roles = append(roles, role)
 	}
@@ -201,12 +202,10 @@ func (s *Service) SeedSystemRoles(ctx context.Context, tx pgx.Tx, tenantID, appI
 // EnsureOwnerBinding binds the app creator to the seeded owner role on the app
 // inside the caller's transaction. Repeated calls are idempotent.
 func (s *Service) EnsureOwnerBinding(ctx context.Context, tx pgx.Tx, tenantID, appID, userID string) (RoleBinding, error) {
-	role, err := s.store.RoleByName(ctx, tx, tenantID, appID, SystemRoleName(SystemOwner))
+	row, rowErr := s.store.RoleByName(ctx, tx, tenantID, appID, SystemRoleName(SystemOwner))
+	role, err := db.One("owner role", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return RoleBinding{}, errNotFound("owner role")
-		}
-		return RoleBinding{}, errs.Internal(err)
+		return RoleBinding{}, err
 	}
 	binding := RoleBinding{
 		ID:            s.ids.New(),
@@ -219,14 +218,15 @@ func (s *Service) EnsureOwnerBinding(ctx context.Context, tx pgx.Tx, tenantID, a
 		ResourceID:    appID,
 		CreatedAt:     s.clock.Now(),
 	}
-	created, err := s.store.InsertBinding(ctx, tx, binding)
+	inserted, err := s.store.InsertBinding(ctx, tx, binding)
 	if err != nil {
-		return RoleBinding{}, errs.Internal(err)
+		return RoleBinding{}, err
 	}
-	if !created {
-		existing, err := s.store.BindingByUnique(ctx, tx, binding)
+	if !inserted {
+		row, rowErr := s.store.BindingByUnique(ctx, tx, binding)
+		existing, err := db.One("role binding", row, rowErr)
 		if err != nil {
-			return RoleBinding{}, errs.Internal(err)
+			return RoleBinding{}, err
 		}
 		return existing, nil
 	}
@@ -289,29 +289,30 @@ func (s *Service) CreateRole(ctx context.Context, appID string, in RoleInput) (R
 		RowPredicate: predicate, FieldPerms: fieldPerms,
 		CreatedAt: now, UpdatedAt: now,
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Role{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := s.store.CreateRole(ctx, tx, role); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
-			return Role{}, errRoleNameConflict()
+	var created Role
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := s.store.CreateRole(ctx, tx, role); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
+				return errRoleNameConflict()
+			}
+			return err
 		}
-		return Role{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "role.create", ResourceType: "role", ResourceID: role.ID,
-		After: map[string]any{"app_id": appID, "name": role.Name, "permissions": role.Permissions},
-	}); err != nil {
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "role.create", ResourceType: "role", ResourceID: role.ID,
+			After: map[string]any{"app_id": appID, "name": role.Name, "permissions": role.Permissions},
+		}); err != nil {
+			return err
+		}
+		s.publishAuthzChanged(ctx, tx, sub.TenantID)
+		created = role
+		return nil
+	})
+	created, err = db.One("role", created, txErr)
+	if err != nil {
 		return Role{}, err
 	}
-	s.publishAuthzChanged(ctx, tx, sub.TenantID)
-	if err := tx.Commit(ctx); err != nil {
-		return Role{}, errs.Internal(err)
-	}
 	s.cache.invalidateTenant(sub.TenantID)
-	return role, nil
+	return created, nil
 }
 
 // ListRoles lists every role of an app.
@@ -320,9 +321,10 @@ func (s *Service) ListRoles(ctx context.Context, appID string) ([]Role, error) {
 	if err != nil {
 		return nil, err
 	}
-	roles, err := s.store.Roles(ctx, s.pool, sub.TenantID, appID)
+	listed, listErr := s.store.Roles(ctx, s.pool, sub.TenantID, appID)
+	roles, err := db.One("role", listed, listErr)
 	if err != nil {
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	return roles, nil
 }
@@ -333,12 +335,10 @@ func (s *Service) GetRole(ctx context.Context, appID, roleID string) (Role, erro
 	if err != nil {
 		return Role{}, err
 	}
-	role, err := s.store.Role(ctx, s.pool, sub.TenantID, appID, roleID)
+	row, rowErr := s.store.Role(ctx, s.pool, sub.TenantID, appID, roleID)
+	role, err := db.One("role", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Role{}, errNotFound("role")
-		}
-		return Role{}, errs.Internal(err)
+		return Role{}, err
 	}
 	return role, nil
 }
@@ -350,77 +350,76 @@ func (s *Service) UpdateRole(ctx context.Context, appID, roleID string, patch Ro
 	if err != nil {
 		return Role{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Role{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	role, err := s.store.RoleForUpdate(ctx, tx, sub.TenantID, appID, roleID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Role{}, errNotFound("role")
+	var updated Role
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.RoleForUpdate(ctx, tx, sub.TenantID, appID, roleID)
+		role, err := db.One("role", row, rowErr)
+		if err != nil {
+			return err
 		}
-		return Role{}, errs.Internal(err)
-	}
-	before := map[string]any{"name": role.Name, "permissions": role.Permissions,
-		"row_predicate": role.RowPredicate, "field_perms": role.FieldPerms}
+		before := map[string]any{"name": role.Name, "permissions": role.Permissions,
+			"row_predicate": role.RowPredicate, "field_perms": role.FieldPerms}
 
-	if patch.Name != nil {
-		name := strings.TrimSpace(*patch.Name)
-		if role.System && name != role.Name {
-			return Role{}, errRoleSystem()
+		if patch.Name != nil {
+			name := strings.TrimSpace(*patch.Name)
+			if role.System && name != role.Name {
+				return errRoleSystem()
+			}
+			if err := ValidateRoleName(name); err != nil {
+				return err
+			}
+			role.Name = name
 		}
-		if err := ValidateRoleName(name); err != nil {
-			return Role{}, err
+		if patch.Permissions != nil {
+			var raw map[string][]string
+			if err := json.Unmarshal(patch.Permissions, &raw); err != nil {
+				return fieldError("permissions", "permissions must map resource types to action arrays")
+			}
+			permissions, err := ParsePermissions(raw)
+			if err != nil {
+				return err
+			}
+			role.Permissions = permissions
 		}
-		role.Name = name
-	}
-	if patch.Permissions != nil {
-		var raw map[string][]string
-		if err := json.Unmarshal(patch.Permissions, &raw); err != nil {
-			return Role{}, fieldError("permissions", "permissions must map resource types to action arrays")
+		if patch.RowPredicate != nil {
+			predicate, err := ParsePredicate(patch.RowPredicate)
+			if err != nil {
+				return err
+			}
+			role.RowPredicate = predicate
 		}
-		permissions, err := ParsePermissions(raw)
-		if err != nil {
-			return Role{}, err
+		if patch.FieldPerms != nil {
+			fieldPerms, err := ParseFieldPerms(patch.FieldPerms)
+			if err != nil {
+				return err
+			}
+			role.FieldPerms = fieldPerms
 		}
-		role.Permissions = permissions
-	}
-	if patch.RowPredicate != nil {
-		predicate, err := ParsePredicate(patch.RowPredicate)
-		if err != nil {
-			return Role{}, err
+		role.UpdatedAt = s.clock.Now()
+		if err := s.store.UpdateRole(ctx, tx, role); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
+				return errRoleNameConflict()
+			}
+			return err
 		}
-		role.RowPredicate = predicate
-	}
-	if patch.FieldPerms != nil {
-		fieldPerms, err := ParseFieldPerms(patch.FieldPerms)
-		if err != nil {
-			return Role{}, err
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "role.update", ResourceType: "role", ResourceID: role.ID,
+			Before: before,
+			After: map[string]any{"name": role.Name, "permissions": role.Permissions,
+				"row_predicate": role.RowPredicate, "field_perms": role.FieldPerms},
+		}); err != nil {
+			return err
 		}
-		role.FieldPerms = fieldPerms
-	}
-	role.UpdatedAt = s.clock.Now()
-	if err := s.store.UpdateRole(ctx, tx, role); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
-			return Role{}, errRoleNameConflict()
-		}
-		return Role{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "role.update", ResourceType: "role", ResourceID: role.ID,
-		Before: before,
-		After: map[string]any{"name": role.Name, "permissions": role.Permissions,
-			"row_predicate": role.RowPredicate, "field_perms": role.FieldPerms},
-	}); err != nil {
+		s.publishAuthzChanged(ctx, tx, sub.TenantID)
+		updated = role
+		return nil
+	})
+	updated, err = db.One("role", updated, txErr)
+	if err != nil {
 		return Role{}, err
 	}
-	s.publishAuthzChanged(ctx, tx, sub.TenantID)
-	if err := tx.Commit(ctx); err != nil {
-		return Role{}, errs.Internal(err)
-	}
 	s.cache.invalidateTenant(sub.TenantID)
-	return role, nil
+	return updated, nil
 }
 
 // DeleteRole removes an unbound custom role. System roles and still bound
@@ -430,40 +429,37 @@ func (s *Service) DeleteRole(ctx context.Context, appID, roleID string) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	role, err := s.store.RoleForUpdate(ctx, tx, sub.TenantID, appID, roleID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound("role")
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.RoleForUpdate(ctx, tx, sub.TenantID, appID, roleID)
+		role, err := db.One("role", row, rowErr)
+		if err != nil {
+			return err
 		}
-		return errs.Internal(err)
-	}
-	if role.System {
-		return errRoleSystem()
-	}
-	bound, err := s.store.CountRoleBindings(ctx, tx, role.ID)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	if bound > 0 {
-		return errRoleBound()
-	}
-	if _, err := s.store.DeleteRole(ctx, tx, sub.TenantID, appID, role.ID); err != nil {
-		return errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "role.delete", ResourceType: "role", ResourceID: role.ID,
-		Before: map[string]any{"name": role.Name, "permissions": role.Permissions},
-	}); err != nil {
+		if role.System {
+			return errRoleSystem()
+		}
+		counted, countErr := s.store.CountRoleBindings(ctx, tx, role.ID)
+		bound, err := db.One("role", counted, countErr)
+		if err != nil {
+			return err
+		}
+		if bound > 0 {
+			return errRoleBound()
+		}
+		if _, err := s.store.DeleteRole(ctx, tx, sub.TenantID, appID, role.ID); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "role.delete", ResourceType: "role", ResourceID: role.ID,
+			Before: map[string]any{"name": role.Name, "permissions": role.Permissions},
+		}); err != nil {
+			return err
+		}
+		s.publishAuthzChanged(ctx, tx, sub.TenantID)
+		return nil
+	})
+	if _, err := db.One("role", Role{}, txErr); err != nil {
 		return err
-	}
-	s.publishAuthzChanged(ctx, tx, sub.TenantID)
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
 	}
 	s.cache.invalidateTenant(sub.TenantID)
 	return nil
@@ -477,9 +473,10 @@ func (s *Service) ListBindings(ctx context.Context, appID string) ([]RoleBinding
 	if err != nil {
 		return nil, err
 	}
-	bindings, err := s.store.Bindings(ctx, s.pool, sub.TenantID, appID)
+	listed, listErr := s.store.Bindings(ctx, s.pool, sub.TenantID, appID)
+	bindings, err := db.One("role binding", listed, listErr)
 	if err != nil {
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	return bindings, nil
 }
@@ -491,70 +488,74 @@ func (s *Service) CreateBinding(ctx context.Context, appID string, req RoleBindi
 	if err != nil {
 		return RoleBinding{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return RoleBinding{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	role, err := s.store.Role(ctx, tx, sub.TenantID, appID, req.RoleID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return RoleBinding{}, errNotFound("role")
-		}
-		return RoleBinding{}, errs.Internal(err)
-	}
-	if err := ValidateBindingForRole(role, req); err != nil {
-		return RoleBinding{}, err
-	}
-	if req.ResourceType == BindApp && req.ResourceID != appID {
-		return RoleBinding{}, errNotFound("app")
-	}
-	if err := s.checkBindingFields(ctx, tx, sub.TenantID, appID, role, req); err != nil {
-		return RoleBinding{}, err
-	}
-	if err := s.checkPrincipal(ctx, tx, sub.TenantID, req); err != nil {
-		return RoleBinding{}, err
-	}
-
-	binding := RoleBinding{
-		ID:            s.ids.New(),
-		TenantID:      sub.TenantID,
-		AppID:         appID,
-		RoleID:        role.ID,
-		PrincipalType: req.PrincipalType,
-		PrincipalID:   req.PrincipalID,
-		ResourceType:  req.ResourceType,
-		ResourceID:    req.ResourceID,
-		CreatedAt:     s.clock.Now(),
-	}
-	created, err := s.store.InsertBinding(ctx, tx, binding)
-	if err != nil {
-		return RoleBinding{}, errs.Internal(err)
-	}
-	if !created {
-		existing, err := s.store.BindingByUnique(ctx, tx, binding)
+	var created RoleBinding
+	inserted := false
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.Role(ctx, tx, sub.TenantID, appID, req.RoleID)
+		role, err := db.One("role", row, rowErr)
 		if err != nil {
-			return RoleBinding{}, errs.Internal(err)
+			return err
 		}
-		return existing, nil
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "role.binding.create", ResourceType: "role_binding", ResourceID: binding.ID,
-		After: map[string]any{
-			"app_id": appID, "role_id": role.ID, "principal_type": binding.PrincipalType,
-			"principal_id": binding.PrincipalID, "resource_type": binding.ResourceType,
-			"resource_id": binding.ResourceID,
-		},
-	}); err != nil {
+		if err := ValidateBindingForRole(role, req); err != nil {
+			return err
+		}
+		if req.ResourceType == BindApp && req.ResourceID != appID {
+			return errNotFound("app")
+		}
+		if err := s.checkBindingFields(ctx, tx, sub.TenantID, appID, role, req); err != nil {
+			return err
+		}
+		if err := s.checkPrincipal(ctx, tx, sub.TenantID, req); err != nil {
+			return err
+		}
+
+		binding := RoleBinding{
+			ID:            s.ids.New(),
+			TenantID:      sub.TenantID,
+			AppID:         appID,
+			RoleID:        role.ID,
+			PrincipalType: req.PrincipalType,
+			PrincipalID:   req.PrincipalID,
+			ResourceType:  req.ResourceType,
+			ResourceID:    req.ResourceID,
+			CreatedAt:     s.clock.Now(),
+		}
+		fresh, err := s.store.InsertBinding(ctx, tx, binding)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			row, rowErr := s.store.BindingByUnique(ctx, tx, binding)
+			existing, err := db.One("role binding", row, rowErr)
+			if err != nil {
+				return err
+			}
+			created = existing
+			return nil
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "role.binding.create", ResourceType: "role_binding", ResourceID: binding.ID,
+			After: map[string]any{
+				"app_id": appID, "role_id": role.ID, "principal_type": binding.PrincipalType,
+				"principal_id": binding.PrincipalID, "resource_type": binding.ResourceType,
+				"resource_id": binding.ResourceID,
+			},
+		}); err != nil {
+			return err
+		}
+		s.publishAuthzChanged(ctx, tx, sub.TenantID)
+		created = binding
+		inserted = true
+		return nil
+	})
+	created, err = db.One("role binding", created, txErr)
+	if err != nil {
 		return RoleBinding{}, err
 	}
-	s.publishAuthzChanged(ctx, tx, sub.TenantID)
-	if err := tx.Commit(ctx); err != nil {
-		return RoleBinding{}, errs.Internal(err)
+	if inserted {
+		s.cache.invalidateTenant(sub.TenantID)
 	}
-	s.cache.invalidateTenant(sub.TenantID)
-	return binding, nil
+	return created, nil
 }
 
 // DeleteBinding revokes one binding.
@@ -563,32 +564,28 @@ func (s *Service) DeleteBinding(ctx context.Context, appID, bindingID string) er
 	if err != nil {
 		return err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	binding, err := s.store.Binding(ctx, tx, sub.TenantID, appID, bindingID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound("role binding")
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := s.store.Binding(ctx, tx, sub.TenantID, appID, bindingID)
+		binding, err := db.One("role binding", row, rowErr)
+		if err != nil {
+			return err
 		}
-		return errs.Internal(err)
-	}
-	if _, err := s.store.DeleteBinding(ctx, tx, sub.TenantID, appID, binding.ID); err != nil {
-		return errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: sub.TenantID, Action: "role.binding.delete", ResourceType: "role_binding", ResourceID: binding.ID,
-		Before: map[string]any{"role_id": binding.RoleID, "principal_type": binding.PrincipalType,
-			"principal_id": binding.PrincipalID, "resource_type": binding.ResourceType,
-			"resource_id": binding.ResourceID},
-	}); err != nil {
+		if _, err := s.store.DeleteBinding(ctx, tx, sub.TenantID, appID, binding.ID); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "role.binding.delete", ResourceType: "role_binding", ResourceID: binding.ID,
+			Before: map[string]any{"role_id": binding.RoleID, "principal_type": binding.PrincipalType,
+				"principal_id": binding.PrincipalID, "resource_type": binding.ResourceType,
+				"resource_id": binding.ResourceID},
+		}); err != nil {
+			return err
+		}
+		s.publishAuthzChanged(ctx, tx, sub.TenantID)
+		return nil
+	})
+	if _, err := db.One("role binding", RoleBinding{}, txErr); err != nil {
 		return err
-	}
-	s.publishAuthzChanged(ctx, tx, sub.TenantID)
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
 	}
 	s.cache.invalidateTenant(sub.TenantID)
 	return nil
@@ -604,7 +601,7 @@ func (s *Service) checkBindingFields(ctx context.Context, q db.Querier, tenantID
 	if s.resources != nil {
 		ok, err := s.resources.Exists(ctx, q, tenantID, appID, string(BindTable), req.ResourceID)
 		if err != nil {
-			return errs.Internal(err)
+			return err
 		}
 		if !ok {
 			return errNotFound("table")
@@ -616,7 +613,7 @@ func (s *Service) checkBindingFields(ctx context.Context, q db.Querier, tenantID
 	}
 	missing, err := s.fields.MissingFields(ctx, q, tenantID, req.ResourceID, fields)
 	if err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	if len(missing) == 0 {
 		return nil
@@ -646,7 +643,7 @@ func (s *Service) checkPrincipal(ctx context.Context, q db.Querier, tenantID str
 		return fieldError("principal_type", "principal_type must be user or group")
 	}
 	if err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	if !exists {
 		return errNotFound(kind)
@@ -719,9 +716,10 @@ func (s *Service) AppIDsForSubject(ctx context.Context, sub Subject) ([]string, 
 	if sub.TenantID == "" {
 		return []string{}, nil
 	}
-	ids, err := s.store.AppIDs(ctx, s.pool, sub.TenantID, sub.UserID, sub.GroupIDs)
+	listed, listErr := s.store.AppIDs(ctx, s.pool, sub.TenantID, sub.UserID, sub.GroupIDs)
+	ids, err := db.One("app", listed, listErr)
 	if err != nil {
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	return ids, nil
 }
@@ -729,9 +727,10 @@ func (s *Service) AppIDsForSubject(ctx context.Context, sub Subject) ([]string, 
 // GroupBound reports whether a group still holds a role binding. The identity
 // slice uses it to answer 409 group.bound when deleting a group.
 func (s *Service) GroupBound(ctx context.Context, tenantID, groupID string) (bool, error) {
-	n, err := s.store.CountPrincipalBindings(ctx, s.pool, tenantID, PrincipalGroup, groupID)
+	counted, countErr := s.store.CountPrincipalBindings(ctx, s.pool, tenantID, PrincipalGroup, groupID)
+	n, err := db.One("role binding", counted, countErr)
 	if err != nil {
-		return false, errs.Internal(err)
+		return false, err
 	}
 	return n > 0, nil
 }

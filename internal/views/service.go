@@ -104,9 +104,10 @@ func (s *Service) List(ctx context.Context, tableID string) ([]View, error) {
 	if err := s.check(ctx, sub, table, policy.PermViewRead); err != nil {
 		return nil, err
 	}
-	views, err := viewsByTable(ctx, s.pool, sub.TenantID, table.ID)
+	listed, listErr := viewsByTable(ctx, s.pool, sub.TenantID, table.ID)
+	views, err := db.One("view", listed, listErr)
 	if err != nil {
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	out := make([]View, 0, len(views))
 	for _, view := range views {
@@ -142,9 +143,10 @@ func (s *Service) Create(ctx context.Context, tableID string, in Input) (View, e
 	if err != nil {
 		return View{}, err
 	}
-	fields, err := fieldsByTable(ctx, s.pool, table.ID)
+	listed, listErr := fieldsByTable(ctx, s.pool, table.ID)
+	fields, err := db.One("field", listed, listErr)
 	if err != nil {
-		return View{}, errs.Internal(err)
+		return View{}, err
 	}
 	cfg := defaultConfig(fields)
 	if in.Config != nil {
@@ -158,48 +160,51 @@ func (s *Service) Create(ctx context.Context, tableID string, in Input) (View, e
 		return View{}, err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	var created View
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		row, rowErr := lockTable(ctx, tx, sub.TenantID, table.ID)
+		if _, err := db.One("view", row, rowErr); err != nil {
+			return err
+		}
+		if s.limits() != nil {
+			counted, countErr := countActiveViews(ctx, tx, table.ID)
+			current, err := db.One("view", counted, countErr)
+			if err != nil {
+				return err
+			}
+			if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindViews, current, 1); err != nil {
+				return err
+			}
+		}
+		now := s.now()
+		view := View{
+			ID: s.ids.New(), TenantID: table.TenantID, TableID: table.ID, Name: name,
+			Type: viewType, Visibility: visibility, CreatedBy: actorID(ctx), Config: cfg,
+			Version: 1, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := insertView(ctx, tx, view); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "views_table_name_key" {
+				return errNameConflict()
+			}
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: table.TenantID, Action: "view.create", ResourceType: "view", ResourceID: view.ID,
+			After: map[string]any{"table_id": table.ID, "name": view.Name, "type": string(view.Type)},
+		}); err != nil {
+			return err
+		}
+		if err := s.completeIdempotency(ctx, tx, 201, view); err != nil {
+			return err
+		}
+		created = view
+		return nil
+	})
+	created, err = db.One("view", created, txErr)
 	if err != nil {
-		return View{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := lockTable(ctx, tx, sub.TenantID, table.ID); err != nil {
-		return View{}, locateError(err)
-	}
-	if s.limits() != nil {
-		current, err := countActiveViews(ctx, tx, table.ID)
-		if err != nil {
-			return View{}, errs.Internal(err)
-		}
-		if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindViews, current, 1); err != nil {
-			return View{}, err
-		}
-	}
-	now := s.now()
-	view := View{
-		ID: s.ids.New(), TenantID: table.TenantID, TableID: table.ID, Name: name,
-		Type: viewType, Visibility: visibility, CreatedBy: actorID(ctx), Config: cfg,
-		Version: 1, CreatedAt: now, UpdatedAt: now,
-	}
-	if err := insertView(ctx, tx, view); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "views_table_name_key" {
-			return View{}, errNameConflict()
-		}
-		return View{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: table.TenantID, Action: "view.create", ResourceType: "view", ResourceID: view.ID,
-		After: map[string]any{"table_id": table.ID, "name": view.Name, "type": string(view.Type)},
-	}); err != nil {
 		return View{}, err
 	}
-	if err := s.completeIdempotency(ctx, tx, 201, view); err != nil {
-		return View{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return View{}, errs.Internal(err)
-	}
-	return view, nil
+	return created, nil
 }
 
 // Get returns one view the caller may read.
@@ -246,58 +251,62 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 		}
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	var updated View
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		tableRow, tableErr := lockTable(ctx, tx, sub.TenantID, located.table.ID)
+		if _, err := db.One("view", tableRow, tableErr); err != nil {
+			return err
+		}
+		row, rowErr := viewByIDForUpdate(ctx, tx, sub.TenantID, viewID)
+		current, err := db.One("view", row, rowErr)
+		if err != nil {
+			return err
+		}
+		if patch.Version != nil && *patch.Version != current.Version {
+			return errVersionConflict(current.Version, *patch.Version)
+		}
+		cfg := current.Config
+		if patch.Config != nil {
+			cfg, err = applySections(current.Config, patch.Config)
+			if err != nil {
+				return err
+			}
+			listed, listErr := fieldsByTable(ctx, tx, current.TableID)
+			fields, err := db.One("field", listed, listErr)
+			if err != nil {
+				return err
+			}
+			cfg, err = validateConfig(fields, cfg)
+			if err != nil {
+				return err
+			}
+		}
+		current.Config = cfg
+		if patch.Name != nil {
+			current.Name = name
+		}
+		current.Version++
+		current.UpdatedAt = s.now()
+		if err := updateViewRow(ctx, tx, current); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "views_table_name_key" {
+				return errNameConflict()
+			}
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: current.TenantID, Action: "view.update", ResourceType: "view", ResourceID: current.ID,
+			After: map[string]any{"table_id": current.TableID, "name": current.Name},
+		}); err != nil {
+			return err
+		}
+		updated = current
+		return nil
+	})
+	updated, err = db.One("view", updated, txErr)
 	if err != nil {
-		return View{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := lockTable(ctx, tx, sub.TenantID, located.table.ID); err != nil {
-		return View{}, locateError(err)
-	}
-	current, err := viewByIDForUpdate(ctx, tx, sub.TenantID, viewID)
-	if err != nil {
-		return View{}, locateError(err)
-	}
-	if patch.Version != nil && *patch.Version != current.Version {
-		return View{}, errVersionConflict(current.Version, *patch.Version)
-	}
-	cfg := current.Config
-	if patch.Config != nil {
-		cfg, err = applySections(current.Config, patch.Config)
-		if err != nil {
-			return View{}, err
-		}
-		fields, err := fieldsByTable(ctx, tx, current.TableID)
-		if err != nil {
-			return View{}, errs.Internal(err)
-		}
-		cfg, err = validateConfig(fields, cfg)
-		if err != nil {
-			return View{}, err
-		}
-	}
-	current.Config = cfg
-	if patch.Name != nil {
-		current.Name = name
-	}
-	current.Version++
-	current.UpdatedAt = s.now()
-	if err := updateViewRow(ctx, tx, current); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "views_table_name_key" {
-			return View{}, errNameConflict()
-		}
-		return View{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: current.TenantID, Action: "view.update", ResourceType: "view", ResourceID: current.ID,
-		After: map[string]any{"table_id": current.TableID, "name": current.Name},
-	}); err != nil {
 		return View{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return View{}, errs.Internal(err)
-	}
-	return current, nil
+	return updated, nil
 }
 
 // Delete soft deletes one view, keeping at least one active view per table.
@@ -316,37 +325,38 @@ func (s *Service) Delete(ctx context.Context, viewID string) error {
 	if !visibleTo(located.view, sub.UserID) {
 		return errResourceNotFound("view")
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := lockTable(ctx, tx, sub.TenantID, located.table.ID); err != nil {
-		return locateError(err)
-	}
-	current, err := viewByIDForUpdate(ctx, tx, sub.TenantID, viewID)
-	if err != nil {
-		return locateError(err)
-	}
-	total, err := countActiveViews(ctx, tx, current.TableID)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	if total <= 1 {
-		return errLastView()
-	}
-	now := s.now()
-	if err := softDeleteView(ctx, tx, sub.TenantID, current.ID, now); err != nil {
-		return errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: current.TenantID, Action: "view.delete", ResourceType: "view", ResourceID: current.ID,
-		After: map[string]any{"table_id": current.TableID, "name": current.Name},
-	}); err != nil {
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		tableRow, tableErr := lockTable(ctx, tx, sub.TenantID, located.table.ID)
+		if _, err := db.One("view", tableRow, tableErr); err != nil {
+			return err
+		}
+		row, rowErr := viewByIDForUpdate(ctx, tx, sub.TenantID, viewID)
+		current, err := db.One("view", row, rowErr)
+		if err != nil {
+			return err
+		}
+		counted, countErr := countActiveViews(ctx, tx, current.TableID)
+		total, err := db.One("view", counted, countErr)
+		if err != nil {
+			return err
+		}
+		if total <= 1 {
+			return errLastView()
+		}
+		now := s.now()
+		if err := softDeleteView(ctx, tx, sub.TenantID, current.ID, now); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: current.TenantID, Action: "view.delete", ResourceType: "view", ResourceID: current.ID,
+			After: map[string]any{"table_id": current.TableID, "name": current.Name},
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if _, err := db.One("view", View{}, txErr); err != nil {
 		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
 	}
 	return nil
 }
@@ -373,48 +383,51 @@ func (s *Service) Duplicate(ctx context.Context, viewID string) (View, error) {
 		return View{}, errs.Internal(err)
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	var copied View
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		tableRow, tableErr := lockTable(ctx, tx, sub.TenantID, located.table.ID)
+		if _, err := db.One("view", tableRow, tableErr); err != nil {
+			return err
+		}
+		taken := func(candidate string) bool {
+			used, err := viewNameTaken(ctx, tx, located.table.ID, candidate, "")
+			return err != nil || used
+		}
+		name := copyName(located.view.Name, taken)
+		if s.limits() != nil {
+			counted, countErr := countActiveViews(ctx, tx, located.table.ID)
+			current, err := db.One("view", counted, countErr)
+			if err != nil {
+				return err
+			}
+			if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindViews, current, 1); err != nil {
+				return err
+			}
+		}
+		now := s.now()
+		view := View{
+			ID: s.ids.New(), TenantID: located.view.TenantID, TableID: located.view.TableID,
+			Name: name, Type: located.view.Type, Visibility: located.view.Visibility,
+			CreatedBy: actorID(ctx), Config: cfg, Version: 1, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := insertView(ctx, tx, view); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "views_table_name_key" {
+				return errNameConflict()
+			}
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: view.TenantID, Action: "view.create", ResourceType: "view", ResourceID: view.ID,
+			After: map[string]any{"table_id": view.TableID, "name": view.Name, "type": string(view.Type)},
+		}); err != nil {
+			return err
+		}
+		copied = view
+		return nil
+	})
+	copied, err = db.One("view", copied, txErr)
 	if err != nil {
-		return View{}, errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := lockTable(ctx, tx, sub.TenantID, located.table.ID); err != nil {
-		return View{}, locateError(err)
-	}
-	taken := func(candidate string) bool {
-		used, err := viewNameTaken(ctx, tx, located.table.ID, candidate, "")
-		return err != nil || used
-	}
-	name := copyName(located.view.Name, taken)
-	if s.limits() != nil {
-		current, err := countActiveViews(ctx, tx, located.table.ID)
-		if err != nil {
-			return View{}, errs.Internal(err)
-		}
-		if err := s.limits().CheckAdd(sub.TenantID, configsvc.KindViews, current, 1); err != nil {
-			return View{}, err
-		}
-	}
-	now := s.now()
-	copied := View{
-		ID: s.ids.New(), TenantID: located.view.TenantID, TableID: located.view.TableID,
-		Name: name, Type: located.view.Type, Visibility: located.view.Visibility,
-		CreatedBy: actorID(ctx), Config: cfg, Version: 1, CreatedAt: now, UpdatedAt: now,
-	}
-	if err := insertView(ctx, tx, copied); err != nil {
-		if constraint, ok := db.UniqueViolation(err); ok && constraint == "views_table_name_key" {
-			return View{}, errNameConflict()
-		}
-		return View{}, errs.Internal(err)
-	}
-	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-		TenantID: copied.TenantID, Action: "view.create", ResourceType: "view", ResourceID: copied.ID,
-		After: map[string]any{"table_id": copied.TableID, "name": copied.Name, "type": string(copied.Type)},
-	}); err != nil {
 		return View{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return View{}, errs.Internal(err)
 	}
 	return copied, nil
 }
@@ -460,32 +473,26 @@ func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
 
 // tableOf loads one active table of the tenant or reports it as missing.
 func (s *Service) tableOf(ctx context.Context, tenantID, tableID string) (data.Table, error) {
-	table, err := tableByID(ctx, s.pool, tenantID, tableID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return data.Table{}, errResourceNotFound("table")
-		}
-		if _, ok := errs.As(err); ok {
-			return data.Table{}, err
-		}
-		return data.Table{}, errs.Internal(err)
-	}
-	return table, nil
+	row, rowErr := tableByID(ctx, s.pool, tenantID, tableID)
+	return db.One("table", row, rowErr)
 }
 
 // load locates a view, its table and the active fields of that table.
 func (s *Service) load(ctx context.Context, tenantID, viewID string) (viewContext, error) {
-	view, err := viewByID(ctx, s.pool, tenantID, viewID)
+	row, rowErr := viewByID(ctx, s.pool, tenantID, viewID)
+	view, err := db.One("view", row, rowErr)
 	if err != nil {
-		return viewContext{}, locateError(err)
+		return viewContext{}, err
 	}
-	table, err := tableByID(ctx, s.pool, tenantID, view.TableID)
+	tableRow, tableErr := tableByID(ctx, s.pool, tenantID, view.TableID)
+	table, err := db.One("view", tableRow, tableErr)
 	if err != nil {
-		return viewContext{}, locateError(err)
+		return viewContext{}, err
 	}
-	fields, err := fieldsByTable(ctx, s.pool, table.ID)
+	listed, listErr := fieldsByTable(ctx, s.pool, table.ID)
+	fields, err := db.One("field", listed, listErr)
 	if err != nil {
-		return viewContext{}, errs.Internal(err)
+		return viewContext{}, err
 	}
 	return viewContext{view: view, table: table, fields: fields}, nil
 }
@@ -528,20 +535,9 @@ func (s *Service) completeIdempotency(ctx context.Context, tx pgx.Tx, status int
 		return errs.Internal(err)
 	}
 	if err := idempotency.CompleteInTx(ctx, tx, status, body); err != nil {
-		return errs.Internal(err)
-	}
-	return nil
-}
-
-// locateError maps a missing row onto the canonical 404 and keeps typed errors.
-func locateError(err error) error {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errResourceNotFound("view")
-	}
-	if _, ok := errs.As(err); ok {
 		return err
 	}
-	return errs.Internal(err)
+	return nil
 }
 
 // visibleTo reports whether a caller may see a view: a personal view is only
