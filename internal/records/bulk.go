@@ -134,7 +134,7 @@ func (s *Service) BulkCreate(ctx context.Context, tableID string, in BulkCreateI
 			writable[fieldID] = struct{}{}
 		}
 		sess = &writeSession{
-			s: s, tx: tx, table: locked, set: newFieldSet(fields), sub: sub, desc: desc,
+			s: s, tx: tx, q: tx, table: locked, set: newFieldSet(fields), sub: sub, desc: desc,
 			now: s.now(), requestID: reqctx.RequestID(ctx), writable: writable,
 			fieldCheck: check, relations: relations,
 			summary: &TableChangedEvent{TableID: locked.ID, Reason: in.Reason},
@@ -207,33 +207,21 @@ type BulkValidateResult struct {
 	Invalid int
 }
 
-// BulkValidate is the dry run of a bulk create. It resolves the write context
-// once and then applies the same normalizer, the same database-backed value
-// check, the same row predicate and the same unique check the real write
-// applies, without opening a write transaction and without writing anything.
+// BulkValidate is the dry run of a bulk create. It runs every row through the
+// same writeRecord the real write runs, in ModePreview: the same normalization,
+// the same required fields, the same database-backed value check, the same row
+// predicate, the same unique check and the same record-count limit, with
+// nothing written. A row the dry run accepts is a row the create accepts, which
+// is what makes the report an answer an operator can act on.
 func (s *Service) BulkValidate(ctx context.Context, tableID string, in BulkValidateInput) (BulkValidateResult, error) {
 	if in.Rows == nil {
 		return BulkValidateResult{}, errValidation("rows are required", []map[string]any{
 			fieldDiagnostic("rows", "at least one row is required"),
 		})
 	}
-	sub, table, definitions, desc, err := s.writeContext(ctx, tableID, policy.PermRecordCreate)
+	sess, err := s.previewSession(ctx, tableID, policy.PermRecordCreate)
 	if err != nil {
 		return BulkValidateResult{}, err
-	}
-	check, err := s.prepareFieldValues(ctx, table, definitions.list)
-	if err != nil {
-		return BulkValidateResult{}, err
-	}
-	writable := make(map[string]struct{}, len(desc.WritableFields))
-	for _, fieldID := range desc.WritableFields {
-		writable[fieldID] = struct{}{}
-	}
-	normalizer := &normalizer{
-		registry:  s.registry,
-		set:       definitions,
-		writable:  writable,
-		textLimit: s.textLimit(sub.TenantID),
 	}
 	batch := in.BatchSize
 	if batch <= 0 {
@@ -249,7 +237,7 @@ func (s *Service) BulkValidate(ctx context.Context, tableID string, in BulkValid
 			break
 		}
 		out.Checked++
-		if err := s.validateBulkRow(ctx, s.pool, sub, table, definitions, desc, normalizer, check, row); err != nil {
+		if _, err := sess.apply(ctx, writeRequest{Mode: ModePreview, Values: row}); err != nil {
 			out.Invalid++
 			if in.OnInvalid != nil {
 				in.OnInvalid(out.Checked, err)
@@ -273,64 +261,6 @@ func (s *Service) BulkValidate(ctx context.Context, tableID string, in BulkValid
 		return out, err
 	}
 	return out, nil
-}
-
-// validateBulkRow applies the create checks of one row outside a transaction
-// and returns the first rejection the real write would hit. The order is the
-// order of createOne: normalization, required fields, database-backed values,
-// the row scope and the unique values.
-func (s *Service) validateBulkRow(ctx context.Context, q db.Querier, sub policy.Subject, table data.Table, set fieldSet, desc policy.Description, n *normalizer, check FieldValueCheck, row map[string]any) error {
-	normalized, err := n.normalize(ctx, q, sub.TenantID, row)
-	if err != nil {
-		return err
-	}
-	if len(normalized.ReadOnly) > 0 {
-		return errReadOnlyField(sortedCopy(normalized.ReadOnly))
-	}
-	if len(normalized.Forbidden) > 0 {
-		return errFieldForbidden(sortedCopy(normalized.Forbidden))
-	}
-	if len(normalized.Diagnostics) > 0 {
-		return errValidation("record is invalid", normalized.Diagnostics)
-	}
-	if diags := checkRequired(set, normalized.Values, true); len(diags) > 0 {
-		return errValidation("required fields are missing", diags)
-	}
-	// The row predicate reads the cells a create would store, including the
-	// server-maintained ones. The auto number is the only one a dry run cannot
-	// know, so a predicate on it is not evaluable here.
-	cellData := make(map[string]any, len(normalized.Values)+4)
-	for fieldID, value := range normalized.Values {
-		cellData[fieldID] = value
-	}
-	preview := &writeSession{s: s, table: table, set: set, sub: sub, desc: desc, now: s.now()}
-	preview.injectSystemValues(cellData, 0)
-	if check != nil && len(normalized.Values) > 0 {
-		if err := check.Validate(ctx, q, sub.TenantID, table.ID, normalized.Values); err != nil {
-			return err
-		}
-	}
-	if !matchesPredicate(s.registry, set.byID, cellData, desc.RowPredicate) {
-		return errRowForbidden()
-	}
-	for _, fieldID := range sortedKeys(normalized.Values) {
-		field, known := set.byID[fieldID]
-		if !known || !field.Unique {
-			continue
-		}
-		canonical, ok := data.CanonicalUniqueValue(s.registry, field, normalized.Values[fieldID])
-		if !ok {
-			continue
-		}
-		owner, err := uniqueRecordID(ctx, q, table.ID, field.ID, data.UniqueValueHash(canonical))
-		if err != nil {
-			return err
-		}
-		if owner != "" {
-			return errDuplicateValue(field.ID, owner)
-		}
-	}
-	return nil
 }
 
 // checkpoint runs one checkpoint callback when the caller supplied one.
