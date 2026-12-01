@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: help spec harness fmt vet lint test test-race cover ci image
+.PHONY: help spec harness conventions history milestone-check fmt vet lint test test-race cover ci image
 
 help:
 	@grep -E '^[a-zA-Z_-]+:' $(MAKEFILE_LIST) | awk -F: '{printf "%-14s\n", $$1}'
@@ -13,6 +13,11 @@ harness:
 
 history:
 	bash scripts/flatten-history.sh --check
+
+conventions:
+	$(PYTHON) scripts/check_conventions.py
+
+milestone-check: spec harness conventions history vet
 
 fmt:
 	go fmt ./...
@@ -32,7 +37,7 @@ test-race:
 cover:
 	go tool cover -func=coverage.out | tail -1
 
-ci: spec harness vet test-race
+ci: spec harness conventions vet test-race
 
 image:
 	docker build -t onp-backend:dev .
