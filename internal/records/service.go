@@ -95,10 +95,7 @@ func New(d Deps) *Service {
 		log = slog.Default()
 	}
 	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
-	alert := d.Alert
-	if alert == nil {
-		alert = ports.LogAlert{Log: log}
-	}
+	alert := ports.AlertOr(d.Alert, log)
 	registry := d.Registry
 	if registry == nil {
 		registry = fieldtype.Default()

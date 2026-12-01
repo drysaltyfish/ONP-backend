@@ -83,5 +83,5 @@ body」，`ReadBody(r)` 是带 413 语义的整块读，`LimitedBody(r)` 是给�
 ## 6. 迁移状态（最终态）
 
 - 九个切片（identity、policy、data、records、query、views、collab、configsvc、audit）全部以 `Routes() []httpx.Route` 表驱动注册；`app.Runtime.Routes()` 汇总成唯一路由表，`server.New` 只按表挂载，不再有手写路由或 per-package `newServer`。
-- JSON 端点入口唯一：`httpx.Endpoint` 适配器；解码唯一：`httpx.Decode`（必填 body）与 `httpx.DecodeOptional`（可选 body，仅 logout）；路径参数唯一：`httpx.PathParam`。
+- JSON 端点入口唯一：`httpx.Endpoint` 适配器；解码唯一：`httpx.Decode`（必填 body）与 `httpx.DecodeOptional`（body 真正可选的端点，如 logout）；路径参数唯一：`httpx.PathParam`。
 - 分页唯一：`pagination.Offset`、`pagination.Keyset` 与 `pagination.ForBoth`（同时支持两形态的资源）；响应统一用 `pagination.NewOffsetPage` / `NewKeysetPage` / `NewBothPage` / `NewItemsPage` 构造。

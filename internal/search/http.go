@@ -36,8 +36,11 @@ func (s *Service) handleReindex(w http.ResponseWriter, r *http.Request) (httpx.R
 	if !hasScope(r.Context(), scopePlatformAdmin) {
 		return httpx.Result{}, errs.Forbidden("scope.insufficient", "platform administrator scope required")
 	}
+	// The rebuild names its tenant in the body, so an absent body is a
+	// malformed request: Decode, not the optional-body entry the http-layer
+	// convention keeps for endpoints whose body really is optional.
 	var body reindexBody
-	if err := httpx.DecodeOptional(w, r, &body); err != nil {
+	if err := httpx.Decode(w, r, &body); err != nil {
 		return httpx.Result{}, err
 	}
 	tenantID := strings.TrimSpace(body.TenantID)

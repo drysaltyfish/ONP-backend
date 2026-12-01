@@ -36,10 +36,7 @@ func NewRepairer(d RepairDeps) *Repairer {
 	if log == nil {
 		log = slog.Default()
 	}
-	alert := d.Alert
-	if alert == nil {
-		alert = ports.LogAlert{Log: log}
-	}
+	alert := ports.AlertOr(d.Alert, log)
 	return &Repairer{pool: d.Pool, alert: alert, log: log}
 }
 
