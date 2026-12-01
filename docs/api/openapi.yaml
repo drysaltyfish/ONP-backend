@@ -1606,8 +1606,7 @@ paths:
     get:
       tags: [comments]
       summary: 记录评论列表
-      x-milestone: false
-      x-reason: M2 · F-CLB-002
+      x-milestone: true
       x-pagination: offset
       parameters:
         - $ref: '#/components/parameters/Limit'
@@ -1627,8 +1626,7 @@ paths:
     post:
       tags: [comments]
       summary: 发表评论（支持 @提及）
-      x-milestone: false
-      x-reason: M2 · F-CLB-001
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
@@ -1639,6 +1637,7 @@ paths:
               required: [body]
               properties:
                 body: { type: string, maxLength: 10000 }
+                field_id: { type: string, nullable: true }
                 parent_id: { type: string, nullable: true }
                 mentions:
                   type: array
@@ -1659,8 +1658,7 @@ paths:
     patch:
       tags: [comments]
       summary: 更新评论（解决标记/正文）
-      x-milestone: false
-      x-reason: M2 · F-CLB-002
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
@@ -1680,8 +1678,7 @@ paths:
     delete:
       tags: [comments]
       summary: 删除评论（软删除）
-      x-milestone: false
-      x-reason: M2 · F-CLB-002
+      x-milestone: true
       x-pagination: none
       responses:
         '204': { description: 已删除 }
@@ -3852,12 +3849,16 @@ components:
       properties:
         id: { type: string }
         record_id: { type: string }
+        field_id: { type: string, nullable: true }
         parent_id: { type: string, nullable: true }
+        root_id: { type: string, nullable: true }
         author_id: { type: string }
         body: { type: string }
         mentions: { type: array, items: { type: string } }
-        resolved: { type: boolean }
+        resolved_at: { type: string, format: date-time, nullable: true }
+        resolved_by: { type: string, nullable: true }
         created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     HistoryEntry:
       type: object
       properties:
