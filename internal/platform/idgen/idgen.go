@@ -13,6 +13,14 @@ type Generator interface {
 	New() string
 }
 
+// Or returns g, or a ULID generator when g is nil.
+func Or(g Generator) Generator {
+	if g == nil {
+		return NewULID()
+	}
+	return g
+}
+
 type ULID struct {
 	mu      sync.Mutex
 	entropy *ulid.MonotonicEntropy
