@@ -109,16 +109,16 @@ type csvSource struct {
 // openSource opens one staged upload in the given format and binds its header
 // to the given fields. The caller closes the result. xlsx is the only format
 // with more than one addressable table, hence the sheet argument.
-func openSource(path, format, sheet string, fields []data.Field, mapping map[string]string, ignoreUnknown bool) (rowSource, error) {
+func openSource(path, format, sheet string, fields []data.Field, mapping map[string]string, ignoreUnknown bool, registry *fieldtype.Registry) (rowSource, error) {
 	if format == FormatXLSX {
-		return openXlsxSource(path, sheet, fields, mapping, ignoreUnknown)
+		return openXlsxSource(path, sheet, fields, mapping, ignoreUnknown, registry)
 	}
-	return openCSVSource(path, fields, mapping, ignoreUnknown)
+	return openCSVSource(path, fields, mapping, ignoreUnknown, registry)
 }
 
 // openCSVSource opens one staged CSV file and binds its header to the given
 // fields. The caller closes the result.
-func openCSVSource(path string, fields []data.Field, mapping map[string]string, ignoreUnknown bool) (*csvSource, error) {
+func openCSVSource(path string, fields []data.Field, mapping map[string]string, ignoreUnknown bool, registry *fieldtype.Registry) (*csvSource, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -139,7 +139,7 @@ func openCSVSource(path string, fields []data.Field, mapping map[string]string, 
 		file.Close()
 		return nil, errFileInvalid("the file has no readable header row")
 	}
-	columns, conflicts, err := resolveMapping(header, fields, mapping, ignoreUnknown)
+	columns, conflicts, err := resolveMapping(header, fields, mapping, ignoreUnknown, registry)
 	if err != nil {
 		file.Close()
 		return nil, err
@@ -320,7 +320,7 @@ func isDateTimeField(field data.Field) bool {
 //
 // The result is the column order of the file; the write path only ever sees
 // field ids, so a header can never reach the database.
-func resolveMapping(header []string, fields []data.Field, mapping map[string]string, ignoreUnknown bool) ([]column, []headerWarning, error) {
+func resolveMapping(header []string, fields []data.Field, mapping map[string]string, ignoreUnknown bool, registry *fieldtype.Registry) ([]column, []headerWarning, error) {
 	var conflicts []headerWarning
 	byID := make(map[string]data.Field, len(fields))
 	byName := make(map[string]data.Field, len(fields))
@@ -381,7 +381,7 @@ func resolveMapping(header []string, fields []data.Field, mapping map[string]str
 				continue
 			}
 		}
-		if isServerAssigned(field) {
+		if isServerAssigned(field, registry) {
 			// A server-maintained column is not importable: the write path would
 			// reject every row with field.readonly, so the file is refused once
 			// instead of ten thousand times. A derived mapping skips it
@@ -421,7 +421,7 @@ func resolveMapping(header []string, fields []data.Field, mapping map[string]str
 	// refused once instead of failing on every row.
 	var missing []map[string]any
 	for _, field := range fields {
-		if !field.Required || isServerAssigned(field) || field.Type == fieldtype.AutoNumber {
+		if !field.Required || isServerAssigned(field, registry) || field.Type == fieldtype.AutoNumber {
 			continue
 		}
 		if _, ok := used[field.ID]; !ok {
@@ -435,7 +435,9 @@ func resolveMapping(header []string, fields []data.Field, mapping map[string]str
 }
 
 // isServerAssigned reports whether a field is written by the server rather than
-// by the caller.
-func isServerAssigned(field data.Field) bool {
-	return field.System || fieldtype.Default().IsServerAssigned(field.Type)
+// by the caller. The declaration comes from the registry of the service that
+// opened the file, so the import mapping and the write path agree on which
+// types the server maintains.
+func isServerAssigned(field data.Field, registry *fieldtype.Registry) bool {
+	return field.System || registry.IsServerAssigned(field.Type)
 }

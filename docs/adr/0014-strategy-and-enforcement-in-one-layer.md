@@ -46,7 +46,7 @@ M2 只读评审给出 11 个「深化候选」，形状各不相同（记录写�
 注册点，执行却在另一个实例上。
 
 收敛后的形状：registry 由 `app.Build` 用一次 `fieldtype.New(M1Registrations() + link.Registrations())` 构造，构造后
-不可变（`Register` 删除；`Default()` 收敛为组合根一次性 `SetDefault` 的过渡入口，随 io 编码器接线删除），
+不可变（`Register` 与进程级 `Default`/`SetDefault` 全部删除，registry 只经 `Deps` 传递），
 `Deps.Registry` 必填，索引策略从 `data/index.go` 的类型 switch 搬进 `Registration.Index`（`IndexSpec{Kind, Grouped}`），
 数据层只把策略渲染成 DDL。
 
