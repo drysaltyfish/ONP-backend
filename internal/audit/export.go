@@ -9,8 +9,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/jackc/pgx/v5"
 )
 
 type exportActor struct {
@@ -72,20 +74,21 @@ func (s *Service) prepareAuditExport(ctx context.Context, filter Filter, actor e
 		resource_id, before_summary, after_summary, request_id, created_at
 		FROM audit_logs ` + where + ` ORDER BY created_at DESC, id DESC`
 	rows, err := s.pool.Query(ctx, query, args...)
-	if err != nil {
+	if _, mapped := db.One("audit log", Entry{}, err); mapped != nil {
 		cleanup()
-		return nil, errs.Internal(err)
+		return nil, mapped
 	}
 	defer rows.Close()
 
 	rowsWritten := 0
 	for rows.Next() {
 		var entry Entry
-		if err := rows.Scan(&entry.ID, &entry.TenantID, &entry.ActorID, &entry.Action,
+		scanErr := rows.Scan(&entry.ID, &entry.TenantID, &entry.ActorID, &entry.Action,
 			&entry.ResourceType, &entry.ResourceID, &entry.Before, &entry.After,
-			&entry.RequestID, &entry.At); err != nil {
+			&entry.RequestID, &entry.At)
+		if _, err := db.One("audit log", entry, scanErr); err != nil {
 			cleanup()
-			return nil, errs.Internal(err)
+			return nil, err
 		}
 		rowsWritten++
 		if rowsWritten > s.exportMaxRows {
@@ -114,9 +117,9 @@ func (s *Service) prepareAuditExport(ctx context.Context, filter Filter, actor e
 			return nil, s.exportTooLarge("bytes")
 		}
 	}
-	if err := rows.Err(); err != nil {
+	if _, err := db.One("audit log", Entry{}, rows.Err()); err != nil {
 		cleanup()
-		return nil, errs.Internal(err)
+		return nil, err
 	}
 	writer.Flush()
 	if err := writer.Error(); err != nil {
@@ -142,22 +145,17 @@ func (s *Service) exportTooLarge(reason string) error {
 }
 
 func (s *Service) recordExport(ctx context.Context, filter Filter, actor exportActor, rows int, size int64) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	event := ports.AuditEvent{
-		TenantID: actor.TenantID, ActorID: actor.UserID,
-		Action: "audit.export", ResourceType: "audit",
-		RequestID: actor.RequestID,
-		After:     map[string]any{"filters": filterSummary(filter), "rows": rows, "bytes": size},
-	}
-	if err := s.Record(ctx, tx, event); err != nil {
-		return errs.Internal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		event := ports.AuditEvent{
+			TenantID: actor.TenantID, ActorID: actor.UserID,
+			Action: "audit.export", ResourceType: "audit",
+			RequestID: actor.RequestID,
+			After:     map[string]any{"filters": filterSummary(filter), "rows": rows, "bytes": size},
+		}
+		return s.Record(ctx, tx, event)
+	})
+	if _, err := db.One("audit log", Entry{}, txErr); err != nil {
+		return err
 	}
 	return nil
 }
