@@ -1861,6 +1861,11 @@ paths:
                 parent_id: { type: string, nullable: true }
                 mentions:
                   type: array
+                  maxItems: 50
+                  description: |
+                    单条评论的提及额度按解析成本计：给出的 ID 各占一个，群组展开出的每个成员再各占一个。
+                    上限是配置键 `limit.mentions_per_comment`（默认 50，可按租户下调），因此这里的
+                    maxItems: 50 是协议上限，不是每个租户的生效值。
                   items: { type: string }
       responses:
         '201':
@@ -1869,6 +1874,11 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Comment' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422':
+          description: |
+            请求体非法（`validation.invalid`，如 `body` 缺失或超过 10,000 字符）；或提及额度过限：
+            按解析成本超过 `limit.mentions_per_comment` 时返回 422 `limit.mention_count_exceeded`，
+            `details` 带 `resource`/`current`/`limit`。被拒请求不落评论行、提及行、通知行与审计行。
   /comments/{comment_id}:
     parameters:
       - name: comment_id
@@ -2089,7 +2099,11 @@ paths:
       responses:
         '204': { description: 已标记（幂等） }
         '404': { description: 他人/跨租户/不存在 id（resource.not_found） }
-        '422': { description: ids 为空（validation.invalid） }
+        '422':
+          description: |
+            ids 为空（`validation.invalid`）；或一次已读的 id 数超过 `limit.batch_size`（默认 1,000，
+            可按租户下调）时返回 `limit.batch_size_exceeded`，`details` 带 `resource`/`current`/`limit`，
+            一条通知都不翻、不写审计。
   /notification-subscriptions:
     get:
       tags: [notifications]
@@ -3483,12 +3497,13 @@ paths:
         平台管理员触发（type=search_reindex）。重建按租户进行：先写入 search.model 的
         pending 标记，期间该租户的搜索返回 409 search.reindex_required；随后按表分批
         重写 record_search，完成后写回当前分词模型版本并落 search.reindex 审计。重建
-        幂等可重入，重复提交在未结束时返回同一个任务。
+        幂等可重入，重复提交在未结束时返回同一个任务。请求体必填（平台管理员在 body 里给出
+        `tenant_id`；缺 body 是 422 `validation.invalid`，不会回落到调用者租户）。
       x-milestone: true
       x-pagination: none
       security: [{ bearerAuth: [] }]
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
