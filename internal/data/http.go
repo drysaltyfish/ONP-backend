@@ -3,7 +3,6 @@ package data
 import (
 	"net/http"
 
-	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -115,7 +114,3 @@ func (s *Service) handleRestoreApp(w http.ResponseWriter, r *http.Request) (http
 	}
 	return httpx.Result{Status: http.StatusOK, Body: app}, nil
 }
-
-// unusedConfigsvc keeps the import meaningful when the limits provider is
-// wired later; it is removed once the config service is always present.
-var _ = configsvc.KeyAppCount
