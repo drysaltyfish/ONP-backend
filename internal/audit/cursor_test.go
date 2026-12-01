@@ -1,0 +1,172 @@
+package audit_test
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/bitnp/onp-backend/internal/audit"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/platform/ports"
+)
+
+// auditCursorSecret is the fixed signing key of the audit cursor tests.
+var auditCursorSecret = []byte("0123456789abcdef0123456789abcdef")
+
+// seedAuditRows writes n plain audit rows of tenant-a.
+func seedAuditRows(h *apiHarness, n int) {
+	events := make([]ports.AuditEvent, 0, n)
+	for i := 0; i < n; i++ {
+		events = append(events, ports.AuditEvent{
+			TenantID: "tenant-a", Action: "group.create", ResourceType: "group",
+			ResourceID: "g" + string(rune('a'+i)),
+		})
+	}
+	h.seed(events...)
+}
+
+// TestAuditCursorIsSigned pins the audit cursor to the platform key: a client
+// must not be able to rewrite its place in the log, which the old unsigned
+// base64 cursor allowed.
+func TestAuditCursorIsSigned(t *testing.T) {
+	h := newAPIHarness(t, func(d *audit.Deps) { d.CursorSecret = auditCursorSecret })
+	seedAuditRows(h, 3)
+
+	res := h.do(http.MethodGet, "/v1/admin/audit?limit=2", "tenant-a")
+	if res.status != http.StatusOK {
+		t.Fatalf("first page = %d %s", res.status, res.body)
+	}
+	cursor, _ := res.json(t)["next_cursor"].(string)
+	if cursor == "" {
+		t.Fatalf("first page carries no next_cursor: %s", res.body)
+	}
+	payload := auditCursorPayload(t, cursor)
+
+	// A rewritten position with no signature must be refused.
+	var position map[string]any
+	if err := json.Unmarshal(payload, &position); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	position["id"] = "forged-id"
+	forged, err := json.Marshal(position)
+	if err != nil {
+		t.Fatalf("encode forged payload: %v", err)
+	}
+	assertAuditCursorRejected(t, h, string(forged))
+
+	// One flipped byte of the signed body is refused as well.
+	flipped := append([]byte(nil), payload...)
+	flipped[len(flipped)/2] ^= 0x01
+	assertAuditCursorRejected(t, h, string(flipped))
+
+	// A body signed with another key is not the platform key either.
+	foreign, err := pagination.NewCodec([]byte("ffffffffffffffffffffffffffffffff")).Encode(payload)
+	if err != nil {
+		t.Fatalf("encode foreign cursor: %v", err)
+	}
+	assertAuditCursorRejected(t, h, foreign)
+
+	// A token the platform key really signed is accepted: the audit list reads
+	// its cursors through the shared codec.
+	genuine, err := pagination.NewCodec(auditCursorSecret).Encode(payload)
+	if err != nil {
+		t.Fatalf("encode genuine cursor: %v", err)
+	}
+	accepted := h.do(http.MethodGet, "/v1/admin/audit?limit=2&cursor="+url.QueryEscape(genuine), "tenant-a")
+	if accepted.status != http.StatusOK {
+		t.Fatalf("signed cursor = %d %s", accepted.status, accepted.body)
+	}
+}
+
+// TestAuditCursorPageMatchesOffsetMode checks that the signed cursor walks the
+// log exactly like offset paging does.
+func TestAuditCursorPageMatchesOffsetMode(t *testing.T) {
+	h := newAPIHarness(t, func(d *audit.Deps) { d.CursorSecret = auditCursorSecret })
+	seedAuditRows(h, 5)
+
+	byOffset := h.do(http.MethodGet, "/v1/admin/audit?limit=2&offset=2", "tenant-a")
+	if byOffset.status != http.StatusOK {
+		t.Fatalf("offset page = %d %s", byOffset.status, byOffset.body)
+	}
+	first := h.do(http.MethodGet, "/v1/admin/audit?limit=2", "tenant-a")
+	cursor, _ := first.json(t)["next_cursor"].(string)
+	if cursor == "" {
+		t.Fatalf("first page carries no next_cursor: %s", first.body)
+	}
+	byCursor := h.do(http.MethodGet, "/v1/admin/audit?limit=2&cursor="+url.QueryEscape(cursor), "tenant-a")
+	if byCursor.status != http.StatusOK {
+		t.Fatalf("cursor page = %d %s", byCursor.status, byCursor.body)
+	}
+	if got, want := auditEntryIDs(t, byCursor), auditEntryIDs(t, byOffset); !equalEntryIDs(got, want) {
+		t.Fatalf("cursor page = %v, offset page = %v", got, want)
+	}
+	if _, present := byCursor.json(t)["total"]; present {
+		t.Fatalf("cursor mode must not report a total: %s", byCursor.body)
+	}
+}
+
+// TestAuditCursorRejectsBothForms keeps the mutual exclusion of offset and
+// cursor a validation failure, not an unsupported pagination form.
+func TestAuditCursorRejectsBothForms(t *testing.T) {
+	h := newAPIHarness(t, func(d *audit.Deps) { d.CursorSecret = auditCursorSecret })
+	seedAuditRows(h, 2)
+	res := h.do(http.MethodGet, "/v1/admin/audit?offset=0&cursor=abc", "tenant-a")
+	if res.status != http.StatusUnprocessableEntity || res.code(t) != "validation.invalid" {
+		t.Fatalf("offset+cursor = %d %q %s", res.status, res.code(t), res.body)
+	}
+}
+
+// auditCursorPayload returns the signed body of a token.
+func auditCursorPayload(t *testing.T, cursor string) []byte {
+	t.Helper()
+	parts := strings.Split(cursor, ".")
+	if len(parts) != 3 {
+		t.Fatalf("cursor %q does not carry three parts", cursor)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode cursor payload: %v", err)
+	}
+	return payload
+}
+
+// assertAuditCursorRejected sends a body as the cursor of an audit list read
+// and expects the 422 of a client mistake.
+func assertAuditCursorRejected(t *testing.T, h *apiHarness, payload string) {
+	t.Helper()
+	token, err := pagination.NewCodec(nil).Encode([]byte(payload))
+	if err != nil {
+		t.Fatalf("encode legacy cursor: %v", err)
+	}
+	res := h.do(http.MethodGet, "/v1/admin/audit?limit=2&cursor="+url.QueryEscape(token), "tenant-a")
+	if res.status != http.StatusUnprocessableEntity || res.code(t) != "validation.invalid" {
+		t.Fatalf("forged cursor = %d %q %s, want 422 validation.invalid", res.status, res.code(t), res.body)
+	}
+}
+
+func auditEntryIDs(t *testing.T, res apiResult) []string {
+	t.Helper()
+	items, _ := res.json(t)["items"].([]any)
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		entry, _ := item.(map[string]any)
+		id, _ := entry["id"].(string)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func equalEntryIDs(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}

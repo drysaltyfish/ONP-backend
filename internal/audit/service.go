@@ -20,6 +20,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/go-chi/chi/v5"
@@ -44,6 +45,10 @@ type Deps struct {
 	AlertQueueSize int
 	// AlertBatchSize caps one alert flush transaction.
 	AlertBatchSize int
+	// CursorSecret signs the opaque cursors of the list endpoints. It is the
+	// same deployment key the query slice uses; a nil key still signs and
+	// verifies, so a single-slice composition keeps working.
+	CursorSecret []byte
 }
 
 // Service implements ports.AuditSink and ports.AlertSink.
@@ -57,6 +62,7 @@ type Service struct {
 	purgeBatch     int
 	exportMaxRows  int
 	exportMaxBytes int64
+	codec          pagination.Codec
 
 	queue      chan alertItem
 	alertBatch int
@@ -96,6 +102,7 @@ func New(d Deps) *Service {
 		exportMaxBytes: d.ExportMaxBytes,
 		queue:          make(chan alertItem, queueSize),
 		alertBatch:     batch,
+		codec:          pagination.NewCodec(d.CursorSecret),
 	}
 	if s.purgeBatch <= 0 {
 		s.purgeBatch = DefaultPurgeBatch

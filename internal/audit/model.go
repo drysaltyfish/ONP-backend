@@ -1,11 +1,8 @@
 package audit
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"time"
-
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 )
 
 // Defaults for the audit slice.
@@ -57,8 +54,9 @@ type Filter struct {
 	To           time.Time
 }
 
-// PageParams carries offset- or cursor-based paging. A non-nil Offset
-// selects total counting; a non-empty cursor selects keyset paging.
+// PageParams carries the resolved paging form of an audit or alert list: a
+// non-nil Offset selects total counting, a non-empty cursor selects keyset
+// paging. The handler picks the form, so a caller cannot pass both.
 type PageParams struct {
 	Limit  int
 	Offset *int
@@ -118,32 +116,4 @@ type AckActor struct {
 	UserID   string
 	TenantID string
 	Platform bool
-}
-
-type cursorPayload struct {
-	At time.Time `json:"at"`
-	ID string    `json:"id"`
-}
-
-func encodeCursor(at time.Time, id string) string {
-	raw, err := json.Marshal(cursorPayload{At: at.UTC(), ID: id})
-	if err != nil {
-		return ""
-	}
-	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func decodeCursor(value string) (time.Time, string, error) {
-	if value == "" {
-		return time.Time{}, "", nil
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(value)
-	if err != nil {
-		return time.Time{}, "", errs.Invalid("invalid cursor")
-	}
-	var payload cursorPayload
-	if err := json.Unmarshal(raw, &payload); err != nil || payload.ID == "" || payload.At.IsZero() {
-		return time.Time{}, "", errs.Invalid("invalid cursor")
-	}
-	return payload.At.UTC(), payload.ID, nil
 }
