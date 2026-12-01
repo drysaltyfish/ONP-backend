@@ -9,10 +9,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -124,13 +126,19 @@ func CompleteInTx(ctx context.Context, tx pgx.Tx, status int, body []byte) error
 	if st == nil {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE idempotency_keys SET state='completed', status_code=$1,
+	tag, err := tx.Exec(ctx, `UPDATE idempotency_keys SET state='completed', status_code=$1,
 		response_body=$2, lease_until=NULL, updated_at=now()
 		WHERE tenant_id=$3 AND key=$4 AND state='pending'`, status, body, st.TenantID, st.Key)
-	if err == nil {
+	if err != nil {
+		return err
+	}
+	// Only the request that still owns the pending row may claim its response
+	// was remembered: a lease taken over by a concurrent request leaves zero
+	// rows, and claiming completion there would replay that request's body.
+	if tag.RowsAffected() == 1 {
 		st.Completed = true
 	}
-	return err
+	return nil
 }
 
 // CompleteJSONInTx stores the JSON snapshot of a creation response in the
@@ -150,17 +158,36 @@ func CompleteJSONInTx(ctx context.Context, tx pgx.Tx, status int, payload any) e
 
 // Complete writes the completed state outside a handler transaction.
 func (s *Store) Complete(ctx context.Context, st *reqctx.IdempotencyState, status int, body []byte) error {
-	_, err := s.pool.Exec(ctx, `UPDATE idempotency_keys SET state='completed', status_code=$1,
+	tag, err := s.pool.Exec(ctx, `UPDATE idempotency_keys SET state='completed', status_code=$1,
 		response_body=$2, lease_until=NULL, updated_at=now()
 		WHERE tenant_id=$3 AND key=$4 AND state='pending'`, status, body, st.TenantID, st.Key)
-	if err == nil {
+	if err != nil {
+		return err
+	}
+	// Same rule as CompleteInTx: no updated row, no completion claim.
+	if tag.RowsAffected() == 1 {
 		st.Completed = true
 	}
-	return err
+	return nil
 }
 
 func (s *Store) Release(ctx context.Context, st *reqctx.IdempotencyState) {
 	_, _ = s.pool.Exec(ctx, "DELETE FROM idempotency_keys WHERE tenant_id=$1 AND key=$2 AND state='pending'", st.TenantID, st.Key)
+}
+
+// requestFingerprint identifies the request an Idempotency-Key was first used
+// for. A buffered body is hashed byte for byte, exactly as before; a body the
+// policy does not buffer (a multipart upload) is identified by its declared
+// length instead, so this layer never pulls an upload into memory.
+func requestFingerprint(r *http.Request, policy httpx.BodyPolicy, body []byte) string {
+	h := sha256.New()
+	_, _ = io.WriteString(h, r.Method+"\n"+r.URL.Path+"\n")
+	if policy.Bufferable() {
+		_, _ = h.Write(body)
+	} else {
+		_, _ = io.WriteString(h, "unbuffered:"+strconv.FormatInt(r.ContentLength, 10))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 type recorder struct {
@@ -205,18 +232,23 @@ func Middleware(store *Store) func(http.Handler) http.Handler {
 				errs.Write(w, r, errs.Invalid("Idempotency-Key must be at most 64 characters"))
 				return
 			}
+			// The body is read through the route's own policy: this middleware
+			// runs before the route chain, so reading r.Body directly would put
+			// the bytes in memory before the cap applies, and a chunked body
+			// would never meet one at all. An upload is not buffered: its
+			// identity is its declared length.
+			policy := httpx.PolicyFor(r)
 			var body []byte
-			if r.Body != nil {
-				var err error
-				body, err = io.ReadAll(r.Body)
-				if err != nil {
-					errs.Write(w, r, errs.Invalid("unable to read request body"))
+			if policy.Bufferable() && r.Body != nil {
+				var readErr error
+				body, readErr = httpx.ReadBody(r)
+				if readErr != nil {
+					errs.Write(w, r, readErr)
 					return
 				}
 				r.Body = io.NopCloser(bytes.NewReader(body))
 			}
-			sum := sha256.Sum256(append([]byte(r.Method+"\n"+r.URL.Path+"\n"), body...))
-			fingerprint := hex.EncodeToString(sum[:])
+			fingerprint := requestFingerprint(r, policy, body)
 			tenant := reqctx.TenantID(r.Context())
 			rec, outcome, err := store.Begin(r.Context(), tenant, key, r.Method, r.URL.Path, fingerprint)
 			if err != nil {

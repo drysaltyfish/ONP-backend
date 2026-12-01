@@ -575,6 +575,11 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 	defer src.close()
 	names := fieldNames(scope.Fields)
 	report := &report{}
+	// A derived mapping reports a repeated header instead of silently binding
+	// the last column: the dry run is where the caller looks before importing.
+	for _, conflict := range src.warnings() {
+		report.warn(0, conflict.Header, "duplicate_header", conflict.Reason)
+	}
 	var fileRows []int
 	next := func() (map[string]any, bool, error) {
 		for {

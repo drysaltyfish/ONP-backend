@@ -129,6 +129,14 @@ dataSvc := data.New(data.Deps{
   409 `field.type_mismatch` 与 `details.record_ids`（≤10），整次回滚。
 - 所有结构性写入在同一事务内写审计（`app.*`、`table.*`、`field.*`，含 `field.convert`、
   `field.reorder`）；回滚时审计一并消失。审计写入失败同样回滚业务事务（与 05 的全局规则一致）。
+- **角色与绑定的应用归属（21）**：`roles.app_id` 与 `role_bindings.app_id` 是纯文本列——`0003_policy.sql`
+  早于 `apps` 表（`0006_data.sql`），所以库里没有外键把一行绑到同租户的应用上。管理写入入口
+  （建/改/删角色、建/删绑定）因此先做一次归属校验：`app_id` 必须是**调用者租户内、未软删除**的应用，
+  否则 404 `resource.not_found`，且不落任何行。`tenant_admin` 作用域只省掉权限判定，不省掉这项校验；
+  读取路径维持既有隔离口径（详情 404、列表空列表），因为它们的查询本来就带 `tenant_id`。
+- 历史上的孤儿行（`app_id` 在本租户没有对应应用）由 `0019_app_scope_cleanup.sql` 清理：迁移先计数再删行，
+  把数量累加进 `app_scope_cleanups`（`version`、`roles_removed`、`bindings_removed`、`cleaned_at`）并发
+  `NOTICE`，可重复执行。外键与「启动期拒绝脏数据」留到下一轮（spec 决策 D11）。
 
 ## 基准与资源上限
 
