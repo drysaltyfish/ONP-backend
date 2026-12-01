@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
@@ -299,5 +300,59 @@ func TestTableRestoreJobCanBeCancelledWhileRunning(t *testing.T) {
 	}
 	if got := h.recordData(id)[alpha.ID]; got != "b" {
 		t.Fatalf("a cancelled restore changed the record to %v", got)
+	}
+}
+
+// TestTableRestoreToATimeRestoresTheSharedPoint is the acceptance shape of the
+// table restore: ten records go back to one common instant of their history, and
+// the subscribers get a single summary for the ten rows.
+func TestTableRestoreToATimeRestoresTheSharedPoint(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	_, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+
+	// The common point is the instant the ten records were created; the updates
+	// that follow it are what the replay undoes.
+	start := h.clock.Now()
+	ids := make([]string, 0, 10)
+	for index := 0; index < 10; index++ {
+		created := h.mustCreate(tableID, map[string]any{
+			title.ID: "t" + string(rune('a'+index)), alpha.ID: "a" + string(rune('a'+index)),
+		}, tenant, owner)
+		ids = append(ids, created.str("id"))
+	}
+	h.clock.Set(start.Add(time.Minute))
+	for index, id := range ids {
+		if res := h.patch("/v1/tables/"+tableID+"/records/"+id,
+			map[string]any{"data": map[string]any{alpha.ID: "b" + string(rune('a'+index))}, "version": 1}, tenant, owner); res.status != http.StatusOK {
+			t.Fatalf("update status = %d body %s", res.status, res.raw)
+		}
+	}
+	target := start
+	h.clock.Set(start.Add(2 * time.Minute))
+	h.publisher.reset()
+
+	queued := h.post("/v1/tables/"+tableID+"/history:restore",
+		map[string]any{"to_time": target.Format(time.RFC3339)}, tenant, owner)
+	if queued.status != http.StatusAccepted {
+		t.Fatalf("submit status = %d body %s", queued.status, queued.raw)
+	}
+	h.startJobs()
+	job := h.waitJob(queued.str("id"), tenant, owner, func(res apiResponse) bool { return res.str("status") == "succeeded" })
+	if got := job.number("progress"); got != 100 {
+		t.Fatalf("job progress = %d, want 100: %s", got, job.raw)
+	}
+	for index, id := range ids {
+		want := "a" + string(rune('a'+index))
+		if got := h.recordData(id)[alpha.ID]; got != want {
+			t.Fatalf("record %d restored %v, want %q", index, got, want)
+		}
+	}
+	summaries := h.publisher.summaryList()
+	if len(summaries) != 1 || summaries[0].RecordsChanged != 10 {
+		t.Fatalf("summary frames = %+v, want one frame for ten records", summaries)
 	}
 }
