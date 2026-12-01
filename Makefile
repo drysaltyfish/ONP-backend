@@ -17,7 +17,7 @@ history:
 conventions:
 	$(PYTHON) scripts/check_conventions.py
 
-milestone-check: spec harness conventions history vet
+milestone-check: spec harness conventions history fmt-check mod-check vet
 
 fmt:
 	go fmt ./...
@@ -50,7 +50,7 @@ perf:
 cover:
 	go tool cover -func=coverage.out | tail -1
 
-ci: spec harness conventions vet test-race
+ci: spec harness conventions fmt-check mod-check vet test-race
 
 image:
 	docker build -t onp-backend:dev .
