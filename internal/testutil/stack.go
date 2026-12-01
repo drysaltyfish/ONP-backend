@@ -141,7 +141,6 @@ func newStack(tb testing.TB, opts StackOptions) *Stack {
 	}
 	tb.Cleanup(func() {
 		stack.Server.Close()
-		runtime.Audit.Close()
 		runtime.Close()
 		cancel()
 	})
