@@ -1972,6 +1972,25 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
         '410': { description: 产物已过期 }
+  /jobs/{job_id}:
+    parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [io]
+      summary: 任务详情
+      x-milestone: true
+      x-pagination: none
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 任务详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '404': { description: 任务不存在（job.not_found） }
   /jobs/{job_id}/cancel:
     parameters:
       - name: job_id
@@ -1980,12 +1999,69 @@ paths:
         schema: { type: string }
     post:
       tags: [io]
-      summary: 取消任务
-      x-milestone: false
-      x-reason: M2 · F-IOF-006
+      summary: 取消任务（待执行立即取消；运行中协作式取消）
+      description: |
+        待执行任务立即置为 cancelled。运行中任务只登记取消请求（phase=cancelling），
+        由 worker 在检查点退出并回滚自己的事务后才置为 cancelled，因此不会出现
+        「状态已取消但数据已提交」。已终态任务返回 409 job.not_cancellable。
+      x-milestone: true
       x-pagination: none
+      security: [{ bearerAuth: [] }]
       responses:
-        '202': { description: 已请求取消 }
+        '200':
+          description: 取消后的任务
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '404': { description: 任务不存在（job.not_found） }
+        '409': { description: 已终态（job.not_cancellable） }
+  /jobs/{job_id}/retry:
+    parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [io]
+      summary: 失败任务重试（新 attempt，原任务保留）
+      description: |
+        只允许 failed 且 attempt < max_attempts 的任务。重试生成一个新的任务记录，
+        attempt 在下次执行时递增；原任务记录不被改写，历史可追溯。
+      x-milestone: true
+      x-pagination: none
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 新 attempt 的任务
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '404': { description: 任务不存在（job.not_found） }
+        '409': { description: attempt 达上限或状态不允许（job.not_retryable） }
+  /artifacts/{artifact_id}/content:
+    parameters:
+      - name: artifact_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [io]
+      summary: 下载任务产物（流式）
+      description: |
+        流式返回产物字节（非 JSON 端点）。只按 ID 查找，路径与租户/归属校验在
+        写出第一个字节之前完成；超过 7 天返回 410 artifact.expired，跨租户与未知
+        ID 一律 404 artifact.not_found。
+      x-milestone: true
+      x-pagination: none
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: 产物字节流
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404': { description: 产物不存在/跨租户（artifact.not_found） }
+        '410': { description: 产物已过期（artifact.expired） }
   /public/forms/{form_id}:
     parameters:
       - name: form_id
@@ -3880,12 +3956,29 @@ components:
         created_at: { type: string, format: date-time }
     Job:
       type: object
+      required: [id, type, status, progress, attempt, max_attempts, created_at, expires_at]
       properties:
         id: { type: string }
-        type: { type: string, enum: [import, export, backup, diagnostics] }
-        status: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
+        type: { type: string, enum: [import, export, audit_export, table_restore, search_reindex] }
+        status: { type: string, enum: [pending, running, succeeded, failed, cancelled, expired] }
         progress: { type: integer, minimum: 0, maximum: 100 }
-        error: { type: string, nullable: true }
+        phase: { type: string }
+        attempt: { type: integer, minimum: 0 }
+        max_attempts: { type: integer, minimum: 1 }
+        error:
+          type: object
+          nullable: true
+          properties:
+            code: { type: string }
+            message: { type: string }
+        result:
+          type: object
+          nullable: true
+          additionalProperties: true
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date-time }
         download_url: { type: string, nullable: true }
     FormSubmission:
       type: object
