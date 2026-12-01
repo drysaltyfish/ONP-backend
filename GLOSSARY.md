@@ -206,3 +206,8 @@ _Avoid_: 心跳、在线列表、光标同步
 代码标识：`records.BroadcastSuppressed`（落库为 `operations.broadcast_status`）。
 _Avoid_: 静默写入、不广播、批量跳过
 
+**行谓词语义（Row Predicate Semantics）**：
+一条存储的行谓词在「字段类型 × 算子 × 比较值」上「是否接受、如何判定、比较值如何规范化」的唯一答案。读路径把它编译成 SQL、写路径在进程内求值，两边是同一张语义表的两个 adapter，新增算子只改语义表与字段类型声明；谓词无法求值时两条路径都按「无行命中」处理，绝不放宽。零值表示「不设限」而不是「全放行」，消费点用 `Restricts()` 显式区分。
+代码标识：`records.RowPredicate`、`records.Resolve`、`records.NormalizeOperand`、`records.MatchCell`（进程内 adapter）、`query.compileLeaf`（SQL adapter）、`query.GroupableType`（分组白名单唯一来源）。
+_Avoid_: 过滤器实现两份、进程内谓词副本、全放行零值
+
