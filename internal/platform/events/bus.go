@@ -80,7 +80,6 @@ type kindQueue struct {
 	lastLag time.Duration
 	maxLag  time.Duration
 	wake    chan struct{}
-	started bool
 }
 
 func newKindQueue(kind string, depth int) *kindQueue {
