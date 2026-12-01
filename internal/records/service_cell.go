@@ -2,13 +2,11 @@ package records
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
-	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
-	"github.com/jackc/pgx/v5"
 )
 
 // ApplyCell is the single cell-write entry ticket 10 reuses. Strict mode
@@ -38,7 +36,7 @@ func (s *Service) ApplyCell(ctx context.Context, req ApplyCellRequest) (ApplyCel
 	if req.ClientOpID != "" {
 		previous, found, err := operationByClientOp(ctx, s.pool, req.TableID, sub.UserID, req.ClientOpID)
 		if err != nil {
-			return ApplyCellResult{}, errs.Internal(err)
+			return ApplyCellResult{}, err
 		}
 		if found {
 			return cellResultOf(previous), nil
@@ -81,12 +79,10 @@ func (sess *writeSession) applyCell(ctx context.Context, req ApplyCellRequest, m
 	if _, ok := sess.writable[req.FieldID]; !ok {
 		return ApplyCellResult{}, errFieldForbidden([]string{req.FieldID})
 	}
-	record, err := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, req.RecordID, false)
+	row, rowErr := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, req.RecordID, false)
+	record, err := db.One("record", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ApplyCellResult{}, errNotFound("record")
-		}
-		return ApplyCellResult{}, errs.Internal(err)
+		return ApplyCellResult{}, err
 	}
 	if mode == CellStrict && record.Version != req.BaseVersion {
 		return ApplyCellResult{}, errVersionConflict(req.BaseVersion, record.Version, recordSummary(record))
@@ -146,7 +142,7 @@ func (sess *writeSession) applyCell(ctx context.Context, req ApplyCellRequest, m
 	record.UpdatedBy = &actor
 	sess.injectUpdateValues(record.Data)
 	if err := updateRecordRow(ctx, sess.tx, record); err != nil {
-		return ApplyCellResult{}, errs.Internal(err)
+		return ApplyCellResult{}, err
 	}
 	overwritten := mode == CellLWW && req.BaseVersion != oldVersion &&
 		!valuesEqual(sess.s.registry, field, previous, value)
@@ -185,12 +181,10 @@ func (s *Service) FieldValueAtVersion(ctx context.Context, tableID, recordID, fi
 	if err != nil {
 		return FieldValue{}, err
 	}
-	record, err := recordByID(ctx, s.pool, sub.TenantID, tableID, recordID, true)
+	row, rowErr := recordByID(ctx, s.pool, sub.TenantID, tableID, recordID, true)
+	record, err := db.One("record", row, rowErr)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return FieldValue{}, errNotFound("record")
-		}
-		return FieldValue{}, errs.Internal(err)
+		return FieldValue{}, err
 	}
 	result := FieldValue{RecordID: recordID, FieldID: fieldID, Version: version}
 	if version < 1 || version > record.Version {
@@ -203,7 +197,7 @@ func (s *Service) FieldValueAtVersion(ctx context.Context, tableID, recordID, fi
 	}
 	op, found, err := latestFieldOperation(ctx, s.pool, tableID, recordID, fieldID, version)
 	if err != nil {
-		return FieldValue{}, errs.Internal(err)
+		return FieldValue{}, err
 	}
 	if found {
 		result.Value = op.After

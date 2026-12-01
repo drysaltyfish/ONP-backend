@@ -157,7 +157,7 @@ func (s *Service) completeIdempotency(ctx context.Context, tx pgx.Tx, status int
 		return errs.Internal(err)
 	}
 	if err := idempotency.CompleteInTx(ctx, tx, status, body); err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	return nil
 }

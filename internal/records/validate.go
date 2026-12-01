@@ -125,9 +125,10 @@ func (n *normalizer) checkUsers(ctx context.Context, q db.Querier, tenantID stri
 	for _, ids := range userValues {
 		all = append(all, ids...)
 	}
-	missing, err := missingTenantUsers(ctx, q, tenantID, all)
+	listed, listErr := missingTenantUsers(ctx, q, tenantID, all)
+	missing, err := db.One("user", listed, listErr)
 	if err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	if len(missing) == 0 {
 		return nil
