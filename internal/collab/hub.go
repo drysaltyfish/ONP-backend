@@ -543,7 +543,18 @@ func (s *Service) flushGap(tableID string) {
 		_ = s.deliverLocked(h, h.next, data)
 		h.next++
 	}
-	s.stopTimerLocked(h)
+	// The timer that called this function has fired and cannot fire again: it
+	// has to be cleared here. If the sequence is still missing an operation, a
+	// new timer keeps the buffered tail deliverable — without it the next submit
+	// would find a non-nil (dead) timer and never arm another one, so one lost
+	// broadcast would stall the table for the rest of the connection.
+	if h.timer != nil {
+		h.timer.Stop()
+		h.timer = nil
+	}
+	if len(h.pending) > 0 && len(h.subs) > 0 {
+		h.timer = time.AfterFunc(s.gapFlush, func() { s.flushGap(tableID) })
+	}
 }
 
 // deliverLocked queues one encoded operation frame for every subscriber.

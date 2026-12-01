@@ -15,9 +15,10 @@ import (
 // arbitrate → records.ApplyCell (one transaction) → broadcast by sequence.
 //
 // The arbitration here is only the collaboration policy (last-write-wins for
-// non-mergeable types, paragraph merge for text); validation, uniqueness, row
-// scope, the version, the sequence, the operation row and the audit entry are
-// all records.ApplyCell's, which is why the channel has no SQL write path.
+// non-mergeable types, the document of a text cell for character-level
+// updates); validation, uniqueness, row scope, the version, the sequence, the
+// operation row and the audit entry are all records.ApplyCell's, which is why
+// the channel has no SQL write path.
 func (s *session) handleOp(in opFrame) {
 	opID := in.ID
 	if in.RecordID == "" || in.FieldID == "" {
@@ -47,23 +48,35 @@ func (s *session) handleOp(in opFrame) {
 		}
 	}
 
-	// The read scope is advisory here: it provides the field definition and the
-	// current value for the merge. A caller allowed to write a cell but not to
-	// read it must still be able to write (ApplyCell decides), and the merge
-	// then degrades to last-write-wins instead of failing the operation.
+	// The field definition and the current value are the two inputs of every
+	// arbitration rule. The read scope authorizes record:read, which a write-only
+	// caller does not hold; the field type is still resolved from the table
+	// schema below, because a text cell that cannot be read cannot be merged.
+	scope, scopeErr := s.svc.record.ReadScope(s.ctx, s.tableID)
 	var (
 		record     records.Record
 		recordErr  error
 		field      data.Field
 		fieldKnown bool
 	)
-	if scope, err := s.svc.record.ReadScope(s.ctx, s.tableID); err == nil {
-		record, recordErr = s.svc.record.GetRecordInScope(s.ctx, scope, in.RecordID)
+	if scopeErr == nil {
 		field, fieldKnown = fieldOf(scope.Fields, in.FieldID)
+		record, recordErr = s.svc.record.GetRecordInScope(s.ctx, scope, in.RecordID)
 	} else {
-		recordErr = err
+		recordErr = scopeErr
 	}
-
+	isText, err := s.svc.textCell(s.ctx, s.tableID, in.FieldID, field, fieldKnown)
+	if err != nil {
+		s.sendOpError(opID, err)
+		return
+	}
+	if isText && recordErr != nil {
+		// A text cell whose current value cannot be read cannot be merged:
+		// writing the client's value would silently replace a paragraph with it.
+		// The binary member already refuses that way; the value member follows.
+		s.sendOpError(opID, recordErr)
+		return
+	}
 	if recordErr == nil && baseVersion > record.Version {
 		// The client claims to have read a version the server has never
 		// produced: no arbitration rule can apply.
@@ -75,19 +88,12 @@ func (s *session) handleOp(in opFrame) {
 		return
 	}
 	if len(in.TextUpdate) > 0 {
-		if recordErr != nil {
-			// A document cannot be merged into a record this caller cannot
-			// read: the update carries positions that only the current value
-			// can resolve. The write path's answer (record deleted, row
-			// predicate, permission) is the right one.
-			s.sendOpError(opID, recordErr)
-			return
-		}
-		if fieldKnown && field.Type == fieldtype.Text {
-			// A character-level update: the document of this cell arbitrates,
-			// not the paragraph merge. The write, the version, the sequence and
-			// the audit entry are still records.ApplyCell's.
-			s.handleTextOp(in, record, field, baseVersion)
+		if isText {
+			// A character-level update: the document of the cell arbitrates, not
+			// the paragraph merge. The module re-reads the record under the
+			// lock of that document, so the value it judges against is the value
+			// it writes back from.
+			s.handleTextOp(in, baseVersion)
 			return
 		}
 		if in.Value == nil {
@@ -98,25 +104,27 @@ func (s *session) handleOp(in opFrame) {
 		// A non-text field ignores the binary member and keeps last-write-wins.
 	}
 	value := in.Value
-	var report *mergeReport
-	if recordErr == nil && fieldKnown && field.Type == fieldtype.Text {
+	var report *MergeReport
+	if isText {
 		value, report = s.svc.mergeText(s.ctx, record, field, baseVersion, in.Value)
 	}
-
-	ctx := s.ctx
-	if report != nil {
-		ctx = withMergeReport(ctx, report)
+	hints := records.BroadcastHints{}
+	if isText {
+		hints = records.BroadcastHints{TextRecordID: record.ID, TextFieldID: field.ID}
+		if report != nil {
+			hints.MergeReport = report
+		}
 	}
-	ctx, trace := withOpTrace(ctx)
-	if _, err := s.svc.record.ApplyCell(ctx, records.ApplyCellRequest{
+	cell, err := s.svc.record.ApplyCell(s.ctx, records.ApplyCellRequest{
 		TableID: s.tableID, RecordID: in.RecordID, FieldID: in.FieldID,
 		BaseVersion: baseVersion, Value: value, ActorID: s.userID,
-		ClientOpID: opID, Mode: records.CellLWW,
-	}); err != nil {
+		ClientOpID: opID, Mode: records.CellLWW, Broadcast: hints,
+	})
+	if err != nil {
 		s.sendOpError(opID, err)
 		return
 	}
-	if recordErr == nil && fieldKnown && field.Type == fieldtype.Text {
+	if isText {
 		// A paragraph-merged text write did not come from the document of the
 		// cell, so that document can no longer claim to be the baseline of the
 		// stored text: forget it. The next text op reseeds from the value.
@@ -133,17 +141,50 @@ func (s *session) handleOp(in opFrame) {
 	// initiator is a subscriber too). When it did not — a concurrent duplicate
 	// was deduplicated by the write path, or the broadcast failed — answer
 	// directly so the client always gets its confirmation.
-	if !trace.published {
-		stored, found, err := s.svc.store.lookupClientOp(s.ctx, s.tableID, s.userID, opID)
-		if err == nil && found {
-			s.enqueue(duplicateFrameOf(stored))
-			return
-		}
-		if opID != "" {
-			s.sendError("internal.error", "the operation was committed but not confirmed", opID, nil)
-			return
-		}
+	s.confirmUnpublished(opID, cell.Seq)
+}
+
+// confirmUnpublished answers an operation the broadcast did not deliver to this
+// connection: the write is committed but the initiator would otherwise wait for
+// a frame that is not coming. lastSeq is the last sequence this connection
+// received, so no value has to travel through the write context to tell the two
+// cases apart.
+func (s *session) confirmUnpublished(opID string, seq int64) {
+	if seq > 0 && s.lastSeq.Load() >= seq {
+		return
 	}
+	stored, found, err := s.svc.store.lookupClientOp(s.ctx, s.tableID, s.userID, opID)
+	if err == nil && found {
+		s.enqueue(duplicateFrameOf(stored))
+		return
+	}
+	if opID != "" {
+		s.sendError("internal.error", "the operation was committed but not confirmed", opID, nil)
+	}
+}
+
+// textCell reports whether one field of a table is a text field. The read scope
+// answers it when it resolved; otherwise the definition comes from the table
+// schema, because the read scope authorizes record:read, which a write-only
+// caller does not hold. An unknown field is not a text field here: the write
+// path answers that with its own field error.
+func (s *Service) textCell(ctx context.Context, tableID, fieldID string, field data.Field, fieldKnown bool) (bool, error) {
+	if fieldKnown {
+		return field.Type == fieldtype.Text, nil
+	}
+	table, err := s.data.GetTable(ctx, tableID)
+	if err != nil {
+		return false, err
+	}
+	fields, err := s.data.FieldsForTable(ctx, s.pool, table.ID)
+	if err != nil {
+		return false, err
+	}
+	found, ok := fieldOf(fields, fieldID)
+	if !ok {
+		return false, nil
+	}
+	return found.Type == fieldtype.Text, nil
 }
 
 // fieldOf finds one field definition in a read scope.
@@ -185,13 +226,13 @@ func (s *session) sendOpError(opID string, err error) {
 	s.sendError(typed.Code, typed.Message, opID, typed.Details)
 }
 
-// mergeText arbitrates one text cell write. It returns the value to write and
-// the report to hand back to the initiator.
+// mergeText arbitrates one whole-value text cell write. It returns the value to
+// write and the report to hand back to the initiator.
 //
 // The report is nil when there is nothing to merge (a clear, a missing field or
 // a non-text field): the write then goes to ApplyCell unchanged and the
 // arbitration is plain last-write-wins.
-func (s *Service) mergeText(ctx context.Context, record records.Record, field data.Field, baseVersion int64, clientValue any) (any, *mergeReport) {
+func (s *Service) mergeText(ctx context.Context, record records.Record, field data.Field, baseVersion int64, clientValue any) (any, *MergeReport) {
 	if clientValue == nil {
 		// Clearing a cell is explicit: it wins, no merge.
 		return nil, nil
@@ -229,12 +270,12 @@ func (s *Service) mergeText(ctx context.Context, record records.Record, field da
 	merged, conflicts := merge3(baseText, currentText, clientText)
 	if conflicts == nil {
 		// The wire contract says conflicts is always an array.
-		conflicts = []mergeConflict{}
+		conflicts = []MergeConflict{}
 	}
-	return merged, &mergeReport{Conflicts: conflicts, ConflictCount: len(conflicts)}
+	return merged, &MergeReport{Conflicts: conflicts, ConflictCount: len(conflicts)}
 }
 
 // degradedMerge reports why a text write fell back to last-write-wins.
-func degradedMerge(reason string) *mergeReport {
-	return &mergeReport{Conflicts: []mergeConflict{}, Degraded: true, DegradedReason: reason}
+func degradedMerge(reason string) *MergeReport {
+	return &MergeReport{Conflicts: []MergeConflict{}, Degraded: true, DegradedReason: reason}
 }
