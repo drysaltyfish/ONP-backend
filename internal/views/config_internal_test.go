@@ -6,6 +6,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
 )
 
@@ -205,21 +206,44 @@ func TestEffectiveReadBuildsTheMaskAndWarnings(t *testing.T) {
 	}
 }
 
-// TestVisibleTo pins the personal visibility rule.
+// TestVisibleTo pins the personal and restricted visibility rules.
 func TestVisibleTo(t *testing.T) {
 	creator := "user-1"
 	personal := View{Visibility: VisibilityPersonal, CreatedBy: &creator}
-	if !visibleTo(personal, "user-1") {
+	if !visibleTo(personal, nil, policy.Subject{UserID: "user-1"}) {
 		t.Fatalf("the creator must see its personal view")
 	}
-	if visibleTo(personal, "user-2") {
+	if visibleTo(personal, nil, policy.Subject{UserID: "user-2"}) {
 		t.Fatalf("a personal view must not be visible to another user")
 	}
-	if visibleTo(View{Visibility: VisibilityPersonal}, "user-2") {
+	if visibleTo(View{Visibility: VisibilityPersonal}, nil, policy.Subject{UserID: "user-2"}) {
 		t.Fatalf("a personal view without a creator is visible to nobody")
 	}
-	if !visibleTo(View{Visibility: VisibilityPublic}, "user-2") {
+	if !visibleTo(View{Visibility: VisibilityPublic}, nil, policy.Subject{UserID: "user-2"}) {
 		t.Fatalf("a public view is visible to every reader")
+	}
+
+	// A restricted view is visible to its creator and to the users and groups of
+	// its whitelist, and a stored whitelist never widens a personal view.
+	restricted := View{Visibility: VisibilityRestricted, CreatedBy: &creator}
+	subjects := []Subject{{Type: SubjectUser, ID: "user-2"}, {Type: SubjectGroup, ID: "g1"}}
+	if !visibleTo(restricted, subjects, policy.Subject{UserID: "user-1"}) {
+		t.Fatalf("the creator must see its restricted view")
+	}
+	if !visibleTo(restricted, subjects, policy.Subject{UserID: "user-2"}) {
+		t.Fatalf("a whitelisted user must see the restricted view")
+	}
+	if !visibleTo(restricted, subjects, policy.Subject{UserID: "user-3", GroupIDs: []string{"g1"}}) {
+		t.Fatalf("a member of a whitelisted group must see the restricted view")
+	}
+	if visibleTo(restricted, subjects, policy.Subject{UserID: "user-3"}) {
+		t.Fatalf("a user outside the whitelist must not see the restricted view")
+	}
+	if visibleTo(restricted, nil, policy.Subject{UserID: "user-3"}) {
+		t.Fatalf("a restricted view without subjects is visible to its creator only")
+	}
+	if visibleTo(personal, subjects, policy.Subject{UserID: "user-2"}) {
+		t.Fatalf("a stored whitelist must not widen a personal view")
 	}
 }
 
