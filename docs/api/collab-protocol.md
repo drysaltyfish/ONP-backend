@@ -47,7 +47,8 @@ Upgrade: websocket
 
 | type | 载荷 | 说明 |
 |---|---|---|
-| `op` | `{id?, record_id, field_id, base_version, value}` | 单元格写入意图；`id` 存在时同表同操作者只生效一次 |
+| `op` | `{id?, record_id, field_id, base_version, value?, text_update?}` | 单元格写入意图；`id` 存在时同表同操作者只生效一次。文本字段带 `text_update`（base64 Yjs V1 update）时按字符级 CRDT 合并，`value` 只在降级时用作段落级合并的输入 |
+| `text_state` | `{record_id, field_id, state_vector?}` | 文本补齐：`state_vector` 是客户端已有状态（base64），缺省表示要全量 |
 | `resume` | `{since}` | 断线补齐：`since` 是最后收到的序号 |
 | `presence` | `{state}` | `active` 或 `away`；瞬时状态，不落库 |
 | `cursor` | `{record_id, field_id, offset}` | 光标；瞬时状态，按连接与单元格节流 |
@@ -57,7 +58,7 @@ Upgrade: websocket
 | type | 载荷 | 说明 |
 |---|---|---|
 | `hello` | `{table_id, seq, session_id, heartbeat_seconds, resume_max_ops}` | 建连确认 |
-| `op_applied` | `{seq, record_id, field_id, value, previous_value, overwritten, version, actor_id, op_id?, merge_report?}` | 写入生效并已广播（含发起者） |
+| `op_applied` | `{seq, record_id, field_id, value, previous_value, overwritten, version, actor_id, op_id?, merge_report?, text_update?}` | 写入生效并已广播（含发起者）；`text_update` 是文本写入的增量（base64），其它客户端据此更新本地文档 |
 | `record_deleted` | `{seq, record_id, version, actor_id}` | 记录被删除 |
 | `record_restored` | `{seq, record_id, version, actor_id}` | 记录被恢复 |
 | `conflict` | `{record_id, field_id, reason, current_version, current_value}` | 无法裁决：`reason` 为 `record_deleted` 或 `base_version_ahead` |
@@ -65,6 +66,8 @@ Upgrade: websocket
 | `ops` | `{ops[], has_more}` | `resume` 的增量分块，每块 ≤ 500 条 |
 | `snapshot_required` | `{since, oldest_seq}` | 增量已超出保留窗口，随后发送分块快照 |
 | `snapshot` | `{records[], seq, chunk, total_chunks}` | 分块快照，`seq` 是快照基线 |
+| `text_update` | `{record_id, field_id, update, state_vector, seq, version, warnings?}` | `text_state` 的增量答复；空的 `update` 表示已是最新 |
+| `text_snapshot` | `{record_id, field_id, update, state_vector, seq, version, warnings?}` | `text_state` 的全量答复，客户端应以它**替换**本地文档 |
 | `presence` | `{users[{user_id, state}], at}` | 在线状态聚合，仅在变化时广播 |
 | `cursor` | `{user_id, record_id, field_id, offset}` | 其它用户的光标 |
 
@@ -77,11 +80,18 @@ Upgrade: websocket
   裁决 → `records.ApplyCell`（单事务写值/版本/序号/操作/审计）→ 按序号广播。协同不另建 SQL 写路径。
 - 不可合并类型后写胜（ADR-0002）：`op_applied.overwritten=true` 时 `previous_value` 是被覆盖的值，
   该值同时写入审计（`record.update` 的 `before_summary.previous_value`）。
-- 文本字段做段落级三段合并：以 `base_version` 的值为基线、服务端当前值为另一方、客户端新值应用，
-  未冲突段落取客户端改动，同一段落双方都改时保留服务端值并计入 `merge_report.conflicts`。合并结果作为
-  **一次**单元格写入，版本只加一。`base_version` 落后于服务端当前版本不算降级——那正是三段合并要处理的
-  并发；只有基线不可得（历史被清理、字段不可读、记录已删除、值不是文本）或 `base_version` 超前时才降级为
-  后写胜，并在 `merge_report.degraded` 与 `degraded_reason` 中说明。
+- 文本字段的合并分两条路径：
+  - **字符级 CRDT**（推荐）：`op` 带 `text_update`。服务端把它应用进该单元格的 Yjs 文档，渲染成文本后
+    以一次普通 `cell_write` 写回，再把该增量按序号广播。并发插入/删除任意位置都收敛，不静默丢输入。
+    文档粒度是单元格（每个 `(table, record, field)` 一个文档），详见 `docs/crdt.md`。
+  - **段落级三段合并**（仅降级/旧客户端）：`op` 只带 `value` 时，以 `base_version` 的值为基线、服务端
+    当前值为另一方、客户端新值应用，未冲突段落取客户端改动，同一段落双方都改时保留服务端值并计入
+    `merge_report.conflicts`。合并结果作为**一次**单元格写入，版本只加一。`base_version` 落后于服务端
+    当前版本不算降级——那正是合并要处理的并发；只有基线不可得（历史被清理、字段不可读、记录已删除、
+    值不是文本）或 `base_version` 超前时才降级为后写胜，并在 `merge_report.degraded` 与
+    `degraded_reason` 中说明。
+- 一次文本写入结果只产生一个版本号与一个序号，两条路径都一样。文本写成功后，该单元格的旧字符历史
+  不再作为新值的基线（段落级写会直接丢弃它），下一条 `text_update` 从渲染后的值重新播种。
 
 ```json
 {"type":"op_applied","seq":13,"record_id":"01J...","field_id":"01J...","value":"a\nb",
@@ -99,6 +109,49 @@ Upgrade: websocket
 - 协议级错误才断开：消息超过 `collab.message_bytes`（1009 `message too big`）、入站速率超过
   `collab.inbound_per_second`（1008 `policy violation`）、发送队列超限（1013 `try again later` +
   `error{collab.backpressure}`）。
+
+## 字符级文本合并（CRDT）
+
+文本单元格的事实源是 Yjs 文档（`text_crdt` + `text_crdt_updates`），`records.data` 里的文本是渲染快照。
+帧里所有 update / state_vector 都是 **base64** 编码的 Yjs V1 二进制，因此可与非 Go 客户端（yjs、yrs）
+互通。
+
+写入：
+
+```json
+{"type":"op","id":"c1","record_id":"01J...","field_id":"01J...","base_version":7,
+ "text_update":"AQGVsbG8A"}
+```
+
+- 服务端对同一单元格的文本 op 串行处理（进程内文档锁），客户端不必自己保证顺序；`op.id` 仍是幂等键。
+- 权限、行谓词、必填/类型/唯一/长度校验、记录软删校验、版本、序号、`operations` 与审计都走同一条
+  `records.ApplyCell`：被拒绝时不会留下只存在于文档里的字符。
+- 写成功后按序号广播 `op_applied`，其中 `value` 是渲染后的文本、`text_update` 是本次增量：
+
+```json
+{"type":"op_applied","seq":14,"record_id":"01J...","field_id":"01J...","value":"hello world",
+ "previous_value":"hello","overwritten":false,"version":8,"actor_id":"01J...","op_id":"c1",
+ "merge_report":{"conflict_count":0,"conflicts":[]},"text_update":"AQGVsbG8gd29ybGQA"}
+```
+
+- 其它在线客户端应把 `text_update` 应用进本地 Yjs 文档；只理解 `value` 的客户端仍能正确显示。
+
+补齐（断线重连）：
+
+```json
+{"type":"text_state","record_id":"01J...","field_id":"01J...","state_vector":"AQGVsbG8A"}
+```
+
+- 服务端回 `text_update`（只含该状态向量之后的部分；`update` 为空表示已是最新）或 `text_snapshot`
+  （完整文档）。`text_snapshot` 的语义是**替换**本地文档，不是 merge。
+- 取全量的条件：没有带 `state_vector`；服务端不得不重建该文档（丢基线、状态损坏、与 `records.data`
+  分歧）；或增量超过 512 KiB（落后过多）。
+- `text_state` 需要记录可读且字段可读；它只在首次播种时写 `text_crdt` 基线，不产生 `operations`、
+  不推进表序号。记录级 `resume`/`snapshot` 与文本补齐互不替代：前者对齐记录值，后者对齐字符历史。
+
+降级：文档不可用时写入仍成功，`merge_report` 带 `degraded=true`、`degraded_reason`（`snapshot_missing`、
+`state_corrupt`、`state_diverged`、`baseline_unavailable`）与 `warnings`，并写一条来源为
+`collab.text_crdt` 的告警。同时带了 `value` 的 op 会回落到段落级合并，保住这次写入。详见 `docs/crdt.md`。
 
 ## 序号、补齐与快照
 
@@ -161,6 +214,9 @@ Upgrade: websocket
 ## 已知限制
 
 - 单实例广播：多实例部署时跨实例不实时，需后续替换广播实现（Redis/NATS）。
-- `merge_report` 不落库，重复投递的响应里没有它（首次结果的值、版本与序号仍可重放）。
+- `merge_report` 不落库，重复投递的响应里没有它（首次结果的值、版本与序号仍可重放）；
+  重复投递的 `op_applied` 也不再带 `text_update`（增量已按序号落账，重投不会重复追加）。
 - 字段与表结构变更不做实时广播，客户端重连或重新拉取元数据后生效。
-- 文本合并是段落级（M1）；字符级 CRDT 留到 M2，只替换合并实现，不改协议与数据模型。
+- 字符级文本合并只对 `text` 字段生效；其他文本类字段仍走段落级合并或后写胜。
+- 文本文档锁是进程内的（与广播同一约束）：多实例部署时同一单元格的两个 op 必须落在同一实例，
+  否则会互相覆盖。
