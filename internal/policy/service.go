@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -202,7 +203,7 @@ func (s *Service) SeedSystemRoles(ctx context.Context, tx pgx.Tx, tenantID, appI
 func (s *Service) EnsureOwnerBinding(ctx context.Context, tx pgx.Tx, tenantID, appID, userID string) (RoleBinding, error) {
 	role, err := s.store.RoleByName(ctx, tx, tenantID, appID, SystemRoleName(SystemOwner))
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return RoleBinding{}, errNotFound("owner role")
 		}
 		return RoleBinding{}, errs.Internal(err)
@@ -334,7 +335,7 @@ func (s *Service) GetRole(ctx context.Context, appID, roleID string) (Role, erro
 	}
 	role, err := s.store.Role(ctx, s.pool, sub.TenantID, appID, roleID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Role{}, errNotFound("role")
 		}
 		return Role{}, errs.Internal(err)
@@ -356,7 +357,7 @@ func (s *Service) UpdateRole(ctx context.Context, appID, roleID string, patch Ro
 	defer func() { _ = tx.Rollback(ctx) }()
 	role, err := s.store.RoleForUpdate(ctx, tx, sub.TenantID, appID, roleID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Role{}, errNotFound("role")
 		}
 		return Role{}, errs.Internal(err)
@@ -436,7 +437,7 @@ func (s *Service) DeleteRole(ctx context.Context, appID, roleID string) error {
 	defer func() { _ = tx.Rollback(ctx) }()
 	role, err := s.store.RoleForUpdate(ctx, tx, sub.TenantID, appID, roleID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("role")
 		}
 		return errs.Internal(err)
@@ -498,7 +499,7 @@ func (s *Service) CreateBinding(ctx context.Context, appID string, req RoleBindi
 
 	role, err := s.store.Role(ctx, tx, sub.TenantID, appID, req.RoleID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return RoleBinding{}, errNotFound("role")
 		}
 		return RoleBinding{}, errs.Internal(err)
@@ -569,7 +570,7 @@ func (s *Service) DeleteBinding(ctx context.Context, appID, bindingID string) er
 	defer func() { _ = tx.Rollback(ctx) }()
 	binding, err := s.store.Binding(ctx, tx, sub.TenantID, appID, bindingID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("role binding")
 		}
 		return errs.Internal(err)
