@@ -65,7 +65,7 @@ const (
 	// Refactor ticket 29 merged the two bare jobs.Service assemblies (jobs_test and
 	// cancel_ownership_test) into one harness helper, so the measured count is 30
 	// and the baseline is back at the measured value instead of above it.
-	ctorExemptBaseline = 30
+	ctorExemptBaseline = 29
 )
 
 // serviceConstructors are the packages whose New() assembles a slice.
