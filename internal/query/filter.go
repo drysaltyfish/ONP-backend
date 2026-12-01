@@ -26,6 +26,14 @@ type catalog struct {
 	byID     map[string]data.Field
 	readable map[string]struct{}
 	registry *fieldtype.Registry
+	// tableID and tenantID identify the table being read. The lookup filter
+	// compiler needs them to correlate the relation edges with the source row.
+	tableID  string
+	tenantID string
+	// lookups holds the resolved target of each lookup field the filter or the
+	// row predicate references. A missing entry means the target could not be
+	// observed, so the value is null for every row.
+	lookups map[string]lookupTarget
 }
 
 func newCatalog(fields []data.Field) *catalog {
@@ -213,6 +221,11 @@ func (cp *compiler) leaf(node map[string]any) (string, error) {
 		// An absent field and an unreadable field answer identically so the
 		// error cannot be used to probe which fields exist.
 		return "", errFieldForbidden([]string{rawField})
+	}
+	if field.Type == fieldtype.Lookup {
+		// A lookup has no stored cell: the comparison is compiled into an
+		// EXISTS over the relation edges and the target rows.
+		return cp.lookupLeaf(field, node)
 	}
 	op, _ := node["op"].(string)
 	if op == "" {
