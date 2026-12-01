@@ -73,16 +73,36 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Log
 	return s.issueSession(ctx, user, s.loginAttempt(user.TenantID, &user.ID, name, meta, true, now), meta, now)
 }
 
+// newTokens signs one access token and mints one refresh token. Both steps are
+// cryptographic, so their failures are always internal.
+func (s *Service) newTokens(user User, now time.Time) (access, raw, hash string, err error) {
+	access, _, err = s.signer.Sign(user.ID, user.TenantID, user.Scopes, user.AuthEpoch, now)
+	if err != nil {
+		return "", "", "", errs.Internal(err)
+	}
+	raw, hash, err = NewRefreshToken()
+	if err != nil {
+		return "", "", "", errs.Internal(err)
+	}
+	return access, raw, hash, nil
+}
+
+// hashPassword hashes one plaintext password. A bcrypt failure is an internal
+// error: it means the process could not hash, not that the password is wrong.
+func (s *Service) hashPassword(password string) (string, error) {
+	hash, err := s.hasher.Hash(password)
+	if err != nil {
+		return "", errs.Internal(err)
+	}
+	return hash, nil
+}
+
 // issuePair signs an access token and starts a new refresh family inside the
 // caller's transaction.
 func (s *Service) issuePair(ctx context.Context, q querier, user User, now time.Time) (TokenPair, error) {
-	access, _, err := s.signer.Sign(user.ID, user.TenantID, user.Scopes, user.AuthEpoch, now)
+	access, raw, hash, err := s.newTokens(user, now)
 	if err != nil {
-		return TokenPair{}, errs.Internal(err)
-	}
-	raw, hash, err := NewRefreshToken()
-	if err != nil {
-		return TokenPair{}, errs.Internal(err)
+		return TokenPair{}, err
 	}
 	familyID := s.ids.New()
 	if err := s.store.InsertRefreshToken(ctx, q, RefreshToken{
@@ -156,13 +176,9 @@ func (s *Service) Refresh(ctx context.Context, raw string) (TokenPair, error) {
 				return errTenantSuspended()
 			}
 		}
-		access, _, err := s.signer.Sign(user.ID, user.TenantID, user.Scopes, user.AuthEpoch, now)
+		access, rotatedRaw, rotatedHash, err := s.newTokens(user, now)
 		if err != nil {
-			return errs.Internal(err)
-		}
-		rotatedRaw, rotatedHash, err := NewRefreshToken()
-		if err != nil {
-			return errs.Internal(err)
+			return err
 		}
 		newID := s.ids.New()
 		if err := s.store.MarkRefreshUsed(ctx, tx, token.ID, newID, now); err != nil {
