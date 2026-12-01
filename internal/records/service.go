@@ -68,6 +68,9 @@ type Service struct {
 	publisher Publisher
 	// fieldValues is the late-bound database-backed value validator.
 	fieldValues FieldValueValidator
+	// relations is the late-bound relation maintenance of the edge-table field
+	// types (ticket 02).
+	relations RelationMaintainer
 }
 
 // SetPublisher installs the collaboration fan-out after composition. The

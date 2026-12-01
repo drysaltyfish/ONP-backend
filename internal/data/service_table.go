@@ -90,7 +90,7 @@ func (s *Service) createTableTx(ctx context.Context, tx pgx.Tx, app App, in Tabl
 		specs = append(specs, fieldSpec{Input: FieldInput{Name: system.Name, Type: system.Type}, System: true})
 	}
 	for _, input := range in.Fields {
-		if err := s.hooks.validateField(ctx, tx, table, input); err != nil {
+		if err := s.hooks.validateField(ctx, tx, table, nil, input); err != nil {
 			return Table{}, nil, err
 		}
 		specs = append(specs, fieldSpec{Input: input})
