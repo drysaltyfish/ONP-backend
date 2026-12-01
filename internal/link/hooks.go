@@ -10,6 +10,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -70,7 +71,7 @@ func validateRelationTarget(ctx context.Context, tx pgx.Tx, table data.Table, in
 	if !ok || strings.TrimSpace(target) == "" {
 		return errTargetProperty("target_table_id is required")
 	}
-	if !validID(target) {
+	if !idgen.Valid(target) {
 		return errTargetProperty("must be a data table id")
 	}
 	var tableDeleted, appDeleted *time.Time
