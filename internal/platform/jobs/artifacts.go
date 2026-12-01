@@ -203,10 +203,13 @@ func (s *Service) OpenArtifact(ctx context.Context, id string) (Artifact, io.Rea
 	return s.decorateArtifact(artifact), file, nil
 }
 
-// deleteArtifact removes the bytes and the row of one artifact. It is used when
-// a failed or cancelled attempt must not leave a downloadable output behind.
-func (s *Service) deleteArtifact(ctx context.Context, id string) error {
-	artifact, err := getArtifact(ctx, s.pool, tenantOf(ctx), id)
+// deleteArtifact removes the bytes and the row of one artifact of the given
+// tenant. It is used when a failed or cancelled attempt must not leave a
+// downloadable output behind. The tenant is a parameter, never read from ctx: a
+// worker carries no request identity, and asking for tenant "" used to turn the
+// delete into a silent 404 (the P1 this signature ends).
+func (s *Service) deleteArtifact(ctx context.Context, tenantID, id string) error {
+	artifact, err := getArtifact(ctx, s.pool, tenantID, id)
 	if err != nil {
 		if apiErr, ok := errs.As(err); ok && apiErr.Code == "artifact.not_found" {
 			return nil
