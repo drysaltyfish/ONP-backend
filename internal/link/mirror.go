@@ -46,10 +46,10 @@ func (h *MirrorHooks) FieldCreated(ctx context.Context, tx pgx.Tx, table data.Ta
 			Type: fieldtype.DuplexLink,
 			Property: map[string]any{
 				PropertyTargetTableID: table.ID,
-				PropertySymmetryOf:    field.ID,
+				propertySymmetryOf:    field.ID,
 			},
 		},
-		SourcePropertyKey: PropertySymmetryOf,
+		SourcePropertyKey: propertySymmetryOf,
 	}, nil
 }
 

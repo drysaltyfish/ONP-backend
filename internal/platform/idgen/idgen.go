@@ -36,6 +36,34 @@ func (g *ULID) New() string {
 	return ulid.MustNew(ulid.Now(), g.entropy).String()
 }
 
+// Valid reports whether value has the shape of a stored identifier: 26
+// characters of Crockford base32 that parse as a ULID. The generator owns the
+// format, so this is the single place that answers "is this an id"; every
+// entry point that receives an id from outside (a field property, a filter
+// value) calls it instead of copying the alphabet.
+//
+// It is a shape check, not an existence check: a well-formed id of nothing is
+// still valid here, and the caller's database lookup is what decides whether
+// the resource exists.
+func Valid(value string) bool {
+	if len(value) != 26 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= '0' && c <= '9' {
+			continue
+		}
+		// Crockford base32: I, L, O and U are not part of the alphabet.
+		if c >= 'A' && c <= 'Z' && c != 'I' && c != 'L' && c != 'O' && c != 'U' {
+			continue
+		}
+		return false
+	}
+	_, err := ulid.Parse(value)
+	return err == nil
+}
+
 // Fixed returns IDs from a sequence; the fallback is a stable prefix so
 // tests remain readable while still unique.
 type Fixed struct {
