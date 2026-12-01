@@ -38,9 +38,9 @@ curl -s -X POST http://127.0.0.1:8080/v1/auth/login \
 
 | 形态 | 资源 | 请求 | 响应 |
 |---|---|---|---|
-| offset | apps、tables、fields、users、groups、tenants、roles、role-bindings、comments、table history、imports、exports、notifications、jobs | `?offset=&limit=` | `items` + `total` |
+| offset | apps、tables、fields、users、groups、tenants、roles、role-bindings、comments、table history、imports、exports、notifications | `?offset=&limit=` | `items` + `total` |
 | both | records、records:query、view records、admin/audit、admin/alerts | `?offset=&limit=` 或 `?cursor=&limit=` | `items` + `total`/`next_cursor` |
-| none | 其余端点（含 `records:search`、`records:aggregate`、记录级 history、单资源 GET） | 仅 `limit`（若有） | 无翻页游标 |
+| none | 其余端点（含 `records:search`、`records:aggregate`、记录级 history、单资源 GET 如 `GET /jobs/{job_id}`） | 仅 `limit`（若有） | 无翻页游标 |
 
 分组视图（`config.group` 非空）只支持 offset：带 `cursor` 返回 422 `pagination.cursor_unsupported`。
 
