@@ -2,6 +2,7 @@ package io
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -181,7 +182,7 @@ func int64Of(value any) int64 {
 	return 0
 }
 
-// errInternal builds the internal failure whose message reaches the job error.
+// errInternal builds the internal failure whose cause reaches the job error.
 func errInternal(message string) *errs.Error {
-	return errs.New("internal.error", 500, message)
+	return errs.Internal(errors.New(message))
 }

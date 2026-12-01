@@ -27,40 +27,6 @@ func Evaluate(grants []Grant, sub Subject, res Resource, perm Permission) Decisi
 	return deny(CodePermDenied, "no role grants "+perm.String())
 }
 
-// CheckField answers the field-level question: the subject must hold the base
-// record action, and no granting role may explicitly deny the field.
-func CheckField(grants []Grant, sub Subject, res Resource, fieldID string, mode FieldMode) Decision {
-	if tenantMismatch(sub, res) {
-		return deny(CodePermDenied, "resource is outside the caller's tenant")
-	}
-	applicable := applicableGrants(grants, sub, res)
-	var base Permission
-	var allows func(Grant, string) bool
-	switch mode {
-	case FieldRead:
-		base = PermRecordRead
-		allows = readableField
-	case FieldWrite:
-		base = PermRecordUpdate
-		allows = writableField
-	default:
-		return deny(CodePermDenied, "unknown field mode")
-	}
-	baseGranted := false
-	for _, g := range applicable {
-		if fieldBaseGranted(g, mode) {
-			baseGranted = true
-			if allows(g, fieldID) {
-				return allow()
-			}
-		}
-	}
-	if !baseGranted {
-		return deny(CodePermDenied, "no role grants "+base.String())
-	}
-	return deny(CodeFieldForbidden, "field is not "+string(mode)+"able")
-}
-
 // DescribeGrants derives the effective actions, the merged row predicate and
 // the readable/writable field sets for one resource. fields is the candidate
 // field list owned by the caller (the data-model slice); pass nil when only

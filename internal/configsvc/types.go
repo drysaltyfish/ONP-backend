@@ -103,10 +103,6 @@ func errScopeInsufficient() *errs.Error {
 	return errs.Forbidden("scope.insufficient", "insufficient scope")
 }
 
-func errNotFound(resource string) *errs.Error {
-	return errs.NotFound(resource)
-}
-
 // invalidValue builds one 422 field diagnostic for a configuration key.
 func invalidValue(key, reason string) *errs.Error {
 	return errs.Fields("invalid configuration value", []map[string]any{{"field": key, "reason": reason}})
