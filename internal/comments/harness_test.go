@@ -75,7 +75,7 @@ func (h *harness) user(tenantID, username string) string {
 	now := time.Now().UTC()
 	if _, err := h.Pool.Exec(context.Background(),
 		"INSERT INTO users (id, tenant_id, username, email, status, password_hash, scopes, auth_epoch, created_at, updated_at) "+
-			"VALUES ($1,$2,$3,$4,'active','x','[]'::jsonb,0,$5,$5)",
+			"VALUES ($1,$2,$3,$4,'active','x','{}'::text[],0,$5,$5)",
 		id, tenantID, username, username+"-"+id+"@example.test", now); err != nil {
 		h.t.Fatalf("create user %s: %v", username, err)
 	}

@@ -172,6 +172,86 @@ func (s *Service) List(ctx context.Context, recordID string, params PageParams) 
 	return items, int(total), nil
 }
 
+// Update changes the body and/or the resolve flag of one comment. The author
+// and a holder of comment:manage may edit; anyone else is refused with
+// perm.denied.
+func (s *Service) Update(ctx context.Context, commentID string, patch Patch) (Comment, error) {
+	sub, err := s.subject(ctx)
+	if err != nil {
+		return Comment{}, err
+	}
+	row, rowErr := commentByID(ctx, s.pool, sub.TenantID, commentID)
+	current, err := db.One("comment", row, rowErr)
+	if err != nil {
+		return Comment{}, errCommentNotFound()
+	}
+	target, err := s.target(ctx, s.pool, sub.TenantID, current.RecordID)
+	if err != nil {
+		return Comment{}, errCommentNotFound()
+	}
+	// A comment is only as visible as the record it belongs to: an invisible
+	// record hides its comments behind the same 404.
+	if err := s.readable(ctx, target, current.RecordID); err != nil {
+		return Comment{}, errCommentNotFound()
+	}
+	manage, err := s.canManage(ctx, sub, target)
+	if err != nil {
+		return Comment{}, err
+	}
+	if current.AuthorID != sub.UserID && !manage {
+		return Comment{}, errNotAllowed()
+	}
+	body := current.Body
+	if patch.Body != nil {
+		if body, err = normalizeBody(*patch.Body); err != nil {
+			return Comment{}, err
+		}
+	}
+
+	var updated Comment
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		locked, lockErr := commentByIDForUpdate(ctx, tx, sub.TenantID, commentID)
+		stored, err := db.One("comment", locked, lockErr)
+		if err != nil {
+			return errCommentNotFound()
+		}
+		bodyChanged := stored.Body != body
+		stored.Body = body
+		if patch.Resolved != nil {
+			if *patch.Resolved && stored.ResolvedAt == nil {
+				now := s.now()
+				actor := sub.UserID
+				stored.ResolvedAt = &now
+				stored.ResolvedBy = &actor
+			}
+			if !*patch.Resolved {
+				stored.ResolvedAt = nil
+				stored.ResolvedBy = nil
+			}
+		}
+		stored.UpdatedAt = s.now()
+		if err := updateCommentRow(ctx, tx, stored); err != nil {
+			return err
+		}
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "comment.update", ResourceType: "comment", ResourceID: stored.ID,
+			After: map[string]any{
+				"table_id": stored.TableID, "record_id": stored.RecordID,
+				"resolved": stored.ResolvedAt != nil, "body_changed": bodyChanged,
+			},
+		}); err != nil {
+			return err
+		}
+		updated = stored
+		return nil
+	})
+	updated, err = db.One("comment", updated, txErr)
+	if err != nil {
+		return Comment{}, err
+	}
+	return updated, nil
+}
+
 // --- helpers ---
 
 func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
