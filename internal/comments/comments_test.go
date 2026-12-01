@@ -371,3 +371,48 @@ func TestCommentPermissionsAndVisibility(t *testing.T) {
 		t.Fatalf("unknown field member = %q, want field_id", member)
 	}
 }
+
+// One record holds at most 1,000 active comments. The attempt that would cross
+// the cap is a 409 that reports the count it would have produced and the cap,
+// and it leaves neither a comment nor an audit row behind.
+func TestCommentCountCap(t *testing.T) {
+	h := newHarness(t)
+	f := h.fixture()
+
+	first := h.postComment(f, f.OwnerID, map[string]any{"body": "第一条"})
+	if first.status != http.StatusCreated {
+		t.Fatalf("create first comment = %d %s", first.status, first.raw)
+	}
+	// Fill the record up to the cap without paying for 999 HTTP round trips;
+	// the cap itself is enforced by the endpoint under test.
+	if _, err := h.Pool.Exec(context.Background(),
+		"INSERT INTO comments (id, tenant_id, app_id, table_id, record_id, author_id, body, mentions, created_at, updated_at) "+
+			"SELECT 'cmt_bulk_'||g, $1, $2, $3, $4, $5, 'bulk '||g, '[]'::jsonb, now(), now() "+
+			"FROM generate_series(1,999) g",
+		f.TenantID, f.AppID, f.TableID, f.RecordID, f.OwnerID); err != nil {
+		t.Fatalf("fill comments: %v", err)
+	}
+
+	over := h.postComment(f, f.OwnerID, map[string]any{"body": "第 1001 条"})
+	if over.status != http.StatusConflict || over.code() != "limit.comment_count_exceeded" {
+		t.Fatalf("comment over the cap = %d %s, want 409 limit.comment_count_exceeded", over.status, over.raw)
+	}
+	if current, _ := over.details()["current"].(float64); current != 1001 {
+		t.Fatalf("details.current = %v, want 1001", over.details()["current"])
+	}
+	if limit, _ := over.details()["limit"].(float64); limit != 1000 {
+		t.Fatalf("details.limit = %v, want 1000", over.details()["limit"])
+	}
+
+	var stored int
+	if err := h.Pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM comments WHERE record_id=$1 AND deleted_at IS NULL", f.RecordID).Scan(&stored); err != nil {
+		t.Fatalf("count comments: %v", err)
+	}
+	if stored != 1000 {
+		t.Fatalf("stored comments = %d, want the cap 1000 (the refused write left no row)", stored)
+	}
+	if got := h.auditCount(f.TenantID, "comment.create"); got != 1 {
+		t.Fatalf("comment.create audit rows = %d, want 1: the refused write left no audit row", got)
+	}
+}
