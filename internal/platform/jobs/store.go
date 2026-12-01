@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -330,6 +332,91 @@ func getArtifact(ctx context.Context, q db.Querier, tenantID, id string) (Artifa
 		return Artifact{}, translateNotFound(err, errArtifactNotFound())
 	}
 	return artifact, nil
+}
+
+// defaultListLimit bounds a List call that names no limit.
+const defaultListLimit = 100
+
+// listJobs returns one page of jobs matching filter, newest first, with the
+// total count of the filter. The tenant filter is part of the read, so a list
+// can never leak another tenant's tasks.
+func listJobs(ctx context.Context, q db.Querier, filter Filter) ([]Job, int, error) {
+	where := []string{"tenant_id = $1"}
+	args := []any{filter.TenantID}
+	if filter.Kind != "" {
+		args = append(args, string(filter.Kind))
+		where = append(where, fmt.Sprintf("type = $%d", len(args)))
+	}
+	if filter.TableID != "" {
+		args = append(args, filter.TableID)
+		where = append(where, fmt.Sprintf("params->>'table_id' = $%d", len(args)))
+	}
+	clause := strings.Join(where, " AND ")
+	var total int
+	countErr := q.QueryRow(ctx, "SELECT count(*) FROM jobs WHERE "+clause, args...).Scan(&total)
+	if err := db.Classify(countErr); err != nil {
+		return nil, 0, err
+	}
+	pageArgs := append(append([]any(nil), args...), filter.Limit, filter.Offset)
+	rows, err := q.Query(ctx, "SELECT "+jobColumns+" FROM jobs WHERE "+clause+
+		fmt.Sprintf(" ORDER BY created_at DESC, id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2),
+		pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	items, err := db.Collect(rows, scanJobRows)
+	if err := db.Classify(err); err != nil {
+		return nil, 0, err
+	}
+	if items == nil {
+		items = []Job{}
+	}
+	return items, total, nil
+}
+
+// jobIDs lists the ids of one page, in page order.
+func jobIDs(items []Job) []string {
+	out := make([]string, len(items))
+	for index, item := range items {
+		out[index] = item.ID
+	}
+	return out
+}
+
+// artifactURLs returns the download path of the first live artifact of every
+// job of one page. A job that produced none (still running, failed, or past the
+// download window) has no entry.
+func artifactURLs(ctx context.Context, q db.Querier, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := q.Query(ctx, `SELECT DISTINCT ON (job_id) job_id, id FROM job_artifacts
+		WHERE job_id = ANY($1) AND deleted_at IS NULL
+		ORDER BY job_id, created_at, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found, err := db.Collect(rows, func(rows pgx.Rows) (artifactRef, error) {
+		var ref artifactRef
+		err := rows.Scan(&ref.jobID, &ref.artifactID)
+		return ref, err
+	})
+	if err := db.Classify(err); err != nil {
+		return nil, err
+	}
+	for _, ref := range found {
+		out[ref.jobID] = artifactContentPath(ref.artifactID)
+	}
+	return out, nil
+}
+
+// artifactRef is one job to artifact association.
+type artifactRef struct {
+	jobID      string
+	artifactID string
 }
 
 // firstArtifact returns the first live artifact of one job, or false when the

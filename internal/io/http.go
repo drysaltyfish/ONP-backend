@@ -53,7 +53,13 @@ func (s *Service) ListImports(ctx context.Context, r *http.Request) (pagination.
 	if err != nil {
 		return pagination.Page[jobs.Job]{}, err
 	}
-	items, total, err := s.listJobs(ctx, tenantID, jobs.KindImport, tableID, page.Limit, page.Offset)
+	if s.jobs == nil {
+		return pagination.Page[jobs.Job]{}, errInternal("the job framework is not configured")
+	}
+	items, total, err := s.jobs.List(ctx, jobs.Filter{
+		TenantID: tenantID, Kind: jobs.KindImport, TableID: tableID,
+		Limit: page.Limit, Offset: page.Offset,
+	})
 	if err != nil {
 		return pagination.Page[jobs.Job]{}, err
 	}

@@ -52,6 +52,14 @@ func errRecordLimit(current, limit int64) *errs.Error {
 	return e
 }
 
+// errTableBusy reports a bulk write that could not take the table row lock in
+// time. Another write of the same table holds it until it commits, so the
+// answer is a conflict the caller can retry; the refused write left nothing
+// behind.
+func errTableBusy() *errs.Error {
+	return errs.Conflict("records.table_busy", "the table is being written by another request; retry later")
+}
+
 // errBatchSize reports a batch larger than limit.batch_size.
 func errBatchSize(current, limit int64) *errs.Error {
 	e := errs.New("limit.batch_size_exceeded", http.StatusUnprocessableEntity, "batch size limit exceeded")

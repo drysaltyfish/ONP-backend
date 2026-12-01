@@ -15,6 +15,39 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/server"
 )
 
+// Serve assembles the HTTP surface of the application once: the probes, the
+// versioned middleware chain (request id, recover, access log, timeout, body
+// default, authentication, rate limiting, idempotency), the public-path
+// predicate and the route table. app.Run and testutil.NewStack both call it
+// and only replace the authenticator, so the chain a test exercises is the
+// chain production runs.
+func Serve(rt *Runtime, cfg config.Config, log *slog.Logger, auth server.Authenticator) *http.Server {
+	if auth == nil {
+		auth = rt.Authenticator
+	}
+	ready := rt.Ready
+	if ready == nil && rt.pool != nil {
+		// Embedders such as the test stack have no migration-aware check of
+		// their own; the pool they gave Build still answers truthfully.
+		ready = func(ctx context.Context) error { return db.Ready(ctx, rt.pool) }
+	}
+	var extra []func(http.Handler) http.Handler
+	if rt.Config != nil {
+		extra = append(extra, rt.Config.RateLimit())
+	}
+	return server.New(server.Deps{
+		Config:          cfg,
+		Log:             log,
+		Pool:            rt.pool,
+		Alert:           rt.Audit,
+		Authenticator:   auth,
+		Ready:           ready,
+		Mount:           rt.Mount,
+		PublicPaths:     rt.PublicPaths(),
+		ExtraMiddleware: extra,
+	})
+}
+
 // Run boots the process, serving even when migrations fail so that liveness
 // stays 200 while readiness reports 503.
 func Run() error {
@@ -52,12 +85,7 @@ func Run() error {
 	}
 	defer rt.Close()
 
-	rt.Bus.Start(ctx)
-	rt.Audit.Start(ctx)
-	defer rt.Audit.Close()
-	rt.Config.Start(ctx)
-	rt.Jobs.Start(ctx)
-	defer rt.Jobs.Close()
+	rt.Start(ctx)
 
 	go func() {
 		// Retention cleanup for soft-deleted applications/tables/fields, then the
@@ -108,11 +136,8 @@ func Run() error {
 		}
 		return db.Ready(ctx, pool)
 	}
-	srv := server.New(server.Deps{
-		Config: cfg, Log: log, Pool: pool, Bus: rt.Bus, Audit: rt.Audit, Alert: rt.Audit, Ready: ready,
-		Authenticator: rt.Authenticator, PublicPaths: rt.PublicPaths(), Mount: rt.Mount,
-		ExtraMiddleware: []func(http.Handler) http.Handler{rt.Config.RateLimit()},
-	})
+	rt.Ready = ready
+	srv := Serve(rt, cfg, log, nil)
 	errCh := make(chan error, 1)
 	go func() {
 		log.InfoContext(ctx, "server starting", "addr", cfg.Addr)

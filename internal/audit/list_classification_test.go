@@ -6,6 +6,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 )
 
 // The audit and alert lists are admin surfaces: a database failure must come
@@ -17,10 +18,10 @@ func TestListFailuresGoThroughTheClassificationEntry(t *testing.T) {
 	cancel()
 	offset := 0
 
-	_, err := h.svc.ListAudit(ctx, audit.Filter{}, audit.PageParams{Limit: 10, Offset: &offset})
+	_, err := h.svc.ListAudit(ctx, audit.Filter{}, pagination.Form{Limit: 10, Offset: &offset})
 	assertClassified(t, "audit", err)
 
-	_, err = h.svc.ListAlerts(ctx, audit.AlertFilter{}, audit.PageParams{Limit: 10, Offset: &offset})
+	_, err = h.svc.ListAlerts(ctx, audit.AlertFilter{}, pagination.Form{Limit: 10, Offset: &offset})
 	assertClassified(t, "alerts", err)
 }
 

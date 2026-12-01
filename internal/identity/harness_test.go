@@ -129,7 +129,6 @@ func buildHarness(t *testing.T, pool *pgxpool.Pool, clk *clock.Fixed, sink ports
 		Log:           log,
 		Pool:          pool,
 		Authenticator: svc.Authenticator(),
-		Audit:         sink,
 		Mount:         routes.Mount,
 		PublicPaths:   routes.PublicPaths(),
 	})

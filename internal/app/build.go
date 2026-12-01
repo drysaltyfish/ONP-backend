@@ -104,10 +104,18 @@ type Runtime struct {
 	Link          *link.Repairer
 	Bus           *events.Bus
 	Authenticator server.Authenticator
+	// Ready reports whether the process can accept traffic. Build leaves it
+	// nil so Serve answers from the pool; the root composition overrides it
+	// with the migration result, so a failed migration still serves liveness
+	// but reports 503 readiness.
+	Ready func(context.Context) error
 	// Mount registers the route table on the versioned router. It is derived
 	// from Routes, so the registrations, the public-path predicate and the
 	// table itself cannot drift apart.
 	Mount func(chi.Router)
+	// pool is the database handle Build received. Serve uses it for the
+	// idempotency store; Close never closes it, the caller owns the pool.
+	pool *pgxpool.Pool
 }
 
 // Build assembles the service graph. It performs no migration, no listener and
@@ -363,6 +371,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Link:          linkRepair,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
+		pool:          pool,
 	}
 	routes := rt.Routes()
 	if err := routes.Validate(); err != nil {
@@ -413,19 +422,50 @@ func (r *Runtime) PublicPaths() func(*http.Request) bool {
 	return r.Routes().PublicPaths()
 }
 
-// Close releases what Build created: the job workers, the event bus and the
-// config cache. It does not close the pool, which the caller owns.
+// Start launches every background loop Build created: the event bus, the audit
+// consumer, the config reconciler and the job workers. It is the pair of
+// Close; the root composition calls it once after Build and no longer starts
+// the components one by one.
+func (r *Runtime) Start(ctx context.Context) {
+	if r == nil {
+		return
+	}
+	if r.Bus != nil {
+		r.Bus.Start(ctx)
+	}
+	if r.Audit != nil {
+		r.Audit.Start(ctx)
+	}
+	if r.Config != nil {
+		r.Config.Start(ctx)
+	}
+	if r.Jobs != nil {
+		r.Jobs.Start(ctx)
+	}
+}
+
+// Close releases everything Build created: the collaboration sessions, the job
+// workers, the event bus, the audit consumer and the config cache. Each
+// component owns its own shutdown guard, so Close is idempotent and safe on a
+// graph that was never started. It never closes the pool, which the caller
+// owns.
 func (r *Runtime) Close() {
 	if r == nil {
 		return
 	}
+	if r.Collab != nil {
+		r.Collab.Close()
+	}
 	if r.Jobs != nil {
 		r.Jobs.Close()
 	}
-	if r.Config != nil {
-		r.Config.Close()
-	}
 	if r.Bus != nil {
 		r.Bus.Close()
+	}
+	if r.Audit != nil {
+		r.Audit.Close()
+	}
+	if r.Config != nil {
+		r.Config.Close()
 	}
 }
