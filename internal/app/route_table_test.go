@@ -56,6 +56,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"DELETE /apps/{app_id}",
 		"DELETE /apps/{app_id}/role-bindings/{binding_id}",
 		"DELETE /apps/{app_id}/roles/{role_id}",
+		"DELETE /comments/{comment_id}",
 		"DELETE /groups/{group_id}",
 		"DELETE /groups/{group_id}/members",
 		"DELETE /tables/{table_id}",

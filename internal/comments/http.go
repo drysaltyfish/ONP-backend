@@ -15,6 +15,7 @@ func (s *Service) Routes() []httpx.Route {
 		httpx.Get("/records/{record_id}/comments", httpx.Endpoint(s.handleList)),
 		httpx.Post("/records/{record_id}/comments", httpx.Endpoint(s.handleCreate)),
 		httpx.Patch("/comments/{comment_id}", httpx.Endpoint(s.handleUpdate)),
+		httpx.Delete("/comments/{comment_id}", httpx.Endpoint(s.handleDelete)),
 	}
 }
 
@@ -29,6 +30,13 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Resu
 		return httpx.Result{}, err
 	}
 	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(items, total)}, nil
+}
+
+func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	if err := s.Delete(r.Context(), httpx.PathParam(r, "comment_id")); err != nil {
+		return httpx.Result{}, err
+	}
+	return httpx.Result{Status: http.StatusNoContent}, nil
 }
 
 func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {

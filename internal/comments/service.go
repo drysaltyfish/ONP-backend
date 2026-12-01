@@ -252,6 +252,50 @@ func (s *Service) Update(ctx context.Context, commentID string, patch Patch) (Co
 	return updated, nil
 }
 
+// Delete soft deletes one comment. The author and a holder of comment:manage
+// may delete; anyone else is refused with perm.denied.
+func (s *Service) Delete(ctx context.Context, commentID string) error {
+	sub, err := s.subject(ctx)
+	if err != nil {
+		return err
+	}
+	row, rowErr := commentByID(ctx, s.pool, sub.TenantID, commentID)
+	current, err := db.One("comment", row, rowErr)
+	if err != nil {
+		return errCommentNotFound()
+	}
+	target, err := s.target(ctx, s.pool, sub.TenantID, current.RecordID)
+	if err != nil {
+		return errCommentNotFound()
+	}
+	if err := s.readable(ctx, target, current.RecordID); err != nil {
+		return errCommentNotFound()
+	}
+	manage, err := s.canManage(ctx, sub, target)
+	if err != nil {
+		return err
+	}
+	if current.AuthorID != sub.UserID && !manage {
+		return errNotAllowed()
+	}
+	return db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		locked, lockErr := commentByIDForUpdate(ctx, tx, sub.TenantID, commentID)
+		stored, err := db.One("comment", locked, lockErr)
+		if err != nil {
+			return errCommentNotFound()
+		}
+		now := s.now()
+		if err := softDeleteComment(ctx, tx, sub.TenantID, stored.ID, now); err != nil {
+			return err
+		}
+		return s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: sub.TenantID, Action: "comment.delete", ResourceType: "comment", ResourceID: stored.ID,
+			Before: map[string]any{"table_id": stored.TableID, "record_id": stored.RecordID},
+			After:  map[string]any{"table_id": stored.TableID, "record_id": stored.RecordID},
+		})
+	})
+}
+
 // --- helpers ---
 
 func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
