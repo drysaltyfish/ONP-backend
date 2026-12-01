@@ -25,6 +25,51 @@ FEATURES.md §5.4 原写「列表同时支持 offset 与 cursor」，实现只�
 | `both` | records 列表、`records:query`、视图取数 `views/{id}/records`、admin/audit、admin/alerts |
 | `none` | 其余非列表端点，以及不分页的小列表 |
 
+## 补充：服务层只认 `Form` 与 `Page[T]`（refactor-07 票 11）
+
+决定 1 的三种解析结果保留：调用方仍然按资源支持的形态拿到 `OffsetRequest`、
+`KeysetRequest` 或 `Both`，「不支持就拒绝」也仍在解析层。变化在解析之后：
+
+1. **一个请求形态类型。** 三个入口各提供 `Form()`，把结果收敛成
+   `pagination.Form{Limit, Offset *int, Cursor, Keyset}`。服务层只接受它，
+   不再像 refactor-06 之前那样每个切片声明一份 `PageParams` 再手工翻译。
+2. **空 offset 与 `?offset=0` 不可合并。** `Form.Offset == nil` 表示请求没带
+   offset 窗口，both 形态的资源因此停在 keyset 首页（不数 total）；`&0` 表示
+   `?offset=0` 是一个 offset 窗口。`Form.Keyset` 是解析结果的权威：offset 资源
+   永远为假，keyset 资源永远为真，both 形态在请求没有给出 offset 窗口时为真
+   ——「两者都没带」是 keyset 首页，不是 offset 首页。服务层读 `Keyset`，不要
+   再自己用 `Offset == nil` 反推。
+3. **内存开窗只有一个入口。** `pagination.Slice[T](items, Form) Page[T]` 对
+   已加载切片开窗：越界 offset 是空页（不是 422），total 是整份列表，
+   offset 下限钳到 0。data 与 policy 的四份 `min` 钳制因此删除。
+4. **响应仍是 `Page[T]`。** 服务层直接返回 `pagination.Page[T]`；视图取数还
+   要带分组摘要与配置告警时，用**嵌入** `pagination.Page[records.Record]` 的读
+   模型，而不是复制三个字段的第二个信封。
+5. **门禁按形状而不是按名字。** `scripts/check_conventions.py` 的
+   `no-pagination-form-copies` 拒绝 `type PageParams struct`，
+   `no-pagination-envelope-copies` 拒绝任何重新声明 `items`/`total`/
+   `next_cursor` 线上成员的响应结构体。旧的 `no-response-wrappers` 只枚举类型
+   名，第五份换个名字就能穿过去；这两条检查换名字也会红。
+
+```go
+// 请求侧：服务层唯一入参。
+type Form struct {
+	Limit  int
+	Offset *int   // nil = 未给 offset
+	Cursor string
+	Keyset bool
+}
+
+// 内存侧：对已加载切片开窗。
+func Slice[T any](items []T, f Form) Page[T]
+
+// 构造侧不变：NewOffsetPage / NewKeysetPage / NewBothPage / NewItemsPage。
+```
+
+后果：四个切片的 `PageParams`、`audit.Page`、`audit.AlertPage` 与四份
+`min` 钳制删除；直接调用服务的测试从 `PageParams{Limit: n}`（原 `Offset`
+为 nil，走 keyset）改为 `Form{Limit: n, Keyset: true}`，断言语义不变。
+
 ## Consequences
 
 - 八类 offset 资源不再接受 cursor；带旧 audit 游标的请求会失效一次（422 `validation.invalid`）。这是有意的破坏性变更，不保留兼容分支：旧游标没有签名，可被客户端篡改，留兼容等于留后门。

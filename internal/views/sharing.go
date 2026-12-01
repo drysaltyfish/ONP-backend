@@ -230,7 +230,7 @@ func (s *Service) RevokeShareToken(ctx context.Context, viewID, tokenID string) 
 // unlocks the visibility and the configuration of the view; the caller still
 // needs view:read and the record pipeline still applies the row predicate and
 // the field trimming of the caller (D2.7/D8.3).
-func (s *Service) RecordsByToken(ctx context.Context, token string, params PageParams) (Page, error) {
+func (s *Service) RecordsByToken(ctx context.Context, token string, form pagination.Form) (Page, error) {
 	if s.records == nil {
 		return Page{}, errs.Internal(errors.New("views: the record read pipeline is not configured"))
 	}
@@ -251,7 +251,7 @@ func (s *Service) RecordsByToken(ctx context.Context, token string, params PageP
 	}
 	// The visibility gate is deliberately absent: the token is the unlock. The
 	// record pipeline below is the same one the authenticated view read uses.
-	return s.readPage(ctx, located, params)
+	return s.readPage(ctx, located, form)
 }
 
 // --- internals ---
@@ -486,16 +486,9 @@ func (s *Service) handleSharedRecords(w http.ResponseWriter, r *http.Request) (h
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	page, err := s.RecordsByToken(r.Context(), httpx.PathParam(r, "token"), PageParams{
-		Limit: both.Limit, Offset: both.OffsetPointer(), Cursor: both.Cursor,
-	})
+	page, err := s.RecordsByToken(r.Context(), httpx.PathParam(r, "token"), both.Form())
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: viewRecordsResponse{
-		Page:            pagination.NewBothPage(page.Items, page.Total, page.NextCursor),
-		Groups:          page.Groups,
-		GroupsTruncated: page.GroupsTruncated,
-		Warnings:        page.Warnings,
-	}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: page}, nil
 }

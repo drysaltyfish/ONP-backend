@@ -187,10 +187,3 @@ type Group struct {
 	Key     map[string]any `json:"key,omitempty"`
 	Count   int64          `json:"count"`
 }
-
-// PageParams is the pagination input of a view read.
-type PageParams struct {
-	Limit  int
-	Offset *int
-	Cursor string
-}

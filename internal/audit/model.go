@@ -54,22 +54,6 @@ type Filter struct {
 	To           time.Time
 }
 
-// PageParams carries the resolved paging form of an audit or alert list: a
-// non-nil Offset selects total counting, a non-empty cursor selects keyset
-// paging. The handler picks the form, so a caller cannot pass both.
-type PageParams struct {
-	Limit  int
-	Offset *int
-	Cursor string
-}
-
-// Page is one page of audit rows.
-type Page struct {
-	Items      []Entry `json:"items"`
-	Total      *int    `json:"total,omitempty"`
-	NextCursor string  `json:"next_cursor,omitempty"`
-}
-
 // CleanupResult reports one retention run.
 type CleanupResult struct {
 	Deleted       int
@@ -102,13 +86,6 @@ type AlertEntry struct {
 	Acknowledged   bool            `json:"acknowledged"`
 	AcknowledgedAt *time.Time      `json:"acknowledged_at,omitempty"`
 	AcknowledgedBy string          `json:"acknowledged_by,omitempty"`
-}
-
-// AlertPage is one page of alerts.
-type AlertPage struct {
-	Items      []AlertEntry `json:"items"`
-	Total      *int         `json:"total,omitempty"`
-	NextCursor string       `json:"next_cursor,omitempty"`
 }
 
 // AckActor is the administrator acknowledging an alert.

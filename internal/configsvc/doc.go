@@ -12,9 +12,14 @@
 //	// server.Deps.Mount = httpx.Mount(r, append(identity.Routes(), cfgSvc.Routes()...))
 //	// v1.Use(cfgSvc.RateLimit()) wires the tenant/user token buckets after auth.
 //
-// Feature switches are enforced per endpoint:
+// # Feature switches
 //
-//	// r.With(cfgSvc.RequireFeature("workflow")).Post("/workflows", handler)
+// SetFeature / Enabled / Features read and write the per-tenant switches of
+// F-PLT-003, and every write is audited like any other configuration change.
+// There is deliberately no enforcement helper: M2 has no endpoint a switch could
+// gate, and a middleware with zero production callers advertises a capability
+// the binary does not have (D15). The 501 `feature.disabled` answer is delivered
+// together with the M3+ endpoints that need gating, next to the route they gate.
 //
 // # Limit evaluation
 //
