@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 )
 
 // Routes describes the comment endpoints. Every path is relative to the
@@ -11,8 +12,22 @@ import (
 // application are resolved from the record.
 func (s *Service) Routes() []httpx.Route {
 	return []httpx.Route{
+		httpx.Get("/records/{record_id}/comments", httpx.Endpoint(s.handleList)),
 		httpx.Post("/records/{record_id}/comments", httpx.Endpoint(s.handleCreate)),
 	}
+}
+
+func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	params, err := pagination.Offset(r, nil, "")
+	if err != nil {
+		return httpx.Result{}, err
+	}
+	items, total, err := s.List(r.Context(), httpx.PathParam(r, "record_id"),
+		PageParams{Limit: params.Limit, Offset: params.Offset})
+	if err != nil {
+		return httpx.Result{}, err
+	}
+	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(items, total)}, nil
 }
 
 func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {

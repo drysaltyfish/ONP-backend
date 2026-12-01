@@ -92,6 +92,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /users",
 		"GET /users/{user_id}",
 		"GET /views/{view_id}",
+		"GET /records/{record_id}/comments",
 		"GET /views/{view_id}/records",
 		"PATCH /apps/{app_id}",
 		"PATCH /apps/{app_id}/roles/{role_id}",
