@@ -160,6 +160,11 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
 		Registry: fieldtype.Default(), Targets: recordsSvc,
 	}))
+	// Relation values are derived from the edge table, so every write path goes
+	// through the maintenance instead of storing the submitted set directly.
+	recordsSvc.SetRelationMaintainer(link.NewMaintainer(link.Deps{
+		Registry: fieldtype.Default(), IDs: idgen.Or(ids),
+	}))
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc, CursorSecret: d.CursorSecret,
 		// Link cells are returned as {id,label,dangling} on every read path.

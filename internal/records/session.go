@@ -52,6 +52,9 @@ type writeSession struct {
 	// fieldCheck is the prepared database-backed value validation of this
 	// transaction (ticket 11 link targets); nil when no field type needs one.
 	fieldCheck FieldValueCheck
+	// relations is the prepared relation maintenance of this transaction (ticket
+	// 02 edge table); nil when the table has no relation field.
+	relations RelationMaintenance
 }
 
 // runWrite executes fn inside one write transaction and commits it. Any error
@@ -73,6 +76,10 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 	if err != nil {
 		return err
 	}
+	relations, err := s.prepareRelations(ctx, table, definitions.list)
+	if err != nil {
+		return err
+	}
 	var sess *writeSession
 	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		locked, err := s.tables.LockTable(ctx, tx, sub.TenantID, tableID)
@@ -91,6 +98,7 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 		session := &writeSession{
 			s: s, tx: tx, table: locked, set: set, sub: sub, desc: desc, now: s.now(),
 			requestID: reqctx.RequestID(ctx), writable: writable, fieldCheck: check,
+			relations: relations,
 		}
 		if err := fn(session); err != nil {
 			return err

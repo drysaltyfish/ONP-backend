@@ -71,7 +71,7 @@ func (h *MirrorHooks) FieldDeleting(ctx context.Context, tx pgx.Tx, table data.T
 	if !ok {
 		return nil, nil
 	}
-	peer, err := relationField(ctx, tx, table.TenantID, target, symmetry)
+	peer, err := loadRelationField(ctx, tx, table.TenantID, target, symmetry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -162,8 +162,8 @@ func truncateName(name string, limit int) string {
 	return string(runes[:limit])
 }
 
-// relationField loads the type and property of one relation field.
-func relationField(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) (data.Field, error) {
+// loadRelationField loads the type and property of one relation field.
+func loadRelationField(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) (data.Field, error) {
 	var field data.Field
 	var encoded []byte
 	err := q.QueryRow(ctx, "SELECT type, property FROM fields "+
