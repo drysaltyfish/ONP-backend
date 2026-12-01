@@ -9,6 +9,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/oklog/ulid/v2"
 )
 
@@ -92,12 +93,23 @@ type clause struct {
 	args []any
 }
 
-func (c *catalog) compileFilter(node map[string]any, opts compileOptions) (clause, error) {
-	if node == nil {
+// compileFilter compiles one filter AST.
+//
+// A nil predicate is an absent boundary and compiles to no clause at all. An
+// empty object is not the same thing: it is a malformed AST node and stays a
+// 422 for every caller (an empty filter object is a client mistake, not a
+// filter). The stored-predicate entry normalizes an empty stored predicate to
+// nil before it reaches this function, which is what keeps
+// records.RowPredicate.Restricts() and this compiler in agreement — both read
+// the zero value as "no boundary", and neither invents a deny-all.
+func (c *catalog) compileFilter(predicate records.RowPredicate, opts compileOptions) (clause, error) {
+	if predicate == nil {
 		return clause{}, nil
 	}
 	cp := &compiler{cat: c, opts: opts}
-	sql, err := cp.node(node, 1)
+	// The AST walker takes the unnamed map type: a named map assertion would
+	// fail on every node.
+	sql, err := cp.node(map[string]any(predicate), 1)
 	if err != nil {
 		return clause{}, err
 	}
@@ -211,6 +223,9 @@ func (cp *compiler) group(kind string, raw any, depth int) (string, error) {
 	return "(" + strings.Join(parts, joiner) + ")", nil
 }
 
+// leaf compiles one leaf. The field reference and the operator are validated
+// here; the operator semantics and the comparison value come from the shared
+// table, rendered by the SQL adapter in predicate.go.
 func (cp *compiler) leaf(node map[string]any) (string, error) {
 	rawField, _ := node["field"].(string)
 	if !validFieldID(rawField) {
@@ -222,29 +237,30 @@ func (cp *compiler) leaf(node map[string]any) (string, error) {
 		// error cannot be used to probe which fields exist.
 		return "", errFieldForbidden([]string{rawField})
 	}
+	op, _ := node["op"].(string)
+	if op == "" {
+		return "", errFilterShape("op is required on a filter leaf")
+	}
 	if field.Type == fieldtype.Lookup {
 		// A lookup has no stored cell: the comparison is compiled into an
 		// EXISTS over the relation edges and the target rows.
 		return cp.lookupLeaf(field, node)
 	}
-	op, _ := node["op"].(string)
-	if op == "" {
-		return "", errFilterShape("op is required on a filter leaf")
-	}
-	if !operatorAllowed(cp.cat.registry, field, op) {
+	rule, ok := records.Resolve(cp.cat.registry, field, records.Op(op))
+	if !ok {
 		return "", errOperatorNotSupported(field.ID, op)
 	}
 	value, hasValue := node["value"]
 	if hasValue && value == nil {
 		hasValue = false
 	}
-	if !hasValue && op != fieldtype.OpIsEmpty && op != fieldtype.OpIsNotEmpty {
+	if rule.TakesValue() && !hasValue {
 		return "", errFilterValue(field.ID, "value is required for operator "+op)
 	}
-	if hasValue && (op == fieldtype.OpIsEmpty || op == fieldtype.OpIsNotEmpty) {
+	if !rule.TakesValue() && hasValue {
 		return "", errFilterValue(field.ID, op+" takes no value")
 	}
-	return cp.buildLeaf(field, op, value)
+	return cp.compileLeaf(field, rule, value)
 }
 
 // validFieldID reports whether a client supplied field ID has the shape of a
@@ -270,344 +286,12 @@ func validFieldID(value string) bool {
 	return true
 }
 
-func operatorAllowed(registry *fieldtype.Registry, field data.Field, op string) bool {
-	if registry.SupportsOperator(field.Type, op) {
-		return true
-	}
-	// The documented matrix treats the system user fields (creator/editor) as
-	// person fields, so membership is accepted on single user ids too.
-	if field.Type == fieldtype.CreatedBy || field.Type == fieldtype.UpdatedBy {
-		return op == fieldtype.OpHasMember
-	}
-	return false
-}
-
-// buildLeaf renders one leaf as a parameterized fragment.
-func (cp *compiler) buildLeaf(field data.Field, op string, value any) (string, error) {
-	quoted := quoteField(field.ID)
-	path := "data->" + quoted
-	text := "data->>" + quoted
-	switch op {
-	case fieldtype.OpIsEmpty:
-		return emptySQL(quoted), nil
-	case fieldtype.OpIsNotEmpty:
-		return "(NOT " + emptySQL(quoted) + ")", nil
-	}
-	kind := cp.cat.registry.Kind(field.Type)
-	switch kind {
-	case fieldtype.KindText, fieldtype.KindLinkID, fieldtype.KindOptionID, fieldtype.KindDate, fieldtype.KindTimestamp:
-		return cp.compileScalarText(field, op, value, text)
-	case fieldtype.KindDecimal, fieldtype.KindInteger:
-		return cp.compileNumeric(field, op, value, "("+text+")::numeric")
-	case fieldtype.KindBool:
-		return cp.compileBool(field, op, value, path)
-	case fieldtype.KindOptionIDs, fieldtype.KindUserIDs:
-		return cp.compileArray(field, op, value, path, text)
-	case fieldtype.KindLinkIDs:
-		return cp.compileLinkIDs(field, op, value, path)
-	case fieldtype.KindUserID:
-		return cp.compileSingleUser(field, op, value, path, text)
-	default:
-		return "", errOperatorNotSupported(field.ID, op)
-	}
-}
-
-func (cp *compiler) compileScalarText(field data.Field, op string, value any, text string) (string, error) {
-	if op == fieldtype.OpContains || op == fieldtype.OpStartsWith || op == fieldtype.OpEndsWith {
-		needle, ok := value.(string)
-		if !ok {
-			return "", errFilterValue(field.ID, op+" needs a string value")
-		}
-		param := cp.arg(needle)
-		switch op {
-		case fieldtype.OpContains:
-			return "(position(lower(" + param + ") in lower(" + text + ")) > 0)", nil
-		case fieldtype.OpStartsWith:
-			return "(left(lower(" + text + "), length(" + param + ")) = lower(" + param + "))", nil
-		default:
-			return "(right(lower(" + text + "), length(" + param + ")) = lower(" + param + "))", nil
-		}
-	}
-	if op == fieldtype.OpBetween {
-		bounds, err := cp.betweenValues(field, value)
-		if err != nil {
-			return "", err
-		}
-		if bounds[0] == nil || bounds[1] == nil {
-			return "", errFilterValue(field.ID, "between needs two bounds")
-		}
-		return "(" + text + " >= " + cp.arg(bounds[0]) + " AND " + text + " <= " + cp.arg(bounds[1]) + ")", nil
-	}
-	normalized, err := cp.scalarValue(field, value)
-	if err != nil {
-		return "", err
-	}
-	comparator, ok := scalarComparator(op)
-	if !ok {
-		return "", errOperatorNotSupported(field.ID, op)
-	}
-	return "(" + text + " " + comparator + " " + cp.arg(normalized) + ")", nil
-}
-
-func (cp *compiler) compileNumeric(field data.Field, op string, value any, expr string) (string, error) {
-	if op == fieldtype.OpBetween {
-		bounds, err := cp.betweenValues(field, value)
-		if err != nil {
-			return "", err
-		}
-		if bounds[0] == nil || bounds[1] == nil {
-			return "", errFilterValue(field.ID, "between needs two bounds")
-		}
-		return "(" + expr + " >= " + cp.arg(bounds[0]) + "::text::numeric AND " + expr + " <= " + cp.arg(bounds[1]) + "::text::numeric)", nil
-	}
-	normalized, err := cp.numericValue(field, value)
-	if err != nil {
-		return "", err
-	}
-	comparator, ok := scalarComparator(op)
-	if !ok {
-		return "", errOperatorNotSupported(field.ID, op)
-	}
-	return "(" + expr + " " + comparator + " " + cp.arg(normalized) + "::text::numeric)", nil
-}
-
-func (cp *compiler) compileBool(field data.Field, op string, value any, path string) (string, error) {
-	flag, ok := value.(bool)
-	if !ok {
-		return "", errFilterValue(field.ID, "a checkbox comparison needs a boolean")
-	}
-	comparator, ok := scalarComparator(op)
-	if !ok || op == fieldtype.OpGt || op == fieldtype.OpGte || op == fieldtype.OpLt || op == fieldtype.OpLte || op == fieldtype.OpBetween {
-		return "", errOperatorNotSupported(field.ID, op)
-	}
-	return "((" + path + ") " + comparator + " to_jsonb(" + cp.arg(flag) + "::boolean))", nil
-}
-
-func (cp *compiler) compileSingleUser(field data.Field, op string, value any, path, text string) (string, error) {
-	if op == fieldtype.OpHasMember || op == fieldtype.OpHasAny {
-		members, err := cp.memberValues(field, value)
-		if err != nil {
-			return "", err
-		}
-		param := cp.arg(members)
-		return "((" + text + " = ANY(" + param + "::text[])) OR (jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ?| " + param + "::text[]))", nil
-	}
-	normalized, err := cp.scalarValue(field, value)
-	if err != nil {
-		return "", err
-	}
-	comparator, ok := scalarComparator(op)
-	if !ok {
-		return "", errOperatorNotSupported(field.ID, op)
-	}
-	return "(" + text + " " + comparator + " " + cp.arg(normalized) + ")", nil
-}
-
-func (cp *compiler) compileArray(field data.Field, op string, value any, path, text string) (string, error) {
-	if op == fieldtype.OpHasMember || op == fieldtype.OpHasAny {
-		members, err := cp.memberValues(field, value)
-		if err != nil {
-			return "", err
-		}
-		param := cp.arg(members)
-		if cp.cat.registry.Kind(field.Type) == fieldtype.KindUserIDs {
-			return "((" + text + " = ANY(" + param + "::text[])) OR (jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ?| " + param + "::text[]))", nil
-		}
-		return "(jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ?| " + param + "::text[])", nil
-	}
-	if op == fieldtype.OpHasAll {
-		members, err := cp.memberValues(field, value)
-		if err != nil {
-			return "", err
-		}
-		return "(jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ?& " + cp.arg(members) + "::text[])", nil
-	}
-	return "", errOperatorNotSupported(field.ID, op)
-}
-
-// compileLinkIDs renders a filter on a multi-value relation cell. The stored
-// value is the derived id array, so eq/neq test membership of one id and the
-// membership operators test the set: a filter never reads the edge table.
-func (cp *compiler) compileLinkIDs(field data.Field, op string, value any, path string) (string, error) {
-	switch op {
-	case fieldtype.OpEq, fieldtype.OpNeq:
-		text, ok := value.(string)
-		if !ok {
-			return "", errFilterValue(field.ID, "a relation comparison needs a record id")
-		}
-		param := cp.arg(strings.TrimSpace(text))
-		contains := "(jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ? " + param + ")"
-		if op == fieldtype.OpNeq {
-			return "(NOT " + contains + ")", nil
-		}
-		return contains, nil
-	case fieldtype.OpHasMember, fieldtype.OpHasAll:
-		members, err := cp.memberValues(field, value)
-		if err != nil {
-			return "", err
-		}
-		param := cp.arg(members)
-		if op == fieldtype.OpHasAll {
-			return "(jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ?& " + param + "::text[])", nil
-		}
-		return "(jsonb_typeof(" + path + ") = 'array' AND (" + path + ") ?| " + param + "::text[])", nil
-	default:
-		return "", errOperatorNotSupported(field.ID, op)
-	}
-}
-
-// betweenValues normalizes the two bounds of a range operator. The documented
-// shape is a two element array; the {from,to} object of the contract is
-// accepted as well.
-func (cp *compiler) betweenValues(field data.Field, value any) ([]any, error) {
-	var raw []any
-	switch typed := value.(type) {
-	case []any:
-		raw = typed
-	case map[string]any:
-		from, hasFrom := typed["from"]
-		to, hasTo := typed["to"]
-		if !hasFrom || !hasTo {
-			return nil, errFilterValue(field.ID, "between needs from and to")
-		}
-		raw = []any{from, to}
-	default:
-		return nil, errFilterValue(field.ID, "between needs a two element range")
-	}
-	if len(raw) != 2 {
-		return nil, errFilterValue(field.ID, "between needs exactly two bounds")
-	}
-	out := make([]any, 0, 2)
-	for index, bound := range raw {
-		if bound == nil {
-			return nil, errFilterValue(field.ID, "between bounds must not be null")
-		}
-		var normalized any
-		var err error
-		if cp.cat.registry.Kind(field.Type) == fieldtype.KindDecimal || cp.cat.registry.Kind(field.Type) == fieldtype.KindInteger {
-			normalized, err = cp.numericValue(field, bound)
-		} else {
-			normalized, err = cp.dateBound(field, bound, index == 1)
-		}
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, normalized)
-	}
-	return out, nil
-}
-
-func (cp *compiler) scalarValue(field data.Field, value any) (any, error) {
-	switch cp.cat.registry.Kind(field.Type) {
-	case fieldtype.KindText:
-		text, ok := value.(string)
-		if !ok {
-			return nil, errFilterValue(field.ID, "a text comparison needs a string value")
-		}
-		return text, nil
-	case fieldtype.KindLinkID:
-		// A link filter compares the stored target id, so the value is that id
-		// string: an object with an id would be a write shape, not a filter.
-		text, ok := value.(string)
-		if !ok {
-			return nil, errFilterValue(field.ID, "a link comparison needs a record id")
-		}
-		return strings.TrimSpace(text), nil
-	case fieldtype.KindOptionID:
-		text, ok := value.(string)
-		if !ok {
-			return nil, errFilterValue(field.ID, "a select comparison needs an option id or name")
-		}
-		optionID, ok := resolveOption(field.Options, text)
-		if !ok {
-			return nil, errFilterValue(field.ID, "unknown select option: "+text)
-		}
-		return optionID, nil
-	case fieldtype.KindDate, fieldtype.KindTimestamp:
-		return cp.dateBound(field, value, false)
-	case fieldtype.KindBool:
-		flag, ok := value.(bool)
-		if !ok {
-			return nil, errFilterValue(field.ID, "a checkbox comparison needs a boolean")
-		}
-		return flag, nil
-	case fieldtype.KindUserID:
-		text, ok := value.(string)
-		if !ok || strings.TrimSpace(text) == "" {
-			return nil, errFilterValue(field.ID, "a person comparison needs a user id")
-		}
-		return strings.TrimSpace(text), nil
-	case fieldtype.KindOptionIDs, fieldtype.KindUserIDs:
-		return nil, errFilterValue(field.ID, "this operator needs a list of values")
-	default:
-		return nil, errOperatorNotSupported(field.ID, "value")
-	}
-}
-
-func (cp *compiler) numericValue(field data.Field, value any) (string, error) {
-	text, ok := numericTextOf(value)
-	if !ok {
-		return "", errFilterValue(field.ID, "a numeric comparison needs a number")
-	}
-	canonical, ok := fieldtype.CanonicalDecimal(text)
-	if !ok {
-		return "", errFilterValue(field.ID, "not a decimal number: "+text)
-	}
-	return canonical, nil
-}
-
-// dateBound canonicalizes one date value. A date-only bound on a date-time
-// field covers the whole day, so between stays an inclusive range.
-func (cp *compiler) dateBound(field data.Field, value any, upper bool) (string, error) {
-	text, ok := value.(string)
-	if !ok {
-		return "", errFilterValue(field.ID, "a date comparison needs a date string")
-	}
-	normalized, err := cp.cat.registry.NormalizeValue(field.Type, field.ValueContext(), text)
-	if err == nil && normalized != nil {
-		return normalized.(string), nil
-	}
-	if fieldTypeIsDateTime(field) && len(text) == len(fieldtype.DateLayout) {
-		if _, parseErr := timeParseDate(text); parseErr == nil {
-			if upper {
-				return text + "T23:59:59Z", nil
-			}
-			return text + "T00:00:00Z", nil
-		}
-	}
-	return "", errFilterValue(field.ID, "not a valid date: "+text)
-}
-
-func (cp *compiler) memberValues(field data.Field, value any) ([]string, error) {
-	items, ok := stringValues(value)
-	if !ok || len(items) == 0 {
-		return nil, errFilterValue(field.ID, "a membership comparison needs one or more values")
-	}
-	out := make([]string, 0, len(items))
-	seen := make(map[string]struct{}, len(items))
-	for _, item := range items {
-		normalized := item
-		if cp.cat.registry.Kind(field.Type) == fieldtype.KindOptionIDs {
-			optionID, found := resolveOption(field.Options, item)
-			if !found {
-				return nil, errFilterValue(field.ID, "unknown select option: "+item)
-			}
-			normalized = optionID
-		}
-		if _, duplicate := seen[normalized]; duplicate {
-			continue
-		}
-		seen[normalized] = struct{}{}
-		out = append(out, normalized)
-	}
-	return out, nil
-}
-
 func (cp *compiler) arg(value any) string {
 	cp.args = append(cp.args, value)
 	return fmt.Sprintf("$%d", len(cp.args))
 }
 
+// scalarComparator maps a comparison operator to its SQL symbol.
 func scalarComparator(op string) (string, bool) {
 	switch op {
 	case fieldtype.OpEq:
@@ -627,19 +311,9 @@ func scalarComparator(op string) (string, bool) {
 	}
 }
 
-// resolveOption unifies an option id and an option name to the stored id.
-func resolveOption(options []fieldtype.Option, value string) (string, bool) {
-	if _, found := fieldtype.FindOption(options, value); found {
-		return value, true
-	}
-	for _, option := range options {
-		if strings.EqualFold(option.Name, value) {
-			return option.ID, true
-		}
-	}
-	return "", false
-}
-
+// numericTextOf renders a JSON number or numeric string as its decimal text. It
+// is also the shape a stored numeric cell takes, which is why the result page
+// decoder (store.go) reads it here.
 func numericTextOf(value any) (string, bool) {
 	switch typed := value.(type) {
 	case json.Number:
@@ -656,27 +330,6 @@ func numericTextOf(value any) (string, bool) {
 		return strconv.FormatInt(typed, 10), true
 	default:
 		return "", false
-	}
-}
-
-func stringValues(value any) ([]string, bool) {
-	switch typed := value.(type) {
-	case []string:
-		return typed, true
-	case []any:
-		out := make([]string, 0, len(typed))
-		for _, item := range typed {
-			text, ok := item.(string)
-			if !ok {
-				return nil, false
-			}
-			out = append(out, text)
-		}
-		return out, true
-	case string:
-		return []string{typed}, true
-	default:
-		return nil, false
 	}
 }
 
