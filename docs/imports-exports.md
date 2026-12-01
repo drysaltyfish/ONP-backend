@@ -1,95 +1,118 @@
 # 数据进出：导入与导出
 
-数据进出只有一条路：**异步任务 + 产物**。导入（工单 14）与导出（工单 15）都复用
-`internal/platform/jobs` 的任务基座，产物统一由 `GET /v1/artifacts/{artifact_id}/content`
-下载，不新增下载端点。任务状态机、租约、产物目录与过期规则见
-[jobs.md](jobs.md)；本文件只写进出两侧的业务规则。
+数据进出只有一条路：**异步任务（`jobs`）+ 产物（`job_artifacts`）**。导入整次单事务，
+失败或取消整体回滚；导出按视图或筛选生成产物，7 天内可下载。任务基座本身见
+[`docs/jobs.md`](jobs.md)，本文只写导入/导出切片自己的规则。
 
-实现：`internal/io`（导出）、`internal/audit/export.go`（审计异步导出）。
+> 本文件由导入工单（14）建立；导出工单（15）在同一文件追加导出章节。
 
-> 状态：本文档随工单 15 建立，导出部分已实现；导入部分由工单 14 补齐（multipart、
-> 干跑报告、单事务写入），补充时不要改动导出小节的口径。
+## 1. 端点
 
-## 1. 导出端点
+| 方法 | 路径 | 分页 | 说明 |
+|---|---|---|---|
+| `POST` | `/v1/tables/{table_id}/imports` | none | multipart 上传，`202` + Job |
+| `GET` | `/v1/tables/{table_id}/imports` | offset | 该表的导入任务列表 |
+| `GET` | `/v1/imports/{import_id}` | none | 导入任务详情（含 `download_url`） |
 
-| 方法 | 路径 | 说明 |
+上传端点不进 JSON 适配器（见 [`docs/agents/http-layer.md`](agents/http-layer.md) §2）：
+`httpx.Route.Multipart(1 GiB)` 只负责协议上限，**真正的文件上限由 handler 按热配置**
+`limit.import_file_bytes`（默认 50 MiB）判定。
+
+## 2. 请求（multipart/form-data）
+
+| 字段 | 类型 | 缺省 | 说明 |
+|---|---|---|---|
+| `file` | 文件 | 必填 | UTF-8 CSV；允许 BOM；兼容 CRLF |
+| `format` | 字符串 | `csv` | 本里程碑只有 `csv`；`xlsx` 由 xlsx 工单加入 |
+| `mapping` | JSON 对象字符串 | 按字段名匹配表头 | `{"表头": "field_id"}`，也接受字段名 |
+| `dry_run` | 布尔 | `false` | 只校验并产出报告，不写记录 |
+| `ignore_unknown_headers` | 布尔 | `false` | 忽略映射不到字段的表头 |
+
+`mapping` 的键是**文件里的表头文本**，值是 `field_id`（或字段名，便于把导出的文件原样导回）。
+一个映射项指向文件里不存在的表头、指向不存在的字段、或两个表头映射到同一字段，都是 `422 validation.mapping_invalid`。
+
+缺省映射（不传 `mapping`）按**字段名**匹配表头，这是「表头就是列名」的常见情形。
+服务端维护的列（`created_time`/`updated_time`/`created_by`/`updated_by`/`auto_number`）不可导入：
+缺省映射静默跳过它们（导出的文件天然带这些列），显式映射指向它们则 `422`。
+**必填字段没有对应列**同样在请求阶段 `422`，而不是让每一行都失败一次。
+
+## 3. 干跑报告
+
+干跑用与真实写入**完全相同**的校验器逐行校验（类型、必填、唯一、关联、行谓词、字段可写性），
+不写记录、不写操作日志、不推进表序号。产物 `kind=dry_run_report`，`text/csv`，列固定：
+
+```csv
+row,column,code,reason
+2,数量,validation.invalid,must be a decimal number
+```
+
+- `row` 是**数据行**的一基序号（表头是第 0 行），与文件里的行号一致（引号内的换行不会错位）。
+- `column` 是文件表头；整行被拒时为空（例如行谓词不匹配 `perm.row_forbidden`）。
+- `code` 是真实写入会返回的错误码，`reason` 是可读原因。
+- 干跑本身成功即 `job.status=succeeded`，`result = {dry_run:true, rows, valid, error_count, artifact_id}`；
+  `error_count > 0` 不是任务失败。
+
+## 4. 确认导入：单一事务
+
+确认导入在**一个事务**里写完所有行（分批 INSERT，每 500 行一次检查点）：
+
+1. 锁定表行（与所有记录写入共用同一把锁，因此序号块不会被并发写插进来）；
+2. 逐行复用记录写路径：归一化 → 必填 → 数据库级字段校验（关联目标）→ 行谓词 → 唯一值 → 插入；
+3. 任一行失败即整体回滚，任务 `failed`，错误信息带行号（`row 2000: …`）；
+4. 取消（`POST /v1/jobs/{job_id}/cancel`）在下一个检查点中止，事务回滚，任务 `cancelled`；
+5. 提交后一次性分配序号块，写入的 `operations` 全部标记 `broadcast_status=suppressed`。
+
+因此「导入失败」永远不会留下部分行：业务数据是否写入只看行与审计，不看任务状态。
+
+## 5. 广播：一条 `table_changed`
+
+导入产生的操作**不逐条广播**。提交后向该表的协同订阅者发一帧：
+
+```json
+{"type":"table_changed","table_id":"…","reason":"import","records_changed":50000,
+ "seq_from":1,"seq_to":100000,"actor_id":"…","at":"2026-01-01T00:00:00Z"}
+```
+
+客户端收到后重新拉取该表快照，并从 `seq_to` 继续。序列游标因此**跳过**被抑制的区间：
+订阅者不会因为「缺了 10 万条操作」而收到广播空洞告警。该帧与表级恢复（08）共用，`reason` 区分来源。
+
+## 6. 上限与错误码
+
+| 键 / 码 | HTTP | 场景 |
 |---|---|---|
-| POST | `/v1/tables/{table_id}/exports` | 创建导出任务，返回 `202 + Job` |
-| GET | `/v1/tables/{table_id}/exports` | 本表的导出任务列表，`offset` 分页，最新在前 |
-| GET | `/v1/exports/{export_id}` | 任务详情（状态、进度、`download_url`、`error`） |
-| GET | `/v1/artifacts/{artifact_id}/content` | 下载产物（7 天窗口，过期 410 `artifact.expired`） |
+| `limit.import_file_bytes`（默认 50 MiB） | `413 limit.import_file_exceeded` | 上传文件超过上限 |
+| `limit.import_rows`（默认 100,000） | `422 limit.import_rows_exceeded` | 数据行数超过上限 |
+| `validation.mapping_invalid` | `422` | 表头/字段映射无法解析、重复映射、必填字段无列 |
+| `validation.invalid` | `422` | 格式不支持、不是 multipart、文件无表头 |
+| `perm.denied` | `403` | 无 `record:create` |
+| `field.forbidden` / `perm.row_forbidden` | 干跑报告内 | 字段不可写 / 目标行在行谓词外 |
 
-请求体（`POST`）：
+两个上限都在**请求阶段**判定，超限不产生任务、不产生写入。
 
-~~~json
-{"format": "csv", "view_id": "01HX…", "filter": {"and": []}, "fields": ["01HX…"]}
-~~~
+## 7. 权限
 
-- `format` 只接受 `csv` / `json`；`xlsx` 属工单 16。
-- `view_id` 与 `filter` 互斥：同时出现 422 `validation.invalid`。
-- `fields` 是显式的列选择；选了不可读字段 403 `field.forbidden`（不区分「不存在」与
-  「无权限」，因此不能用来探测表结构）。
-- 权限：`record:read`（`read_scope` 解析）+ 视图导出另需 `view:read`。跨租户或不存在的表
-  是 404。行谓词、字段裁剪与视图 mask 全部由 `query` / `views` 的既有读路径施加。
+- 上传需要目标表的 `record:create`；列表与详情需要该表的 `record:read`。
+- 干跑也按行谓词与字段可写性报错（spec D8.5）：**不存在「管理员跳过校验」的路径**，
+  批量写与单条写共用同一个校验器与同一个授权描述。
+- `GET /v1/imports/{import_id}` 只返回调用者仍可读的表的导入任务；跨租户、非导入任务、
+  表已不可读一律 `404 job.not_found`。
 
-## 2. 提交前就拒绝，不建任务
+## 8. 审计
 
-`POST` 在提交任务之前先**解析并探测一行**：
+`import.submit` / `import.succeed` / `import.fail` / `import.cancel`：
 
-1. `ReadScope` 校验表可见与 `record:read`，得到可读字段集；
-2. `view_id` 走 `views.Get` 校验视图可读且属于该表；
-3. 用 `filter` / 视图条件取 `limit=1` 的一页，把过滤器的编译错误（未知字段、算子不支持
-   、形状非法）在请求线程内变成 4xx。
+- `import.submit` 记文件名、SHA-256、字节数、行数、是否干跑；
+- `import.succeed` 记结果（干跑还记 `error_count` 与报告产物 id）；
+- `import.fail` 只记错误码，不记消息（消息可能引用单元格值）；
+- `import.cancel` 记回滚的行数。
 
-因此「非法 filter / 非法 format / 不可读字段」不会留下任务行，任务列表里只有真正排队的导出。
-真正的全量导出只在 worker 里发生，请求线程不做任何整表读取。
+批量写入**不写**逐条 `record.create`：一次导入 5 万行会写 5 万条审计，而记录级历史已经在
+`operations` 里（可按记录、按表查，见 [`docs/history.md`](history.md)）。导入的成功审计与
+写入在**同一事务**内提交，所以「有行就有审计」。
 
-## 3. 列与行
+## 9. 运维
 
-- **列**：调用者可读字段（`policy.Description.ReadableFields`）∩ 视图可见字段 ∩ 显式
-  `fields`，顺序为表的字段顺序。CSV 表头用**字段名**；JSON 对象键用**字段 id**。
-- **行**：视图导出走 `views.Records`，即视图的 filter/sort/mask；筛选导出走 `query.Page`
-  ，即 filter + 行谓词。两条路径都经过同一行谓词注入点，**导出不会多出一行**。
-- **值**：导出保留**存储形态**。link 单元格是目标记录 ID（不是读路径的 `{id,label,dangling}`
-  摘要），user 是用户 ID，单选/多选是选项 ID，数字是规范十进制文本，日期是存储字符串。
-  多值单元格（多选/多值人员）在 CSV 里以逗号分隔并整体加引号，在 JSON 里是数组。
-  缺失值为 CSV 空串 / JSON `null`。
-- **CSV**：UTF-8 无 BOM，首行表头；RFC 4180 转义（含逗号、引号、换行）。文本类字段（text/phone/url）以 `=` `+` `-`
-  `` 开头时加单引号前缀，避免被表格软件当公式执行；数字字段不做此前缀，以免破坏负号。
-- **JSON**：一个数组，每行一个对象，键为字段 id；每一列都出现在每个对象里（无值为 `null`），
-  因此 JSON 与 CSV 描述同一个形状。
-
-## 4. 产物、进度与过期
-
-- 产物由任务基座流式写入 `ARTIFACT_DIR`：一行编码一次，读一页取一页，内存只有一页记录
-  与一行字节，**不整表进内存**。字节数与 SHA-256 由基座记录在 `job_artifacts`。
-- 进度按**已写行数 / 总数**推进（每 500 行落一次），任务完成时置 100。总数来自首页分页。
-- 分页沿用记录的键集游标：首页用 `offset=0` 拿总数，之后只用 cursor，因此十万行导出
-  不会因为深 `OFFSET` 逐页变慢。
-- 产物 7 天过期：维护扫描打 `deleted_at` 并删除文件，之后下载返回 410
-  `artifact.expired`；`GET /v1/exports/{id}` 仍返回任务，但 `download_url` 为空。
-- 任务记录 30 天清理，与产物一起级联删除。
-
-## 5. 失败与取消
-
-- 任务失败或取消时，worker 会删除该 attempt 产出的产物（行 + 文件），并写 `job.fail` /
-  `job.cancel` 审计；半成品临时文件（`*.part`）不会留在产物目录。
-- `POST /v1/jobs/{job_id}/cancel` 对**排队中**的任务立即置 cancelled；对**运行中**的任务只登记
-  取消请求，由 handler 在下一个分页边界退出后才落 cancelled。导出不写业务数据，因此取消
-  不需要回滚。
-- 运行期错误（例如提交后调用者失去表权限）以 `error.code` 记录在任务上，导出永远不会
-  「降级成导出全部」。
-
-## 6. 审计异步导出
-
-平台/租户管理员导出审计日志有两条路：同步 `GET /v1/admin/audit/export`（10 万行 / 64 MB
-上限）保留，超出上限用 `POST /v1/admin/audit/exports` 提交 `audit_export` 任务，产物同样是
-CSV。两者共用同一套 `audit.Filter` 与同样的行（同一排序、同样的公式中和），过滤条件在提交时
-按调用者身份定型，租户管理员不能通过 body 扩大范围。细节见
-[audit-alerts.md](audit-alerts.md)。
-
-## 7. 已知边界
-
-- `xlsx` 导出（原生数字/日期类型、列宽）属工单 16；本票对 `xlsx` 返回 422。
-- 导出不包含记录 id 列：列只来自字段。需要记录标识时请把主字段用于对齐。
-- 大数据量导出占用一个 worker：默认单租户并发 1，租户内其他任务会排队。
+- 上传先落到 `<ARTIFACT_DIR>/staging/<tenant>/<upload_id>.csv`，任务结束后（成功/失败/取消）立即删除；
+  每次上传开始时顺带清理 24 小时前的残留（进程崩溃或任务在排队时被取消的情形）。
+- 磁盘：`staging/` 只应有进行中的导入；长期有文件说明清理失败，日志里有 warn。
+- 想重跑一次失败导入：`POST /v1/jobs/{job_id}/retry`（新任务、沿用同一份参数），不要改库。
