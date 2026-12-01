@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -110,7 +111,7 @@ func (s *Service) GetTenant(ctx context.Context, actor Actor, tenantID string) (
 	}
 	tenant, err := s.store.Tenant(ctx, s.pool, tenantID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Tenant{}, errNotFound("tenant")
 		}
 		return Tenant{}, errs.Internal(err)
@@ -152,7 +153,7 @@ func (s *Service) UpdateTenant(ctx context.Context, actor Actor, tenantID string
 	defer func() { _ = tx.Rollback(ctx) }()
 	tenant, err := s.store.TenantForUpdate(ctx, tx, tenantID)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Tenant{}, errNotFound("tenant")
 		}
 		return Tenant{}, errs.Internal(err)

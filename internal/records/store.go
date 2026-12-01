@@ -3,7 +3,6 @@ package records
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +17,6 @@ const recordColumns = "id, tenant_id, table_id, data, version, created_at, creat
 type rowScanner interface {
 	Scan(dest ...any) error
 }
-
-// isNoRows reports a missing row.
-func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 
 // scanRecord decodes one records row.
 func scanRecord(row rowScanner) (Record, error) {

@@ -2,11 +2,13 @@ package records
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
+	"github.com/jackc/pgx/v5"
 )
 
 // ApplyCell is the single cell-write entry ticket 10 reuses. Strict mode
@@ -81,7 +83,7 @@ func (sess *writeSession) applyCell(ctx context.Context, req ApplyCellRequest, m
 	}
 	record, err := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, req.RecordID, false)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return ApplyCellResult{}, errNotFound("record")
 		}
 		return ApplyCellResult{}, errs.Internal(err)
@@ -185,7 +187,7 @@ func (s *Service) FieldValueAtVersion(ctx context.Context, tableID, recordID, fi
 	}
 	record, err := recordByID(ctx, s.pool, sub.TenantID, tableID, recordID, true)
 	if err != nil {
-		if isNoRows(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return FieldValue{}, errNotFound("record")
 		}
 		return FieldValue{}, errs.Internal(err)
