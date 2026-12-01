@@ -30,16 +30,12 @@ type RelationMaintenance interface {
 	Apply(ctx context.Context, q db.Querier, table data.Table, recordID string, at time.Time, values map[string]any) (map[string]any, error)
 }
 
-// SetRelationMaintainer installs the late-bound relation maintenance after
-// composition. The zero value stores the submitted values unchanged.
-func (s *Service) SetRelationMaintainer(m RelationMaintainer) { s.relations = m }
-
 // prepareRelations prepares the relation maintenance of one write transaction. It
-// runs before the transaction opens, like the field value check.
+// runs before the transaction opens, like the field value check. The maintainer
+// is constructor input (it has no dependency cycle), so a write path never
+// reaches this point with the seam unset; the returned maintenance is nil for
+// a table without relation fields.
 func (s *Service) prepareRelations(ctx context.Context, table data.Table, fields []data.Field) (RelationMaintenance, error) {
-	if s.relations == nil {
-		return nil, nil
-	}
 	return s.relations.Prepare(ctx, table, fields)
 }
 

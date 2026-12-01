@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
@@ -11,7 +12,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/db"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -27,7 +27,18 @@ type TableStore interface {
 	FieldsForTable(ctx context.Context, q db.Querier, tableID string) ([]data.Field, error)
 }
 
-// Deps is the composition input of the record service.
+// Deps is the composition input of the record service. Every seam a write path
+// depends on is construction input: a missing one fails here, while the graph
+// is assembled, instead of becoming a request-time 500 or a silently skipped
+// step (ticket 08).
+//
+// The relation maintenance, the job framework and the search index have no
+// dependency cycle (search does not import this package; the maintainer only
+// needs the field type registry and an id generator), so they are fields. The
+// two seams that do close a cycle — the collaboration fan-out and link's
+// database-backed value validator, which both import this package — are bound
+// after construction with BindPublisher / BindFieldValidator and verified by
+// Ready.
 type Deps struct {
 	Pool  *pgxpool.Pool
 	Clock clock.Clock
@@ -47,12 +58,18 @@ type Deps struct {
 	// normalizes values and the predicate engine compares them with the same
 	// declarations, so there is no process-wide fallback (ticket 06).
 	Registry *fieldtype.Registry
-	// Publisher delivers committed operations to ticket 10. The zero value
-	// discards events, which is the M1 default until collaboration lands.
-	Publisher Publisher
-	// FieldValidator validates normalized values against the database (ticket
-	// 11 checks link targets). The zero value skips the check.
-	FieldValidator FieldValueValidator
+	// Relations derives relation cells from the edge table inside the write
+	// transaction (ticket 02). It is required: without it a relation value is
+	// stored as submitted instead of being derived, which is a silent
+	// divergence, not a feature toggle.
+	Relations RelationMaintainer
+	// Jobs queues the table-level restore as a task (ticket 08). It is required:
+	// the endpoint exists, so a graph without a job framework cannot serve.
+	Jobs JobService
+	// Search maintains the derived full-table index of every write inside the
+	// same transaction (ticket 17). It is required for the same reason: a write
+	// that skips the index is a search that silently misses it.
+	Search SearchIndex
 }
 
 // Service is the record write service.
@@ -70,26 +87,39 @@ type Service struct {
 	publisher Publisher
 	// fieldValues is the late-bound database-backed value validator.
 	fieldValues FieldValueValidator
-	// relations is the late-bound relation maintenance of the edge-table field
-	// types (ticket 02).
+	// relations is the relation maintenance of the edge-table field types
+	// (ticket 02).
 	relations RelationMaintainer
 	// jobs is the asynchronous task seam of the table-level restore (ticket 08).
 	jobs JobService
-	// search is the derived full-table search index of ticket 17. The zero value
-	// keeps the index untouched.
+	// search is the derived full-table search index of ticket 17.
 	search SearchIndex
 }
 
-// SetPublisher installs the collaboration fan-out after composition. The
-// default discards events.
-func (s *Service) SetPublisher(p Publisher) {
-	if p != nil {
-		s.publisher = p
+// New builds the service. Every constructor input is required: a composition
+// that forgets one fails here, not on the first request that needs it.
+func New(d Deps) (*Service, error) {
+	if d.Pool == nil {
+		return nil, errors.New("records: a database pool is required")
 	}
-}
-
-// New builds the service with production defaults for anything omitted.
-func New(d Deps) *Service {
+	if d.Tables == nil {
+		return nil, errors.New("records: the data-model table store is required")
+	}
+	if d.Policy == nil {
+		return nil, errors.New("records: the policy service is required")
+	}
+	if d.Registry == nil {
+		return nil, errors.New("records: a field type registry is required")
+	}
+	if d.Relations == nil {
+		return nil, errors.New("records: the relation maintainer is required")
+	}
+	if d.Jobs == nil {
+		return nil, errors.New("records: the job service is required")
+	}
+	if d.Search == nil {
+		return nil, errors.New("records: the search index is required")
+	}
 	clk := clock.Or(d.Clock)
 	ids := idgen.Or(d.IDs)
 	log := d.Log
@@ -98,16 +128,39 @@ func New(d Deps) *Service {
 	}
 	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
 	alert := ports.AlertOr(d.Alert, log)
-	registry := fieldtype.Require(d.Registry)
-	publisher := d.Publisher
-	if publisher == nil {
-		publisher = NopPublisher{}
-	}
 	return &Service{
 		pool: d.Pool, clock: clk, ids: ids, auditor: auditor, alert: alert, log: log,
-		policy: d.Policy, config: d.Config, tables: d.Tables,
-		registry: registry, publisher: publisher, fieldValues: d.FieldValidator,
+		policy: d.Policy, config: d.Config, tables: d.Tables, registry: d.Registry,
+		relations: d.Relations, jobs: d.Jobs, search: d.Search,
+	}, nil
+}
+
+// BindPublisher installs the collaboration fan-out. The channel imports this
+// package, so the seam cannot be constructor input; Ready refuses a graph that
+// serves without it.
+func (s *Service) BindPublisher(p Publisher) { s.publisher = p }
+
+// BindFieldValidator installs the database-backed value validator (ticket 11
+// checks link targets). The link slice imports this package, so the seam cannot
+// be constructor input; Ready refuses a graph that serves without it.
+func (s *Service) BindFieldValidator(v FieldValueValidator) { s.fieldValues = v }
+
+// Ready reports the composition facts New cannot check for itself: the two
+// cycle-bound seams. The composition root calls it once before the graph
+// serves, so a forgotten binding is a start-up failure instead of a write that
+// quietly stops broadcasting or stops validating link targets.
+func (s *Service) Ready() error {
+	var missing []string
+	if s.publisher == nil {
+		missing = append(missing, "publisher")
 	}
+	if s.fieldValues == nil {
+		missing = append(missing, "field value validator")
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return errors.New("records: not ready: missing " + strings.Join(missing, ", "))
 }
 
 // Registry exposes the field type registry the write path normalizes with.
@@ -116,9 +169,6 @@ func (s *Service) Registry() *fieldtype.Registry { return s.registry }
 // --- authorization ---
 
 func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
-	if s.policy == nil {
-		return policy.Subject{}, errs.Internal(errors.New("records: policy service is not configured"))
-	}
 	return s.policy.SubjectFrom(ctx)
 }
 
@@ -131,9 +181,6 @@ func recordResource(table data.Table) policy.Resource {
 
 // authorize answers one decision for an already resolved subject.
 func (s *Service) authorize(ctx context.Context, sub policy.Subject, table data.Table, perm policy.Permission) error {
-	if s.policy == nil {
-		return errs.Internal(errors.New("records: policy service is not configured"))
-	}
 	decision, err := s.policy.Decide(ctx, sub, recordResource(table), perm)
 	if err != nil {
 		return err
