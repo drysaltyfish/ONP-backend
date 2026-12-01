@@ -130,19 +130,18 @@ func TestPageLimitProviderCapsProtocolMaximum(t *testing.T) {
 
 func TestUsageProviderIsInjected(t *testing.T) {
 	pool := testDatabase(t)
-	h := &harness{t: t, pool: pool, audit: &auditRecorder{}}
-	h.tenant = h.createTenant("acme")
+	tenant := createTenantRow(t, pool, "acme")
 	fake := fakeUsage{usage: configsvc.Usage{Apps: 3, Tables: 7, Records: 42, CollabConnections: 2}}
-	svc := configsvc.New(configsvc.Deps{Pool: pool, Audit: h.audit, Log: testLogger(), Usage: fake})
-	got, err := svc.Limits().Usage(context.Background(), h.tenant)
+	svc := configsvc.New(configsvc.Deps{Pool: pool, Log: testLogger(), Usage: fake})
+	got, err := svc.Limits().Usage(context.Background(), tenant)
 	if err != nil {
 		t.Fatalf("usage: %v", err)
 	}
 	if got != fake.usage {
 		t.Fatalf("usage = %#v, want %#v", got, fake.usage)
 	}
-	plain := configsvc.New(configsvc.Deps{Pool: pool, Audit: h.audit, Log: testLogger()})
-	if got, err := plain.Limits().Usage(context.Background(), h.tenant); err != nil || got != (configsvc.Usage{}) {
+	plain := configsvc.New(configsvc.Deps{Pool: pool, Log: testLogger()})
+	if got, err := plain.Limits().Usage(context.Background(), tenant); err != nil || got != (configsvc.Usage{}) {
 		t.Fatalf("nil provider usage = %#v, %v", got, err)
 	}
 }
@@ -153,10 +152,14 @@ func TestLimitsReadNoDatabaseAfterWarmup(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	_ = h.svc.Snapshot(h.tenant) // warm
-	h.pool.Close()
+	// Prove the hot path stays cache-only by hiding the storage: a read would
+	// find no row and degrade to the built-in default instead of 111.
+	if _, err := h.pool.Exec(context.Background(), "ALTER TABLE configs RENAME TO configs_hidden"); err != nil {
+		t.Fatalf("hide config storage: %v", err)
+	}
 	for i := 0; i < 1000; i++ {
 		if got := h.svc.Limits().Limit(h.tenant, configsvc.KeyAppCount); got != 111 {
-			t.Fatalf("limit after pool close = %d, want 111", got)
+			t.Fatalf("limit after storage loss = %d, want 111", got)
 		}
 	}
 }

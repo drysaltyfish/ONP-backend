@@ -133,7 +133,7 @@ func TestBatchWriteIsAtomic(t *testing.T) {
 	if got := h.countVersions(configsvc.ScopeGlobal, ""); got != versions {
 		t.Fatalf("versions after rejected batch = %d, want %d", got, versions)
 	}
-	if got := h.audit.count(configsvc.ActionConfigWrite); got != 1 {
+	if got := h.auditCount(configsvc.ActionConfigWrite); got != 1 {
 		t.Fatalf("audit writes = %d, want 1", got)
 	}
 }
@@ -174,4 +174,29 @@ func TestBatchSizeIsCapped(t *testing.T) {
 	if len(fields) != 1 || fields[0]["field"] != "items" {
 		t.Fatalf("diagnostics = %#v", fields)
 	}
+}
+
+// TestGlobalWriteIsAudited pins the regression that a platform-scoped global
+// write carries no tenant and still passes the real audit sink: the write must
+// commit and leave exactly one config.write row with a NULL tenant.
+func TestGlobalWriteIsAudited(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	if got := h.auditCount(configsvc.ActionConfigWrite); got != 0 {
+		t.Fatalf("config.write rows before the write = %d, want 0", got)
+	}
+	if _, err := h.svc.SetGlobal(ctx, platformActor(), items(t, map[string]any{configsvc.KeyAppCount: 150})); err != nil {
+		t.Fatalf("global write: %v", err)
+	}
+	if got := h.auditCount(configsvc.ActionConfigWrite); got != 1 {
+		t.Fatalf("config.write rows = %d, want 1", got)
+	}
+	var tenantID *string
+	if err := h.pool.QueryRow(ctx, "SELECT tenant_id FROM audit_logs WHERE action=$1", configsvc.ActionConfigWrite).Scan(&tenantID); err != nil {
+		t.Fatalf("load config.write audit row: %v", err)
+	}
+	if tenantID != nil {
+		t.Fatalf("global config audit tenant = %v, want NULL", *tenantID)
+	}
+	assertEntry(t, h.globalEntries(), configsvc.KeyAppCount, int64(150), configsvc.SourceGlobal)
 }

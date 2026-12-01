@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
-	"github.com/bitnp/onp-backend/internal/platform/httpx"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
+	"github.com/bitnp/onp-backend/internal/testutil"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -37,20 +38,48 @@ type apiClient struct {
 	base string
 }
 
-func newAPIClient(t *testing.T, svc *configsvc.Service, extra func(chi.Router)) *apiClient {
+// newAPIClient points at the stack's assembled server: production middleware
+// chain, production route table and the test credential from the X-Test-*
+// header constants.
+func newAPIClient(t *testing.T, h *harness) *apiClient {
 	t.Helper()
-	r := chi.NewRouter()
-	r.Use(httpx.RequestID)
-	r.Route("/v1", func(v1 chi.Router) {
-		v1.Use(fakeAuthMiddleware)
-		httpx.Mount(v1, svc.Routes())
-		if extra != nil {
-			extra(v1)
+	return &apiClient{t: t, base: h.stack.Server.URL}
+}
+
+// doAs serves one request through an additional service's own mount with a
+// service-level actor. It exists for the construction-time seams app.Build does
+// not expose (the usage provider); the handler and error envelope are the
+// production ones.
+func doAs(t *testing.T, svc *configsvc.Service, method, path string, body any, actor configsvc.Actor) apiResponse {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
 		}
-	})
-	ts := httptest.NewServer(r)
-	t.Cleanup(ts.Close)
-	return &apiClient{t: t, base: ts.URL}
+		reader = bytes.NewReader(payload)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	ctx := reqctx.WithTenantID(req.Context(), actor.TenantID)
+	ctx = reqctx.WithUserID(ctx, actor.UserID)
+	ctx = reqctx.WithScopes(ctx, actor.Scopes)
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	router := chi.NewRouter()
+	router.Route("/v1", func(v1 chi.Router) { svc.Mount(v1) })
+	router.ServeHTTP(rec, req)
+	out := apiResponse{status: rec.Code, header: rec.Header().Clone()}
+	if raw := bytes.TrimSpace(rec.Body.Bytes()); len(raw) > 0 {
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err == nil {
+			out.body = decoded
+		}
+	}
+	return out
 }
 
 func (c *apiClient) do(method, path string, body any, headers map[string]string) apiResponse {
@@ -92,16 +121,28 @@ func (c *apiClient) do(method, path string, body any, headers map[string]string)
 	return out
 }
 
+// platformHeaders carry a tenant only because the test auth bridge needs one to
+// authenticate; the configuration handlers authorize the platform scope and
+// ignore that tenant for global reads and writes.
 func platformHeaders() map[string]string {
-	return map[string]string{"X-Test-Scopes": "platform_admin"}
+	return map[string]string{
+		testutil.HeaderTenant: "platform", testutil.HeaderUser: "user-platform",
+		testutil.HeaderScopes: "platform_admin",
+	}
 }
 
 func adminHeaders(tenantID string) map[string]string {
-	return map[string]string{"X-Test-Tenant": tenantID, "X-Test-User": "user-admin", "X-Test-Scopes": "tenant_admin"}
+	return map[string]string{
+		testutil.HeaderTenant: tenantID, testutil.HeaderUser: "user-admin",
+		testutil.HeaderScopes: "tenant_admin",
+	}
 }
 
 func memberHeaders(tenantID string) map[string]string {
-	return map[string]string{"X-Test-Tenant": tenantID, "X-Test-User": "user-member", "X-Test-Scopes": "member"}
+	return map[string]string{
+		testutil.HeaderTenant: tenantID, testutil.HeaderUser: "user-member",
+		testutil.HeaderScopes: "member",
+	}
 }
 
 func findEntry(t *testing.T, body map[string]any, key string) map[string]any {
@@ -121,7 +162,7 @@ func findEntry(t *testing.T, body map[string]any, key string) map[string]any {
 
 func TestAdminGlobalConfigHTTP(t *testing.T) {
 	h := newHarness(t)
-	c := newAPIClient(t, h.svc, nil)
+	c := newAPIClient(t, h)
 
 	res := c.do(http.MethodGet, "/v1/admin/config", nil, platformHeaders())
 	if res.status != http.StatusOK {
@@ -184,7 +225,7 @@ func TestAdminGlobalConfigHTTP(t *testing.T) {
 func TestAdminTenantConfigHTTP(t *testing.T) {
 	h := newHarness(t)
 	other := h.createTenant("other")
-	c := newAPIClient(t, h.svc, nil)
+	c := newAPIClient(t, h)
 	path := "/v1/admin/tenants/" + h.tenant + "/config"
 
 	res := c.do(http.MethodPut, path, map[string]any{
@@ -230,7 +271,7 @@ func TestAdminTenantConfigHTTP(t *testing.T) {
 
 func TestAdminConfigVersionsAndRollbackHTTP(t *testing.T) {
 	h := newHarness(t)
-	c := newAPIClient(t, h.svc, nil)
+	c := newAPIClient(t, h)
 
 	if _, err := h.svc.SetGlobal(t.Context(), platformActor(), items(t, map[string]any{configsvc.KeyAppCount: 150})); err != nil {
 		t.Fatalf("seed: %v", err)
@@ -272,7 +313,7 @@ func TestAdminConfigVersionsAndRollbackHTTP(t *testing.T) {
 
 func TestAdminFeaturesHTTP(t *testing.T) {
 	h := newHarness(t)
-	c := newAPIClient(t, h.svc, nil)
+	c := newAPIClient(t, h)
 
 	res := c.do(http.MethodGet, "/v1/admin/features", nil, adminHeaders(h.tenant))
 	if res.status != http.StatusOK {
@@ -304,7 +345,7 @@ func TestAdminFeaturesHTTP(t *testing.T) {
 
 func TestAdminLimitsHTTP(t *testing.T) {
 	h := newHarness(t)
-	c := newAPIClient(t, h.svc, nil)
+	c := newAPIClient(t, h)
 
 	res := c.do(http.MethodGet, "/v1/admin/limits", nil, adminHeaders(h.tenant))
 	if res.status != http.StatusOK {
@@ -339,16 +380,14 @@ func TestAdminLimitsHTTP(t *testing.T) {
 }
 
 func TestAdminUsageHTTP(t *testing.T) {
-	pool := testDatabase(t)
-	audit := &auditRecorder{}
+	stack := testutil.NewStack(t)
 	fake := fakeUsage{usage: configsvc.Usage{Apps: 4, Tables: 9, Records: 120, CollabConnections: 3}}
-	svc := configsvc.New(configsvc.Deps{Pool: pool, Audit: audit, Log: testLogger(), Usage: fake})
-	h := &harness{t: t, pool: pool, svc: svc, audit: audit}
-	h.tenant = h.createTenant("acme")
-	other := h.createTenant("other")
-	c := newAPIClient(t, svc, nil)
+	svc := configsvc.New(configsvc.Deps{Pool: stack.Pool, Log: testLogger(), Usage: fake})
+	t.Cleanup(svc.Close)
+	tenant := createTenantRow(t, stack.Pool, "acme")
+	other := createTenantRow(t, stack.Pool, "other")
 
-	res := c.do(http.MethodGet, "/v1/admin/usage", nil, adminHeaders(h.tenant))
+	res := doAs(t, svc, http.MethodGet, "/v1/admin/usage", nil, tenantAdminActor(tenant))
 	if res.status != http.StatusOK {
 		t.Fatalf("usage = %d %v", res.status, res.body)
 	}
@@ -356,11 +395,11 @@ func TestAdminUsageHTTP(t *testing.T) {
 		t.Fatalf("usage body = %v", res.body)
 	}
 
-	res = c.do(http.MethodGet, "/v1/admin/usage?tenant_id="+other, nil, adminHeaders(h.tenant))
+	res = doAs(t, svc, http.MethodGet, "/v1/admin/usage?tenant_id="+other, nil, tenantAdminActor(tenant))
 	if res.status != http.StatusForbidden {
 		t.Fatalf("cross tenant usage = %d", res.status)
 	}
-	res = c.do(http.MethodGet, "/v1/admin/usage?tenant_id="+other, nil, platformHeaders())
+	res = doAs(t, svc, http.MethodGet, "/v1/admin/usage?tenant_id="+other, nil, platformActor())
 	if res.status != http.StatusOK {
 		t.Fatalf("platform usage for tenant = %d %v", res.status, res.body)
 	}
@@ -390,7 +429,7 @@ func TestTenantPatchLimitsMapping(t *testing.T) {
 // no batch is half applied and every success gets a strictly higher version.
 func TestConcurrentAdminPutHTTP(t *testing.T) {
 	h := newHarness(t)
-	c := newAPIClient(t, h.svc, nil)
+	c := newAPIClient(t, h)
 	path := "/v1/admin/tenants/" + h.tenant + "/config"
 
 	const writers = 6
