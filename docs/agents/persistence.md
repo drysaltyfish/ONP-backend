@@ -23,9 +23,10 @@
 
 ## 4. 构造默认值
 
-- `clock.Or(c)`、`idgen.Or(g)`、`ports.AuditOr(sink, log)` 提供三段有分支的默认实现；服务的 `New(Deps)` 用它们，不各自复制 `if x == nil`。
+- `clock.Or(c)`、`idgen.Or(g)`、`ports.AuditOr(sink, log)`、`ports.AlertOr(sink, log)` 提供有分支的默认实现；服务的 `New(Deps)` 用它们，不各自复制 `if x == nil`。
+- 没有可用默认的依赖不套 `Or`：`identity.Deps.Signer` 是签名密钥，`identity.New` 在构造期直接失败（装配期 fail fast），把 nil 藏到请求期等于把装配错误变成 500。
 - `slog.Default()` 的默认保留内联，不为它建包。
-- 默认实现不变：clock 是 System、ids 是 ULID、audit 是 LogAudit。
+- 默认实现不变：clock 是 System、ids 是 ULID、audit 是 LogAudit、alert 是 LogAlert。
 
 ## 5. 审计写入
 
