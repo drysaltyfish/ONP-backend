@@ -11,6 +11,7 @@
 | POST | `/v1/tables/{id}/records:query` | `record:read` | 筛选 DSL + 排序 + 分页 + `fields` |
 | GET | `/v1/tables/{id}/records/{rid}` | `record:read` | 单条读取；`fields` 显式选字段 |
 | POST | `/v1/tables/{id}/records:aggregate` | `record:read` | 聚合与分组（见「聚合与分组」）；`x-pagination: none` |
+| GET | `/v1/tables/{id}/records:search` | `record:read` | 全表搜索（见「全表搜索」）；`x-pagination: none` |
 
 响应外壳：
 
@@ -248,3 +249,37 @@ SELECT (data->'<g1>'), (data->'<g2>'), count(*), (sum((data->>'<n>')::numeric)):
 | `BenchmarkAggregate100k` / `TestAggregate100kP95` | ~270 ms（目标 ≤ 400 ms） |
 
 `go test ./internal/query -run TestAggregate100kP95 -v` 输出实测值；`-bench BenchmarkAggregate100k` 可重复测量。
+## 全表搜索（17）
+
+`GET /v1/tables/{id}/records:search?q=&fields=&limit=` 在同一个读管道里取数：
+分词与索引由 `internal/search` 负责，SQL、投影、行谓词沿用本包的编译器与投影。
+
+- `q` 必填，空白 → 422 `validation.search_query_empty`；`limit` 默认 20、上限 100（超出 422
+  `limit.page_size_exceeded`）；没有 `offset`/`cursor`，响应没有 `total`。
+- 响应 `{items, highlights, truncated}`；`items` 是同一套投影与字段裁剪后的记录，
+  `highlights` 是 `record_id → field_id → 原文片段`（Go 侧生成，无 markup）。
+- 缺省检索并返回调用者可读的文本类字段（`text`/`phone`/`url`）；显式 `fields` 与列表同义
+  （同时限定检索与返回），含不可读/不存在字段 → 403 `field.forbidden`。
+- 行谓词仍由 `catalog.scopeClause` 编进同一个 `WHERE`：命中集合来自 `record_search`
+  的 GIN 索引，再与 `records` 内连接，谓词之外的记录不会返回。
+- 查询词条过滤（单字虚词、疑问填充词）与单字召回策略见 `docs/search.md`。
+- 索引模型版本不一致或重建未完成 → 409 `search.reindex_required`；重建端点见 `docs/search.md`。
+
+SQL 形状（值全部参数化，字段 ID 只来自已校验的字段定义）：
+
+```sql
+SELECT <records 列>
+  FROM records
+  JOIN (SELECT DISTINCT record_id FROM record_search
+         WHERE table_id = $1 AND field_id = ANY($3)
+           AND to_tsvector('simple', tokens) @@ plainto_tsquery('simple', $4)) hit
+    ON hit.record_id = records.id
+ WHERE records.table_id = $1 AND records.tenant_id = $2 AND records.deleted_at IS NULL
+   AND <row predicate>
+ ORDER BY records.id
+ LIMIT $5
+```
+
+`internal/query` 不写 `record_search`：索引由记录写路径（`internal/records` 的
+`SearchIndex` 接缝）在同一事务内维护。
+

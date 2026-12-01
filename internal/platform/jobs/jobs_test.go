@@ -228,11 +228,40 @@ func TestWorkerRunsAJobToSuccess(t *testing.T) {
 
 // TestWorkerFailsAJobWithoutAHandler: a job type whose handler is not
 // registered in this process fails instead of sitting in the queue forever.
+//
+// The framework of the assembled application registers a handler for every job
+// type its slices ship — ticket 17 registered search_reindex, the type this test
+// used to stand for as "unhandled" — so the assertion owns a framework of its
+// own. That keeps it about the framework rule (an unregistered type must not sit
+// in the queue) and independent of which slices the composition happens to
+// include.
 func TestWorkerFailsAJobWithoutAHandler(t *testing.T) {
 	h := newHarness(t)
-	h.start()
-	job := h.submit(jobs.SubmitInput{Type: jobs.KindSearchReindex})
-	failed := h.waitStatus(job.ID, jobs.StatusFailed)
+	// seam: 任务基座测试豁免（spec D13/R5）：装配为每个任务类型都注册了 handler，断言「未注册类型必须失败」需要一个没有 handler 的框架实例。
+	bare := jobs.New(jobs.Deps{Pool: h.stack.Pool, Audit: h.stack.Runtime.Audit, Dir: h.dir})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	bare.Start(ctx)
+	job, err := bare.Submit(h.ctx(), jobs.SubmitInput{Type: jobs.KindSearchReindex})
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	var failed jobs.Job
+	for time.Now().Before(deadline) {
+		current, err := bare.Get(h.ctx(), job.ID)
+		if err != nil {
+			t.Fatalf("get job %s: %v", job.ID, err)
+		}
+		if current.Status == jobs.StatusFailed {
+			failed = current
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if failed.ID == "" {
+		t.Fatalf("job %s never failed", job.ID)
+	}
 	if failed.Error == nil || failed.Error.Code != "job.handler_unavailable" {
 		t.Fatalf("error = %+v, want job.handler_unavailable", failed.Error)
 	}
