@@ -35,9 +35,15 @@
 
 `httpx.Route` 的 `Body` 与 `MaxBody` 决定 `httpx.Mount` 给该路由挂什么中间件，并**发布**给路由链之外的层。
 `httpx.Mount` 注册路由的同时把每条路由声明的策略编进 `httpx.PolicyFor` 可查询的匹配表；
-`server.New` 不再全局挂 `BodyLimit`/`RequireJSON`，也不再有进程级可变上限，只把组合默认
+`server.New` 不再全局挂 `BodyLimit`/`RequireJSON`，也不再读进程级可变上限，只把组合默认
 （`MaxBodyBytes`，1 MiB）通过 `httpx.BodyDefault` 发布到请求上（装在 `/v1` 链首）。
 因此一个路由的 body 策略只由路由表描述。
+
+这张策略表**仍是进程级状态**：它是 `Mount` 期写入的进程级快照，`PolicyFor` 在服务期只读。
+快照按 `method + path` 去重、先注册者胜——同一进程里挂第二张路由表时，同 `method + path`
+的后挂声明会被**忽略**，不会覆盖第一张表。前提是「同一进程只有一个组装点」（所有挂载都来自
+同一份路由声明）；测试里多个 `testutil.NewStack` 共享进程却仍正确，正是因为它们声明的是同一张表。
+要在同进程挂多张不同路由表，得先把策略表从包级变量改成按路由器实例持有。
 
 | `Body` | 构造 | 媒体类型校验 | 请求体上限 |
 |---|---|---|---|
