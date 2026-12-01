@@ -39,3 +39,13 @@
 
 - 事务骨架、错误映射、`Querier` 类型、唯一约束判定已收敛；生产代码中 `tx.Rollback` 只剩 `db.InTx` 内部与 `migrate.go`。
 - 测试文件里的显式事务是调用方事务（并发快照、回滚语义用例），不属于生产骨架。
+
+## 7. 快照读
+
+- 快照读（`query.SnapshotPage` / `query.Snapshot`）在调用方的 `REPEATABLE READ` 事务里读页，
+  但**读上下文（`records.ReadScope`）必须在事务外解析一次**，再把 scope 传进去：
+  调用方先 `query.PrepareSnapshot(ctx, table)`，然后 `db.InTx` 里只调 `SnapshotPage(ctx, tx, scope, req)`。
+- 原因：解析读上下文要读表、读字段、查一次判定，每条读语句各占一个池连接。已经持有一个事务连接时
+  再要连接，等于「一个补齐会话占两个连接」；并发接近池容量时全部互相等待（票 24 的 P2）。
+- 这与写路径的既有约定同源（`records` 在事务外解析授权，见 `records/session.go`）：
+  **不要在事务里发起第二条池查询**。新增读事务入口时照此形状办。
