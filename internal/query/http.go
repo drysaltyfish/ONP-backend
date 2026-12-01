@@ -22,25 +22,17 @@ func (s *Service) Mount(r chi.Router) {
 	r.Get("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleGetRecord))
 }
 
-// pageResponse is the list and query envelope. total is present in offset mode
-// only; next_cursor is present while another page exists.
-type pageResponse struct {
-	Items      []records.Record `json:"items"`
-	Total      *int             `json:"total,omitempty"`
-	NextCursor string           `json:"next_cursor,omitempty"`
-}
-
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	tenantID := reqctx.TenantID(r.Context())
-	params, err := pagination.Parse(r, s.limitProvider(), tenantID)
+	limit, offset, cursor, err := s.pageInput(r, tenantID)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	page, err := s.Page(r.Context(), httpx.PathParam(r, "table_id"), Request{Limit: params.Limit, Offset: params.Offset, Cursor: params.Cursor})
+	page, err := s.Page(r.Context(), httpx.PathParam(r, "table_id"), Request{Limit: limit, Offset: offset, Cursor: cursor})
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: pageResponse{Items: page.Items, Total: page.Total, NextCursor: page.NextCursor}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: recordPage(page)}, nil
 }
 
 func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -49,7 +41,7 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) (httpx.Res
 		return httpx.Result{}, err
 	}
 	tenantID := reqctx.TenantID(r.Context())
-	params, err := pagination.Parse(r, s.limitProvider(), tenantID)
+	limit, offset, cursor, err := s.pageInput(r, tenantID)
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -59,9 +51,9 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) (httpx.Res
 	req := Request{
 		Filter: body.Filter,
 		Sort:   body.Sort,
-		Limit:  params.Limit,
-		Offset: params.Offset,
-		Cursor: params.Cursor,
+		Limit:  limit,
+		Offset: offset,
+		Cursor: cursor,
 		Fields: body.Fields,
 	}
 	if body.Limit != nil {
@@ -77,7 +69,7 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) (httpx.Res
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: pageResponse{Items: page.Items, Total: page.Total, NextCursor: page.NextCursor}}, nil
+	return httpx.Result{Status: http.StatusOK, Body: recordPage(page)}, nil
 }
 
 func (s *Service) handleGetRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -86,6 +78,44 @@ func (s *Service) handleGetRecord(w http.ResponseWriter, r *http.Request) (httpx
 		return httpx.Result{}, err
 	}
 	return httpx.Result{Status: http.StatusOK, Body: record}, nil
+}
+
+// pageInput resolves the paging form of a records request. The read supports
+// both forms, so the request picks one; asking for both at once stays the
+// validation failure clients already know.
+func (s *Service) pageInput(r *http.Request, tenantID string) (limit int, offset *int, cursor string, err error) {
+	q := r.URL.Query()
+	if q.Has("offset") && q.Has("cursor") {
+		return 0, nil, "", errs.Invalid("offset and cursor are mutually exclusive")
+	}
+	if q.Has("cursor") {
+		keyset, err := pagination.Keyset(r, s.limitProvider(), tenantID)
+		if err != nil {
+			return 0, nil, "", err
+		}
+		return keyset.Limit, nil, keyset.Cursor, nil
+	}
+	offsetPage, err := pagination.Offset(r, s.limitProvider(), tenantID)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	if q.Get("offset") == "" {
+		return offsetPage.Limit, nil, "", nil
+	}
+	return offsetPage.Limit, &offsetPage.Offset, "", nil
+}
+
+// recordPage renders one read in the shared page envelope. This resource
+// serves both pagination forms, so the fields the service filled decide the
+// shape: total while paging by offset, next_cursor while another page exists.
+// The offset page that hands over to a cursor walk carries both, which is the
+// shape clients already rely on, so neither member is dropped here.
+func recordPage(page Page) pagination.Page[records.Record] {
+	return pagination.Page[records.Record]{
+		Items:      page.Items,
+		Total:      page.Total,
+		NextCursor: page.NextCursor,
+	}
 }
 
 // queryBody is the request body of records:query. Presence flags are pointers so
@@ -149,7 +179,8 @@ func fieldsParam(r *http.Request) []string {
 	return out
 }
 
-// limitProvider adapts the injected page-size provider to pagination.Parse.
+// limitProvider adapts the injected page-size provider to the pagination
+// entry points.
 func (s *Service) limitProvider() pagination.LimitProvider {
 	if s.config == nil {
 		return nil
