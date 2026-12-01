@@ -26,7 +26,7 @@ func (s *Service) Routes() []httpx.Route {
 // --- roles ---
 
 func (s *Service) handleListRoles(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
+	p, err := pagination.Offset(r, s.pageLimits(), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -79,7 +79,7 @@ func (s *Service) handleDeleteRole(w http.ResponseWriter, r *http.Request) (http
 // --- bindings ---
 
 func (s *Service) handleListBindings(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
+	p, err := pagination.Offset(r, s.pageLimits(), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}

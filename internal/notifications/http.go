@@ -4,9 +4,11 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 )
 
 // Routes describes the notification endpoints. Every path is relative to the
@@ -20,7 +22,7 @@ func (s *Service) Routes() []httpx.Route {
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	params, err := pagination.Offset(r, nil, "")
+	params, err := pagination.Offset(r, configsvc.PageLimitProvider(s.config), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}

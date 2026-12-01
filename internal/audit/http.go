@@ -55,7 +55,7 @@ func (s *Service) handleListAudit(w http.ResponseWriter, r *http.Request) (httpx
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	form, err := pageForm(r, caller.TenantID)
+	form, err := s.pageForm(r, caller.TenantID)
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -106,7 +106,7 @@ func (s *Service) handleListAlerts(w http.ResponseWriter, r *http.Request) (http
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	form, err := pageForm(r, caller.TenantID)
+	form, err := s.pageForm(r, caller.TenantID)
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -196,8 +196,8 @@ func scopedTenant(requested string, caller adminCaller) (string, error) {
 // pageForm resolves the paging form of an audit or alert list. Both lists serve
 // offset and cursor paging, so the shared both-form entry decides which one the
 // request picked and hands the service its Form directly.
-func pageForm(r *http.Request, tenantID string) (pagination.Form, error) {
-	both, err := pagination.ForBoth(r, nil, tenantID)
+func (s *Service) pageForm(r *http.Request, tenantID string) (pagination.Form, error) {
+	both, err := pagination.ForBoth(r, s.pageLimits, tenantID)
 	if err != nil {
 		return pagination.Form{}, err
 	}

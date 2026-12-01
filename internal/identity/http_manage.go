@@ -44,7 +44,7 @@ func (s *Service) handleListTenants(w http.ResponseWriter, r *http.Request) (htt
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
+	p, err := pagination.Offset(r, s.pageLimits, reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -106,7 +106,7 @@ func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) (httpx
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
+	p, err := pagination.Offset(r, s.pageLimits, reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -187,7 +187,7 @@ func (s *Service) handleListGroups(w http.ResponseWriter, r *http.Request) (http
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	p, err := pagination.Offset(r, nil, reqctx.TenantID(r.Context()))
+	p, err := pagination.Offset(r, s.pageLimits, reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
