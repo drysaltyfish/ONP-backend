@@ -104,10 +104,18 @@ type Runtime struct {
 	Link          *link.Repairer
 	Bus           *events.Bus
 	Authenticator server.Authenticator
+	// Ready reports whether the process can accept traffic. Build leaves it
+	// nil so Serve answers from the pool; the root composition overrides it
+	// with the migration result, so a failed migration still serves liveness
+	// but reports 503 readiness.
+	Ready func(context.Context) error
 	// Mount registers the route table on the versioned router. It is derived
 	// from Routes, so the registrations, the public-path predicate and the
 	// table itself cannot drift apart.
 	Mount func(chi.Router)
+	// pool is the database handle Build received. Serve uses it for the
+	// idempotency store; Close never closes it, the caller owns the pool.
+	pool *pgxpool.Pool
 }
 
 // Build assembles the service graph. It performs no migration, no listener and
@@ -363,6 +371,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Link:          linkRepair,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
+		pool:          pool,
 	}
 	routes := rt.Routes()
 	if err := routes.Validate(); err != nil {
