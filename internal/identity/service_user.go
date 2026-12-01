@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 )
@@ -44,7 +45,7 @@ func (s *Service) CreateUser(ctx context.Context, actor Actor, req CreateUserReq
 		return User{}, err
 	}
 	if err := s.store.CreateUser(ctx, tx, user); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok {
+		if constraint, ok := db.UniqueViolation(err); ok {
 			switch constraint {
 			case "users_username_key":
 				return User{}, errs.Conflict("user.username_conflict", "username already exists")
@@ -164,7 +165,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor Actor, userID string, re
 	}
 	user.UpdatedAt = now
 	if err := s.store.UpdateUser(ctx, tx, user); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "users_email_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "users_email_key" {
 			return User{}, errs.Conflict("user.email_conflict", "email already exists")
 		}
 		return User{}, errs.Internal(err)

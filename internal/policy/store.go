@@ -7,7 +7,6 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -351,13 +350,5 @@ func (s *Store) AppIDs(ctx context.Context, q db.Querier, tenantID, userID strin
 }
 
 // --- helpers ---
-
-func uniqueConstraint(err error) (string, bool) {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return pgErr.ConstraintName, true
-	}
-	return "", false
-}
 
 func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }

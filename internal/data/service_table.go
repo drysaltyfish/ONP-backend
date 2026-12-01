@@ -78,7 +78,7 @@ func (s *Service) createTableTx(ctx context.Context, tx pgx.Tx, app App, in Tabl
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := insertTable(ctx, tx, table); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "tables_app_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tables_app_name_key" {
 			return Table{}, nil, errTableNameConflict()
 		}
 		return Table{}, nil, errs.Internal(err)
@@ -165,7 +165,7 @@ func (s *Service) createFieldTx(ctx context.Context, tx pgx.Tx, table Table, spe
 		field.Property = prepared.Property
 	}
 	if err := insertField(ctx, tx, field); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok {
+		if constraint, ok := db.UniqueViolation(err); ok {
 			switch constraint {
 			case "fields_table_name_key":
 				return Field{}, errFieldNameConflict()
@@ -241,7 +241,7 @@ func (s *Service) UpdateTable(ctx context.Context, tableID string, patch TablePa
 	}
 	locked.UpdatedAt = s.now()
 	if err := updateTable(ctx, tx, locked); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "tables_app_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "tables_app_name_key" {
 			return Table{}, errTableNameConflict()
 		}
 		return Table{}, errs.Internal(err)
