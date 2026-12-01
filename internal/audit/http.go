@@ -12,7 +12,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
-	"github.com/go-chi/chi/v5"
 )
 
 // Administrator scopes mirrored from the identity slice. The audit package
@@ -47,43 +46,38 @@ func adminCallerFrom(ctx context.Context) (adminCaller, error) {
 	}, nil
 }
 
-func (s *Service) fail(w http.ResponseWriter, r *http.Request, err error) {
-	errs.LogWrite(r.Context(), s.log, w, r, err)
-}
-
-func (s *Service) handleListAudit(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleListAudit(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	caller, err := adminCallerFrom(r.Context())
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	filter, err := auditFilterFrom(r, caller)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	params, err := pageParams(r, caller.TenantID)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	page, err := s.ListAudit(r.Context(), filter, params)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, page)
+	return httpx.Result{Status: http.StatusOK, Body: page}, nil
 }
 
+// handleExportAudit streams a CSV attachment and therefore stays a bare
+// http.HandlerFunc (it is on the non-JSON whitelist, see
+// docs/agents/http-layer.md); errors still go through the single writer.
 func (s *Service) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 	caller, err := adminCallerFrom(r.Context())
 	if err != nil {
-		s.fail(w, r, err)
+		errs.LogWrite(r.Context(), s.log, w, r, err)
 		return
 	}
 	filter, err := auditFilterFrom(r, caller)
 	if err != nil {
-		s.fail(w, r, err)
+		errs.LogWrite(r.Context(), s.log, w, r, err)
 		return
 	}
 	file, err := s.prepareAuditExport(r.Context(), filter, exportActor{
@@ -91,7 +85,7 @@ func (s *Service) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 		RequestID: reqctx.RequestID(r.Context()),
 	})
 	if err != nil {
-		s.fail(w, r, err)
+		errs.LogWrite(r.Context(), s.log, w, r, err)
 		return
 	}
 	defer file.Close()
@@ -103,48 +97,41 @@ func (s *Service) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, file.Reader())
 }
 
-func (s *Service) handleListAlerts(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleListAlerts(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	caller, err := adminCallerFrom(r.Context())
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	filter, err := alertFilterFrom(r, caller)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	params, err := pageParams(r, caller.TenantID)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	page, err := s.ListAlerts(r.Context(), filter, params)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, page)
+	return httpx.Result{Status: http.StatusOK, Body: page}, nil
 }
 
-func (s *Service) handleAckAlert(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleAckAlert(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	caller, err := adminCallerFrom(r.Context())
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	id := chi.URLParam(r, "alert_id")
+	id := httpx.PathParam(r, "alert_id")
 	if id == "" {
-		s.fail(w, r, errs.NotFound("alert"))
-		return
+		return httpx.Result{}, errs.NotFound("alert")
 	}
 	if err := s.AckAlert(r.Context(), id, AckActor{
 		UserID: caller.UserID, TenantID: caller.TenantID, Platform: caller.Platform,
 	}); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.NoContent(w)
+	return httpx.Result{Status: http.StatusNoContent}, nil
 }
 
 func auditFilterFrom(r *http.Request, caller adminCaller) (Filter, error) {

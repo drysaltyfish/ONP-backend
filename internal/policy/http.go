@@ -3,7 +3,6 @@ package policy
 import (
 	"net/http"
 
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -13,14 +12,14 @@ import (
 // Mount registers the role and role-binding endpoints under /v1. The root
 // composition mounts this next to the other slices.
 func (s *Service) Mount(r chi.Router) {
-	r.Get("/apps/{app_id}/roles", s.handleListRoles)
-	r.Post("/apps/{app_id}/roles", s.handleCreateRole)
-	r.Get("/apps/{app_id}/roles/{role_id}", s.handleGetRole)
-	r.Patch("/apps/{app_id}/roles/{role_id}", s.handleUpdateRole)
-	r.Delete("/apps/{app_id}/roles/{role_id}", s.handleDeleteRole)
-	r.Get("/apps/{app_id}/role-bindings", s.handleListBindings)
-	r.Post("/apps/{app_id}/role-bindings", s.handleCreateBinding)
-	r.Delete("/apps/{app_id}/role-bindings/{binding_id}", s.handleDeleteBinding)
+	r.Get("/apps/{app_id}/roles", httpx.Endpoint(s.handleListRoles))
+	r.Post("/apps/{app_id}/roles", httpx.Endpoint(s.handleCreateRole))
+	r.Get("/apps/{app_id}/roles/{role_id}", httpx.Endpoint(s.handleGetRole))
+	r.Patch("/apps/{app_id}/roles/{role_id}", httpx.Endpoint(s.handleUpdateRole))
+	r.Delete("/apps/{app_id}/roles/{role_id}", httpx.Endpoint(s.handleDeleteRole))
+	r.Get("/apps/{app_id}/role-bindings", httpx.Endpoint(s.handleListBindings))
+	r.Post("/apps/{app_id}/role-bindings", httpx.Endpoint(s.handleCreateBinding))
+	r.Delete("/apps/{app_id}/role-bindings/{binding_id}", httpx.Endpoint(s.handleDeleteBinding))
 }
 
 type listResponse[T any] struct {
@@ -28,111 +27,92 @@ type listResponse[T any] struct {
 	Total int `json:"total"`
 }
 
-func (s *Service) fail(w http.ResponseWriter, r *http.Request, err error) {
-	errs.LogWrite(r.Context(), s.log, w, r, err)
-}
-
-func appIDOf(r *http.Request) string { return chi.URLParam(r, "app_id") }
-
 // --- roles ---
 
-func (s *Service) handleListRoles(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleListRoles(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	p, err := pagination.Parse(r, nil, reqctx.TenantID(r.Context()))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	roles, err := s.ListRoles(r.Context(), appIDOf(r))
+	roles, err := s.ListRoles(r.Context(), httpx.PathParam(r, "app_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	pages, total := pageRoles(roles, p)
-	httpx.JSON(w, http.StatusOK, listResponse[Role]{Items: pages, Total: total})
+	return httpx.Result{Status: http.StatusOK, Body: listResponse[Role]{Items: pages, Total: total}}, nil
 }
 
-func (s *Service) handleCreateRole(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleCreateRole(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var req RoleInput
 	if err := httpx.Decode(w, r, &req); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	role, err := s.CreateRole(r.Context(), appIDOf(r), req)
+	role, err := s.CreateRole(r.Context(), httpx.PathParam(r, "app_id"), req)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusCreated, role)
+	return httpx.Result{Status: http.StatusCreated, Body: role}, nil
 }
 
-func (s *Service) handleGetRole(w http.ResponseWriter, r *http.Request) {
-	role, err := s.GetRole(r.Context(), appIDOf(r), chi.URLParam(r, "role_id"))
+func (s *Service) handleGetRole(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	role, err := s.GetRole(r.Context(), httpx.PathParam(r, "app_id"), httpx.PathParam(r, "role_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, role)
+	return httpx.Result{Status: http.StatusOK, Body: role}, nil
 }
 
-func (s *Service) handleUpdateRole(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleUpdateRole(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var req RolePatch
 	if err := httpx.Decode(w, r, &req); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	role, err := s.UpdateRole(r.Context(), appIDOf(r), chi.URLParam(r, "role_id"), req)
+	role, err := s.UpdateRole(r.Context(), httpx.PathParam(r, "app_id"), httpx.PathParam(r, "role_id"), req)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, role)
+	return httpx.Result{Status: http.StatusOK, Body: role}, nil
 }
 
-func (s *Service) handleDeleteRole(w http.ResponseWriter, r *http.Request) {
-	if err := s.DeleteRole(r.Context(), appIDOf(r), chi.URLParam(r, "role_id")); err != nil {
-		s.fail(w, r, err)
-		return
+func (s *Service) handleDeleteRole(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	if err := s.DeleteRole(r.Context(), httpx.PathParam(r, "app_id"), httpx.PathParam(r, "role_id")); err != nil {
+		return httpx.Result{}, err
 	}
-	httpx.NoContent(w)
+	return httpx.Result{Status: http.StatusNoContent}, nil
 }
 
 // --- bindings ---
 
-func (s *Service) handleListBindings(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleListBindings(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	p, err := pagination.Parse(r, nil, reqctx.TenantID(r.Context()))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	bindings, err := s.ListBindings(r.Context(), appIDOf(r))
+	bindings, err := s.ListBindings(r.Context(), httpx.PathParam(r, "app_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	pages, total := pageBindings(bindings, p)
-	httpx.JSON(w, http.StatusOK, listResponse[RoleBinding]{Items: pages, Total: total})
+	return httpx.Result{Status: http.StatusOK, Body: listResponse[RoleBinding]{Items: pages, Total: total}}, nil
 }
 
-func (s *Service) handleCreateBinding(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleCreateBinding(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var req RoleBinding
 	if err := httpx.Decode(w, r, &req); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	binding, err := s.CreateBinding(r.Context(), appIDOf(r), req)
+	binding, err := s.CreateBinding(r.Context(), httpx.PathParam(r, "app_id"), req)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusCreated, binding)
+	return httpx.Result{Status: http.StatusCreated, Body: binding}, nil
 }
 
-func (s *Service) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
-	if err := s.DeleteBinding(r.Context(), appIDOf(r), chi.URLParam(r, "binding_id")); err != nil {
-		s.fail(w, r, err)
-		return
+func (s *Service) handleDeleteBinding(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	if err := s.DeleteBinding(r.Context(), httpx.PathParam(r, "app_id"), httpx.PathParam(r, "binding_id")); err != nil {
+		return httpx.Result{}, err
 	}
-	httpx.NoContent(w)
+	return httpx.Result{Status: http.StatusNoContent}, nil
 }
 
 // pageRoles applies the shared offset pagination to an in-memory list; roles

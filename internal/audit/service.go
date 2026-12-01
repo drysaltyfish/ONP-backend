@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -255,10 +256,10 @@ func (s *Service) retentionLoop(ctx context.Context) {
 // POST /admin/audit/exports stays unmounted until the M2 task framework;
 // the router therefore answers 404 for it.
 func (s *Service) Mount(r chi.Router) {
-	r.Get("/admin/audit", s.handleListAudit)
+	r.Get("/admin/audit", httpx.Endpoint(s.handleListAudit))
 	r.Get("/admin/audit/export", s.handleExportAudit)
-	r.Get("/admin/alerts", s.handleListAlerts)
-	r.Post("/admin/alerts/{alert_id}:ack", s.handleAckAlert)
+	r.Get("/admin/alerts", httpx.Endpoint(s.handleListAlerts))
+	r.Post("/admin/alerts/{alert_id}:ack", httpx.Endpoint(s.handleAckAlert))
 }
 
 func marshalSummary(value any) (json.RawMessage, error) {
