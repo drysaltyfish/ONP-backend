@@ -38,7 +38,7 @@
 | `py scripts/validate_openapi.py` | 通过：`paths=115 operations=168 schemas=46 refs=423` |
 | `py scripts/check_conventions.py` | 通过（含 `docs-required`、`readme-length`、`readme-sections`、`docs-links`、`file-length` 等全部检查） |
 | `go test ./internal/app -run 'TestRoutes' -count=1` | 通过（路由表与 openapi 差集为零） |
-| `go run ./scripts/harnessmetrics` | `support=152,923 B`（基线 153,600 B）、`construction sites=32`（基线 32）、`duplicates=0` → OK |
+| `go run ./scripts/harnessmetrics` | `support=153,015 B`（基线 153,600 B）、`construction sites=32`（基线 32）、`duplicates=0` → OK |
 
 ### 契约
 
@@ -52,7 +52,7 @@ M2 的十八张工单把共享 harness 从「M1 fixtures」扩成「M1 + M2 fixt
 
 | 指标 | 实测 | 重冻结基线 |
 |---|---|---|
-| support | 152,923 B | 153,600 B（向上取整到 1 KiB） |
+| support | 153,015 B | 153,600 B（向上取整到 1 KiB） |
 | construction seams | 32（0 处未标注） | 32 |
 
 详见 [agents/test-harness.md](agents/test-harness.md) §7。
@@ -398,4 +398,4 @@ go test ./internal/views  -run '^$' -bench BenchmarkViewGrouped100k -benchtime=1
 | 存储 | `records.data` 单一事实源 | 边表与 CRDT 是事实源，`records.data` 的关联值与文本是派生快照 |
 | 保留 | 协同 168 小时 | `collab.resume_max_ops`（补齐）+ `history.retention_days`（历史）两个窗口 |
 | 契约 | 158 operations | 168 operations（115 paths），M2 占位全部翻转，无 `x-reason` 残留 |
-| harness | support 101,356 B / 28 构造点 | support 152,923 B（基线 153,600）/ 32 构造点 |
+| harness | support 101,356 B / 28 构造点 | support 153,015 B（基线 153,600）/ 32 构造点 |
