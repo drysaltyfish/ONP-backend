@@ -1,11 +1,13 @@
 package audit
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 )
 
@@ -106,22 +108,29 @@ func TestAggregateAlertsGroupsByWindowAndFingerprint(t *testing.T) {
 }
 
 func TestCursorRoundTripAndRejection(t *testing.T) {
+	codec := pagination.NewCodec([]byte("0123456789abcdef0123456789abcdef"))
 	at := time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)
-	encoded := encodeCursor(at, "id-1")
-	if encoded == "" {
-		t.Fatal("encoded cursor is empty")
+	encoded, err := encodeAuditCursor(codec, at, "id-1")
+	if err != nil || encoded == "" {
+		t.Fatalf("encode = %q %v", encoded, err)
 	}
-	gotAt, gotID, err := decodeCursor(encoded)
+	gotAt, gotID, err := decodeAuditCursor(codec, encoded)
 	if err != nil || !gotAt.Equal(at) || gotID != "id-1" {
 		t.Fatalf("decode = %v %q %v", gotAt, gotID, err)
 	}
-	if _, _, err := decodeCursor("not base64!"); err == nil {
-		t.Fatal("invalid base64 cursor must fail")
+	// An empty cursor is the first page, not a failure.
+	if _, _, err := decodeAuditCursor(codec, ""); err != nil {
+		t.Fatalf("empty cursor = %v, want the first page", err)
 	}
-	if _, _, err := decodeCursor("aGVsbG8"); err == nil {
-		t.Fatal("non-JSON cursor must fail")
+	// The old unsigned base64 body is no longer a cursor.
+	unsigned := base64.RawURLEncoding.EncodeToString([]byte(`{"at":"2025-03-01T09:00:00Z","id":"id-1"}`))
+	if _, _, err := decodeAuditCursor(codec, unsigned); err == nil {
+		t.Fatal("an unsigned position must not decode")
 	}
-	typed, ok := errs.As(func() error { _, _, err := decodeCursor("aGVsbG8"); return err }())
+	if _, _, err := decodeAuditCursor(codec, "not-a-cursor"); err == nil {
+		t.Fatal("a token outside the wire format must fail")
+	}
+	typed, ok := errs.As(func() error { _, _, err := decodeAuditCursor(codec, "not-a-cursor"); return err }())
 	if !ok || typed.Code != "validation.invalid" {
 		t.Fatalf("cursor error = %v, want validation.invalid", typed)
 	}

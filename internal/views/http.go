@@ -3,6 +3,7 @@ package views
 import (
 	"net/http"
 
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -24,14 +25,13 @@ func (s *Service) Mount(r chi.Router) {
 	r.Get("/views/{view_id}/records", httpx.Endpoint(s.handleRecords))
 }
 
-// pageResponse is the view records envelope. total is present in offset mode
-// only, next_cursor while another page exists, warnings when a stored
-// configuration member was ignored.
-type pageResponse struct {
-	Items      []records.Record `json:"items"`
-	Total      *int             `json:"total,omitempty"`
-	NextCursor string           `json:"next_cursor,omitempty"`
-	Warnings   []Warning        `json:"warnings,omitempty"`
+// viewRecordsResponse is the view read envelope: the shared page plus the
+// warnings of a stored configuration member that was ignored. The page members
+// are promoted, so the JSON stays flat: items, total while paging by offset,
+// next_cursor while another page exists, warnings when there is one.
+type viewRecordsResponse struct {
+	pagination.Page[records.Record]
+	Warnings []Warning `json:"warnings,omitempty"`
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -91,22 +91,50 @@ func (s *Service) handleDuplicate(w http.ResponseWriter, r *http.Request) (httpx
 
 func (s *Service) handleRecords(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	tenantID := reqctx.TenantID(r.Context())
-	params, err := pagination.Parse(r, s.limitProvider(), tenantID)
+	limit, offset, cursor, err := s.pageInput(r, tenantID)
 	if err != nil {
 		return httpx.Result{}, err
 	}
 	page, err := s.Records(r.Context(), httpx.PathParam(r, "view_id"), PageParams{
-		Limit: params.Limit, Offset: params.Offset, Cursor: params.Cursor,
+		Limit: limit, Offset: offset, Cursor: cursor,
 	})
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	return httpx.Result{Status: http.StatusOK, Body: pageResponse{
-		Items: page.Items, Total: page.Total, NextCursor: page.NextCursor, Warnings: page.Warnings,
+	return httpx.Result{Status: http.StatusOK, Body: viewRecordsResponse{
+		Page: pagination.Page[records.Record]{
+			Items: page.Items, Total: page.Total, NextCursor: page.NextCursor,
+		},
+		Warnings: page.Warnings,
 	}}, nil
 }
 
-// limitProvider adapts the configured page cap to the pagination parser.
+// pageInput resolves the paging form of a view read. A view read follows the
+// records pipeline, so it serves both forms; asking for both at once stays the
+// validation failure clients already know.
+func (s *Service) pageInput(r *http.Request, tenantID string) (limit int, offset *int, cursor string, err error) {
+	q := r.URL.Query()
+	if q.Has("offset") && q.Has("cursor") {
+		return 0, nil, "", errs.Invalid("offset and cursor are mutually exclusive")
+	}
+	if q.Has("cursor") {
+		keyset, err := pagination.Keyset(r, s.limitProvider(), tenantID)
+		if err != nil {
+			return 0, nil, "", err
+		}
+		return keyset.Limit, nil, keyset.Cursor, nil
+	}
+	offsetPage, err := pagination.Offset(r, s.limitProvider(), tenantID)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	if q.Get("offset") == "" {
+		return offsetPage.Limit, nil, "", nil
+	}
+	return offsetPage.Limit, &offsetPage.Offset, "", nil
+}
+
+// limitProvider adapts the configured page cap to the pagination entry points.
 func (s *Service) limitProvider() pagination.LimitProvider {
 	if s.config == nil {
 		return nil
