@@ -15,6 +15,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/identity"
+	"github.com/bitnp/onp-backend/internal/io"
 	"github.com/bitnp/onp-backend/internal/link"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/events"
@@ -81,6 +82,12 @@ type Runtime struct {
 	// Jobs is the asynchronous task framework (import, export, restore,
 	// reindex). Its worker pool is started by the composition root.
 	Jobs *jobs.Service
+	// IO is the export slice: its handler is registered on Jobs, so the worker
+	// pool and the export endpoints are always wired together.
+	IO *io.Service
+	// AuditExport is the asynchronous audit export endpoint; it shares the task
+	// framework and the audit slice's filter.
+	AuditExport *audit.AsyncExport
 	// Identity issues and validates sessions; callers need it for Bootstrap.
 	Identity      *identity.Service
 	Bus           *events.Bus
@@ -226,6 +233,15 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
 		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
 	})
+	// The export slice registers its own job handler and reads through the same
+	// pipeline the record list uses; the asynchronous audit export is installed
+	// on the task framework the same way.
+	ioSvc := io.New(io.Deps{
+		Pool: pool, Log: log, Clock: clk, IDs: ids,
+		Records: recordsSvc, Query: querySvc, Views: viewsSvc,
+		Jobs: jobsSvc, Limits: cfgSvc.Limits(),
+	})
+	auditExport := auditSvc.AsyncExport(jobsSvc)
 
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
@@ -249,6 +265,8 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Comments:      commentsSvc,
 		Collab:        collabSvc,
 		Jobs:          jobsSvc,
+		IO:            ioSvc,
+		AuditExport:   auditExport,
 		Identity:      ident,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
@@ -283,6 +301,8 @@ func (r *Runtime) Routes() httpx.Routes {
 		r.Config.Routes,
 		r.Audit.Routes,
 		r.Jobs.Routes,
+		r.IO.Routes,
+		r.AuditExport.Routes,
 	} {
 		routes = append(routes, source()...)
 	}

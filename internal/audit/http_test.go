@@ -406,11 +406,18 @@ func TestHTTPAuditExportRejectsOversizedExport(t *testing.T) {
 	}
 }
 
-func TestHTTPAsyncAuditExportIsNotMounted(t *testing.T) {
+// TestHTTPAsyncAuditExportIsMounted flips the M1 expectation: M2 mounts the
+// asynchronous export (F-PLT-005), so the route is no longer a 404. An empty
+// body is the validation failure that proves the handler was reached; the full
+// behaviour is covered by export_async_test.go.
+func TestHTTPAsyncAuditExportIsMounted(t *testing.T) {
 	h := newAPIHarness(t)
 	res := h.do(http.MethodPost, "/v1/admin/audit/exports", "platform")
-	if res.status != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404 body=%s", res.status, res.body)
+	if res.status == http.StatusNotFound {
+		t.Fatalf("the asynchronous export is not mounted: %d %s", res.status, res.body)
+	}
+	if res.status != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422 for the missing body: %s", res.status, res.body)
 	}
 }
 

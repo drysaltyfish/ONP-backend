@@ -13,6 +13,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/identity"
+	"github.com/bitnp/onp-backend/internal/io"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -40,6 +41,10 @@ func routeTable(t *testing.T) httpx.Routes {
 		Config:   new(configsvc.Service),
 		Audit:    new(audit.Service),
 		Jobs:     new(jobs.Service),
+		IO:       new(io.Service),
+		// The asynchronous audit export is its own endpoint set so the audit
+		// slice keeps the job framework optional; the table still describes it.
+		AuditExport: new(audit.AsyncExport),
 	}
 	return rt.Routes()
 }
@@ -99,6 +104,8 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /views/{view_id}",
 		"GET /records/{record_id}/comments",
 		"GET /views/{view_id}/records",
+		"GET /exports/{export_id}",
+		"GET /tables/{table_id}/exports",
 		"PATCH /apps/{app_id}",
 		"PATCH /apps/{app_id}/roles/{role_id}",
 		"PATCH /comments/{comment_id}",
@@ -110,6 +117,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"PATCH /users/{user_id}",
 		"PATCH /views/{view_id}",
 		"POST /admin/alerts/{alert_id}:ack",
+		"POST /admin/audit/exports",
 		"POST /admin/config:rollback",
 		"POST /apps",
 		"POST /apps/{app_id}/restore",
@@ -124,6 +132,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"POST /jobs/{job_id}/cancel",
 		"POST /jobs/{job_id}/retry",
 		"POST /tables/{table_id}/fields",
+		"POST /tables/{table_id}/exports",
 		"POST /tables/{table_id}/fields/reorder",
 		"POST /tables/{table_id}/fields/{field_id}/restore",
 		"POST /tables/{table_id}/records",
