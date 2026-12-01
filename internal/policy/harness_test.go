@@ -401,6 +401,14 @@ func (h *harness) roundTrip(req *http.Request, client *http.Client) apiResponse 
 	return out
 }
 
+// newPolicyService is the one policy construction call of the package tests.
+// testutil.Stack builds the complete graph, so the cases that need a variant
+// instance (a peer for cross-instance invalidation, an isolated cache with no
+// event listener, a fresh pool for a benchmark) go through this helper instead
+// of adding a second assembly site.
+// seam: policy 变体实例：跨实例缓存失效、隔离缓存与 benchmark 都要独立构造，Stack 表达不了
+func newPolicyService(d policy.Deps) *policy.Service { return policy.New(d) }
+
 // newBenchService assembles the authorization service over a fresh database for
 // a benchmark. testutil.NewStack takes a *testing.T, so a benchmark seeds the
 // rows the cached decision path reads (a tenant and an app owner binding)
@@ -408,8 +416,7 @@ func (h *harness) roundTrip(req *http.Request, client *http.Client) apiResponse 
 func newBenchService(b *testing.B) (*policy.Service, string, string, string) {
 	b.Helper()
 	pool := testutil.Pool(b)
-	// seam: policy benchmark 构造期注入：*testing.B 无 Stack 入口
-	svc := policy.New(policy.Deps{Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))})
+	svc := newPolicyService(policy.Deps{Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))})
 	tenantID, ownerID, appID := testIDs.New(), testIDs.New(), testIDs.New()
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx,

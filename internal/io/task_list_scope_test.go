@@ -71,7 +71,9 @@ func (s *jobStore) GuardRetry(jobs.Kind, jobs.RetryGuard) {}
 // 200 with items: [] for a table the caller could read.
 func TestTaskListsUseTheTableTenantNotTheCallerTenant(t *testing.T) {
 	store := &jobStore{}
-	svc := io.New(io.Deps{Records: scopeReader{}, Jobs: store, Registry: fieldtype.M1()})
+	// The variant composition lives in the one assembly point of the package,
+	// newIOService: the read scope and the job store are the seams this case owns.
+	svc := newIOService(io.Deps{Records: scopeReader{}, Jobs: store, Registry: fieldtype.M1()})
 	router := chi.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
