@@ -64,6 +64,7 @@ paths:
     post:
       tags: [auth]
       summary: 用户名密码登录
+      x-milestone: true
       security: []
       requestBody:
         required: true
@@ -93,6 +94,7 @@ paths:
     post:
       tags: [auth]
       summary: 刷新令牌（一次性轮换）
+      x-milestone: true
       security: []
       requestBody:
         required: true
@@ -119,6 +121,7 @@ paths:
     post:
       tags: [auth]
       summary: 注销当前会话
+      x-milestone: true
       requestBody:
         required: false
         content:
@@ -134,6 +137,7 @@ paths:
     get:
       tags: [auth]
       summary: 当前身份与作用域
+      x-milestone: true
       responses:
         '200':
           description: 身份信息
@@ -159,6 +163,8 @@ paths:
     get:
       tags: [auth]
       summary: 跳转 OIDC 授权（未配置返回 501）
+      x-milestone: false
+      x-reason: M5 · F-ID-008
       security: []
       parameters:
         - name: redirect
@@ -171,6 +177,8 @@ paths:
     get:
       tags: [auth]
       summary: OIDC 回调换取本地令牌
+      x-milestone: false
+      x-reason: M5 · F-ID-008
       security: []
       parameters:
         - name: code
@@ -196,6 +204,7 @@ paths:
     get:
       tags: [tenants]
       summary: 租户列表（平台管理员）
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -215,6 +224,7 @@ paths:
     post:
       tags: [tenants]
       summary: 创建租户
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -246,6 +256,7 @@ paths:
     get:
       tags: [tenants]
       summary: 租户详情
+      x-milestone: true
       responses:
         '200':
           description: 租户
@@ -256,6 +267,7 @@ paths:
     patch:
       tags: [tenants]
       summary: 更新租户（名称/状态/限额覆盖）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -282,6 +294,7 @@ paths:
     get:
       tags: [users]
       summary: 用户列表
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -300,6 +313,7 @@ paths:
     post:
       tags: [users]
       summary: 创建用户
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -332,6 +346,7 @@ paths:
     get:
       tags: [users]
       summary: 用户详情
+      x-milestone: true
       responses:
         '200':
           description: 用户
@@ -342,6 +357,7 @@ paths:
     patch:
       tags: [users]
       summary: 更新用户（状态/邮箱/组）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -372,6 +388,7 @@ paths:
     post:
       tags: [users]
       summary: 重置密码
+      x-milestone: true
       parameters:
         - name: user_id
           in: path
@@ -393,6 +410,7 @@ paths:
     get:
       tags: [users]
       summary: 用户组列表
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -411,6 +429,7 @@ paths:
     post:
       tags: [users]
       summary: 创建用户组
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -436,6 +455,7 @@ paths:
     get:
       tags: [users]
       summary: 组详情
+      x-milestone: true
       responses:
         '200':
           description: 组
@@ -446,6 +466,7 @@ paths:
     patch:
       tags: [users]
       summary: 重命名组
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -463,6 +484,7 @@ paths:
     delete:
       tags: [users]
       summary: 删除组（存在绑定需先解绑）
+      x-milestone: true
       responses:
         '204': { description: 已删除 }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -475,6 +497,7 @@ paths:
     get:
       tags: [users]
       summary: 组成员列表
+      x-milestone: true
       responses:
         '200':
           description: 成员列表
@@ -489,6 +512,7 @@ paths:
     post:
       tags: [users]
       summary: 批量添加成员
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -510,6 +534,7 @@ paths:
     delete:
       tags: [users]
       summary: 批量移除成员
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -528,6 +553,7 @@ paths:
     get:
       tags: [apps]
       summary: 应用列表（按可见性过滤）
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -546,6 +572,7 @@ paths:
     post:
       tags: [apps]
       summary: 创建应用（自动生成默认表）
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -571,6 +598,7 @@ paths:
     get:
       tags: [apps]
       summary: 应用详情
+      x-milestone: true
       responses:
         '200':
           description: 应用
@@ -581,6 +609,7 @@ paths:
     patch:
       tags: [apps]
       summary: 更新应用
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -599,6 +628,7 @@ paths:
     delete:
       tags: [apps]
       summary: 软删除应用
+      x-milestone: true
       responses:
         '204': { description: 已删除 }
   /apps/{app_id}/restore:
@@ -607,6 +637,7 @@ paths:
     post:
       tags: [apps]
       summary: 恢复被删除的应用
+      x-milestone: true
       responses:
         '200':
           description: 恢复后应用
@@ -620,6 +651,7 @@ paths:
     get:
       tags: [tables]
       summary: 数据表列表
+      x-milestone: true
       responses:
         '200':
           description: 表列表
@@ -634,6 +666,7 @@ paths:
     post:
       tags: [tables]
       summary: 创建数据表
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -661,6 +694,7 @@ paths:
     get:
       tags: [tables]
       summary: 表详情
+      x-milestone: true
       responses:
         '200':
           description: 表
@@ -671,6 +705,7 @@ paths:
     patch:
       tags: [tables]
       summary: 表改名
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -688,6 +723,7 @@ paths:
     delete:
       tags: [tables]
       summary: 软删除表
+      x-milestone: true
       responses:
         '204': { description: 已删除 }
   /tables/{table_id}/restore:
@@ -696,6 +732,7 @@ paths:
     post:
       tags: [tables]
       summary: 恢复被删除的数据表（30 天内）
+      x-milestone: true
       responses:
         '200':
           description: 恢复后表
@@ -710,6 +747,7 @@ paths:
     get:
       tags: [fields]
       summary: 字段列表
+      x-milestone: true
       responses:
         '200':
           description: 字段列表
@@ -724,6 +762,7 @@ paths:
     post:
       tags: [fields]
       summary: 新增字段
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -760,6 +799,7 @@ paths:
     patch:
       tags: [fields]
       summary: 更新字段（类型变更走白名单转换）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -789,6 +829,7 @@ paths:
     delete:
       tags: [fields]
       summary: 删除字段（值归档 30 天）
+      x-milestone: true
       responses:
         '204': { description: 已删除 }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -799,6 +840,7 @@ paths:
     post:
       tags: [fields]
       summary: 恢复被删除的字段（30 天内，含归档值）
+      x-milestone: true
       responses:
         '200':
           description: 恢复后字段
@@ -813,6 +855,7 @@ paths:
     post:
       tags: [fields]
       summary: 调整字段顺序
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -838,6 +881,7 @@ paths:
     get:
       tags: [records]
       summary: 记录列表（简单筛选，复杂查询用 :query）
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -859,6 +903,7 @@ paths:
     post:
       tags: [records]
       summary: 新增记录
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -880,6 +925,7 @@ paths:
     get:
       tags: [records]
       summary: 读取记录（字段级权限裁剪）
+      x-milestone: true
       parameters:
         - name: fields
           in: query
@@ -897,6 +943,7 @@ paths:
     patch:
       tags: [records]
       summary: 更新记录（乐观锁）
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -915,6 +962,7 @@ paths:
     delete:
       tags: [records]
       summary: 软删除记录
+      x-milestone: true
       responses:
         '204': { description: 已删除 }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -925,6 +973,7 @@ paths:
     post:
       tags: [records]
       summary: 恢复被删除记录
+      x-milestone: true
       responses:
         '200':
           description: 恢复后记录
@@ -938,6 +987,7 @@ paths:
     post:
       tags: [records]
       summary: 批量新增（≤1000，全成功或全失败）
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -965,6 +1015,7 @@ paths:
     post:
       tags: [records]
       summary: 批量更新（每条独立版本校验）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -996,6 +1047,7 @@ paths:
     post:
       tags: [records]
       summary: 批量删除
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -1020,6 +1072,7 @@ paths:
     post:
       tags: [records]
       summary: 复杂查询（筛选 DSL + 排序 + 分页）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -1045,6 +1098,8 @@ paths:
     post:
       tags: [records]
       summary: 聚合统计
+      x-milestone: false
+      x-reason: M2 · F-REC-008
       requestBody:
         required: true
         content:
@@ -1071,6 +1126,8 @@ paths:
     get:
       tags: [records]
       summary: 全表搜索
+      x-milestone: false
+      x-reason: M2 · F-REC-009
       parameters:
         - name: q
           in: query
@@ -1094,6 +1151,7 @@ paths:
     post:
       tags: [records]
       summary: 写入干跑校验（不落库）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -1117,6 +1175,7 @@ paths:
     get:
       tags: [views]
       summary: 视图列表
+      x-milestone: true
       responses:
         '200':
           description: 视图列表
@@ -1131,6 +1190,7 @@ paths:
     post:
       tags: [views]
       summary: 创建视图
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -1165,6 +1225,7 @@ paths:
     get:
       tags: [views]
       summary: 视图详情
+      x-milestone: true
       responses:
         '200':
           description: 视图
@@ -1175,6 +1236,7 @@ paths:
     patch:
       tags: [views]
       summary: 更新视图配置（筛选/排序/分组/字段/行高/表单）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -1201,6 +1263,7 @@ paths:
     delete:
       tags: [views]
       summary: 删除视图（保留至少一个）
+      x-milestone: true
       responses:
         '204': { description: 已删除 }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -1214,6 +1277,7 @@ paths:
     post:
       tags: [views]
       summary: 复制视图
+      x-milestone: true
       responses:
         '201':
           description: 新视图
@@ -1226,6 +1290,7 @@ paths:
     get:
       tags: [views]
       summary: 按视图取数（叠加行级权限）
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -1265,6 +1330,8 @@ paths:
     get:
       tags: [views]
       summary: 表单配置
+      x-milestone: false
+      x-reason: M2 · F-VEW-008
       responses:
         '200':
           description: 表单配置
@@ -1274,6 +1341,8 @@ paths:
     patch:
       tags: [views]
       summary: 更新表单配置
+      x-milestone: false
+      x-reason: M2 · F-VEW-008
       requestBody:
         required: true
         content:
@@ -1291,6 +1360,8 @@ paths:
     patch:
       tags: [views]
       summary: 设置视图可见性
+      x-milestone: false
+      x-reason: M2 · F-VEW-006
       requestBody:
         required: true
         content:
@@ -1320,6 +1391,7 @@ paths:
     get:
       tags: [permissions]
       summary: 角色列表
+      x-milestone: true
       responses:
         '200':
           description: 角色列表
@@ -1334,6 +1406,7 @@ paths:
     post:
       tags: [permissions]
       summary: 创建自定义角色
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -1356,6 +1429,7 @@ paths:
     get:
       tags: [permissions]
       summary: 角色详情
+      x-milestone: true
       responses:
         '200':
           description: 角色
@@ -1366,6 +1440,7 @@ paths:
     patch:
       tags: [permissions]
       summary: 更新角色（权限点/行级谓词/字段权限）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -1380,6 +1455,7 @@ paths:
     delete:
       tags: [permissions]
       summary: 删除角色（存在绑定时拒绝）
+      x-milestone: true
       responses:
         '204': { description: 已删除 }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -1389,6 +1465,7 @@ paths:
     get:
       tags: [permissions]
       summary: 授权记录列表
+      x-milestone: true
       responses:
         '200':
           description: 绑定列表
@@ -1403,6 +1480,7 @@ paths:
     post:
       tags: [permissions]
       summary: 新增授权（幂等）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -1425,6 +1503,7 @@ paths:
     delete:
       tags: [permissions]
       summary: 解除授权
+      x-milestone: true
       responses:
         '204': { description: 已解除 }
   /records/{record_id}/comments:
@@ -1433,6 +1512,8 @@ paths:
     get:
       tags: [comments]
       summary: 记录评论列表
+      x-milestone: false
+      x-reason: M2 · F-CLB-002
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -1450,6 +1531,8 @@ paths:
     post:
       tags: [comments]
       summary: 发表评论（支持 @提及）
+      x-milestone: false
+      x-reason: M2 · F-CLB-001
       requestBody:
         required: true
         content:
@@ -1479,6 +1562,8 @@ paths:
     patch:
       tags: [comments]
       summary: 更新评论（解决标记/正文）
+      x-milestone: false
+      x-reason: M2 · F-CLB-002
       requestBody:
         required: true
         content:
@@ -1497,6 +1582,8 @@ paths:
     delete:
       tags: [comments]
       summary: 删除评论（软删除）
+      x-milestone: false
+      x-reason: M2 · F-CLB-002
       responses:
         '204': { description: 已删除 }
   /records/{record_id}/history:
@@ -1505,6 +1592,8 @@ paths:
     get:
       tags: [comments]
       summary: 记录变更历史
+      x-milestone: false
+      x-reason: M2 · F-CLB-004
       parameters:
         - name: from
           in: query
@@ -1533,6 +1622,8 @@ paths:
     get:
       tags: [comments]
       summary: 表级变更历史
+      x-milestone: false
+      x-reason: M2 · F-CLB-004
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -1553,6 +1644,8 @@ paths:
     post:
       tags: [comments]
       summary: 恢复到指定时间点/操作序号（生成新写入）
+      x-milestone: false
+      x-reason: M2 · F-CLB-005
       requestBody:
         required: true
         content:
@@ -1576,6 +1669,8 @@ paths:
     get:
       tags: [notifications]
       summary: 我的通知
+      x-milestone: false
+      x-reason: M4 · F-CLB-006
       parameters:
         - name: unread
           in: query
@@ -1598,6 +1693,8 @@ paths:
     post:
       tags: [notifications]
       summary: 标记已读
+      x-milestone: false
+      x-reason: M4 · F-CLB-006
       requestBody:
         required: true
         content:
@@ -1615,6 +1712,8 @@ paths:
     get:
       tags: [notifications]
       summary: 我的订阅
+      x-milestone: false
+      x-reason: M4 · F-CLB-006
       responses:
         '200':
           description: 订阅列表
@@ -1635,6 +1734,8 @@ paths:
     post:
       tags: [notifications]
       summary: 新增订阅
+      x-milestone: false
+      x-reason: M4 · F-CLB-006
       requestBody:
         required: true
         content:
@@ -1656,6 +1757,8 @@ paths:
     get:
       tags: [io]
       summary: 导入任务列表
+      x-milestone: false
+      x-reason: M2 · F-IOF-001
       responses:
         '200':
           description: 任务列表
@@ -1670,6 +1773,8 @@ paths:
     post:
       tags: [io]
       summary: 创建导入任务（CSV/xlsx，可干跑）
+      x-milestone: false
+      x-reason: M2 · F-IOF-001
       requestBody:
         required: true
         content:
@@ -1700,6 +1805,8 @@ paths:
     get:
       tags: [io]
       summary: 导入任务详情（含错误报告）
+      x-milestone: false
+      x-reason: M2 · F-IOF-001
       responses:
         '200':
           description: 任务详情
@@ -1712,6 +1819,8 @@ paths:
     post:
       tags: [io]
       summary: 创建导出任务（csv/json/xlsx）
+      x-milestone: false
+      x-reason: M2 · F-IOF-002
       requestBody:
         required: true
         content:
@@ -1741,6 +1850,8 @@ paths:
     get:
       tags: [io]
       summary: 导出任务详情（含下载地址）
+      x-milestone: false
+      x-reason: M2 · F-IOF-002
       responses:
         '200':
           description: 任务详情
@@ -1757,6 +1868,8 @@ paths:
     post:
       tags: [io]
       summary: 取消任务
+      x-milestone: false
+      x-reason: M2 · F-IOF-006
       responses:
         '202': { description: 已请求取消 }
   /public/forms/{form_id}:
@@ -1768,6 +1881,8 @@ paths:
     get:
       tags: [io]
       summary: 公开表单定义（无需登录）
+      x-milestone: false
+      x-reason: M3 · F-IOF-004
       security: []
       responses:
         '200':
@@ -1785,6 +1900,8 @@ paths:
     post:
       tags: [io]
       summary: 表单提交（可匿名，受限次/时间窗约束）
+      x-milestone: false
+      x-reason: M3 · F-IOF-004
       security: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1803,6 +1920,8 @@ paths:
     get:
       tags: [workflows]
       summary: 工作流列表
+      x-milestone: false
+      x-reason: M4 · F-FLW-001
       responses:
         '200':
           description: 工作流列表
@@ -1817,6 +1936,8 @@ paths:
     post:
       tags: [workflows]
       summary: 创建工作流
+      x-milestone: false
+      x-reason: M4 · F-FLW-001
       requestBody:
         required: true
         content:
@@ -1838,6 +1959,8 @@ paths:
     get:
       tags: [workflows]
       summary: 工作流详情
+      x-milestone: false
+      x-reason: M4 · F-FLW-001
       responses:
         '200':
           description: 工作流
@@ -1848,6 +1971,8 @@ paths:
     patch:
       tags: [workflows]
       summary: 更新工作流
+      x-milestone: false
+      x-reason: M4 · F-FLW-001
       requestBody:
         required: true
         content:
@@ -1862,6 +1987,8 @@ paths:
     delete:
       tags: [workflows]
       summary: 删除工作流
+      x-milestone: false
+      x-reason: M4 · F-FLW-001
       responses:
         '204': { description: 已删除 }
   /workflows/{workflow_id}/trigger:
@@ -1873,6 +2000,8 @@ paths:
     put:
       tags: [workflows]
       summary: 设置触发器
+      x-milestone: false
+      x-reason: M4 · F-FLW-002
       requestBody:
         required: true
         content:
@@ -1893,6 +2022,8 @@ paths:
     get:
       tags: [workflows]
       summary: 运行记录
+      x-milestone: false
+      x-reason: M4 · F-FLW-005
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -1916,6 +2047,8 @@ paths:
     post:
       tags: [workflows]
       summary: 启用工作流
+      x-milestone: false
+      x-reason: M4 · F-FLW-006
       responses:
         '204': { description: 已启用 }
   /workflows/{workflow_id}:disable:
@@ -1927,6 +2060,8 @@ paths:
     post:
       tags: [workflows]
       summary: 停用工作流
+      x-milestone: false
+      x-reason: M4 · F-FLW-006
       responses:
         '204': { description: 已停用 }
   /runs/{run_id}:
@@ -1938,6 +2073,8 @@ paths:
     get:
       tags: [workflows]
       summary: 运行详情（含节点日志）
+      x-milestone: false
+      x-reason: M4 · F-FLW-005
       responses:
         '200':
           description: 运行详情
@@ -1953,6 +2090,8 @@ paths:
     post:
       tags: [workflows]
       summary: 重试运行
+      x-milestone: false
+      x-reason: M4 · F-FLW-005
       responses:
         '202': { description: 已重新入队 }
   /hooks/{hook_id}:
@@ -1964,6 +2103,8 @@ paths:
     post:
       tags: [workflows]
       summary: 入站 Webhook 触发（签名校验）
+      x-milestone: false
+      x-reason: M4 · F-FLW-002
       security: []
       parameters:
         - name: X-Signature
@@ -1986,6 +2127,8 @@ paths:
     get:
       tags: [dashboards]
       summary: 仪表盘列表
+      x-milestone: false
+      x-reason: M4 · F-DSH-001
       responses:
         '200':
           description: 列表
@@ -2000,6 +2143,8 @@ paths:
     post:
       tags: [dashboards]
       summary: 创建仪表盘
+      x-milestone: false
+      x-reason: M4 · F-DSH-001
       requestBody:
         required: true
         content:
@@ -2024,6 +2169,8 @@ paths:
     get:
       tags: [dashboards]
       summary: 仪表盘详情
+      x-milestone: false
+      x-reason: M4 · F-DSH-001
       responses:
         '200':
           description: 仪表盘
@@ -2033,6 +2180,8 @@ paths:
     patch:
       tags: [dashboards]
       summary: 更新仪表盘（名称/布局）
+      x-milestone: false
+      x-reason: M4 · F-DSH-001
       requestBody:
         required: true
         content:
@@ -2047,6 +2196,8 @@ paths:
     delete:
       tags: [dashboards]
       summary: 删除仪表盘
+      x-milestone: false
+      x-reason: M4 · F-DSH-001
       responses:
         '204': { description: 已删除 }
   /dashboards/{dashboard_id}/widgets:
@@ -2058,6 +2209,8 @@ paths:
     post:
       tags: [dashboards]
       summary: 添加组件
+      x-milestone: false
+      x-reason: M4 · F-DSH-002
       requestBody:
         required: true
         content:
@@ -2079,6 +2232,8 @@ paths:
     patch:
       tags: [dashboards]
       summary: 更新组件
+      x-milestone: false
+      x-reason: M4 · F-DSH-002
       requestBody:
         required: true
         content:
@@ -2093,6 +2248,8 @@ paths:
     delete:
       tags: [dashboards]
       summary: 删除组件
+      x-milestone: false
+      x-reason: M4 · F-DSH-002
       responses:
         '204': { description: 已删除 }
   /widgets/{widget_id}/data:
@@ -2104,6 +2261,8 @@ paths:
     get:
       tags: [dashboards]
       summary: 组件取数（按访问者权限）
+      x-milestone: false
+      x-reason: M4 · F-DSH-003
       parameters:
         - name: range
           in: query
@@ -2120,6 +2279,8 @@ paths:
     post:
       tags: [ai]
       summary: 对记录批量执行 AI 动作
+      x-milestone: false
+      x-reason: M5 · F-AIX-002
       requestBody:
         required: true
         content:
@@ -2138,6 +2299,8 @@ paths:
     post:
       tags: [ai]
       summary: 智能问答（只读）
+      x-milestone: false
+      x-reason: M5 · F-AIX-003
       requestBody:
         required: true
         content:
@@ -2166,6 +2329,8 @@ paths:
     get:
       tags: [pages]
       summary: 页面列表
+      x-milestone: false
+      x-reason: M5 · F-PGE-001
       responses:
         '200':
           description: 列表
@@ -2180,6 +2345,8 @@ paths:
     post:
       tags: [pages]
       summary: 创建页面
+      x-milestone: false
+      x-reason: M5 · F-PGE-001
       requestBody:
         required: true
         content:
@@ -2204,6 +2371,8 @@ paths:
     get:
       tags: [pages]
       summary: 页面详情
+      x-milestone: false
+      x-reason: M5 · F-PGE-001
       responses:
         '200':
           description: 页面
@@ -2213,6 +2382,8 @@ paths:
     patch:
       tags: [pages]
       summary: 更新页面
+      x-milestone: false
+      x-reason: M5 · F-PGE-001
       requestBody:
         required: true
         content:
@@ -2227,6 +2398,8 @@ paths:
     delete:
       tags: [pages]
       summary: 删除页面
+      x-milestone: false
+      x-reason: M5 · F-PGE-001
       responses:
         '204': { description: 已删除 }
   /pages/{page_id}/components:
@@ -2238,6 +2411,8 @@ paths:
     put:
       tags: [pages]
       summary: 覆盖页面组件树
+      x-milestone: false
+      x-reason: M5 · F-PGE-002
       requestBody:
         required: true
         content:
@@ -2267,6 +2442,8 @@ paths:
     post:
       tags: [pages]
       summary: 发布页面（生成版本快照）
+      x-milestone: false
+      x-reason: M5 · F-PGE-003
       responses:
         '200':
           description: 发布后页面
@@ -2283,6 +2460,8 @@ paths:
     post:
       tags: [pages]
       summary: 回滚到上一个发布版本
+      x-milestone: false
+      x-reason: M5 · F-PGE-003
       responses:
         '200':
           description: 回滚后页面
@@ -2298,6 +2477,8 @@ paths:
     patch:
       tags: [pages]
       summary: 设置页面可见性
+      x-milestone: false
+      x-reason: M5 · F-PGE-003
       requestBody:
         required: true
         content:
@@ -2322,6 +2503,7 @@ paths:
     get:
       tags: [admin]
       summary: 读取生效配置（含来源）
+      x-milestone: true
       responses:
         '200':
           description: 配置项列表
@@ -2337,6 +2519,7 @@ paths:
     put:
       tags: [admin]
       summary: 写入配置（即时热生效）
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -2370,6 +2553,7 @@ paths:
     get:
       tags: [admin]
       summary: 读取租户生效配置（含来源）
+      x-milestone: true
       responses:
         '200':
           description: 租户配置
@@ -2386,6 +2570,7 @@ paths:
     put:
       tags: [admin]
       summary: 写入租户覆盖配置
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -2410,6 +2595,7 @@ paths:
     get:
       tags: [admin]
       summary: 配置版本历史
+      x-milestone: true
       parameters:
         - $ref: '#/components/parameters/Limit'
         - name: scope
@@ -2451,6 +2637,7 @@ paths:
     post:
       tags: [admin]
       summary: 回滚配置到指定版本
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -2481,6 +2668,7 @@ paths:
     get:
       tags: [admin]
       summary: 功能开关状态
+      x-milestone: true
       responses:
         '200':
           description: 开关映射
@@ -2500,6 +2688,7 @@ paths:
     put:
       tags: [admin]
       summary: 设置功能开关
+      x-milestone: true
       requestBody:
         required: true
         content:
@@ -2518,6 +2707,7 @@ paths:
     get:
       tags: [admin]
       summary: 用量统计（应用/表/记录/协同连接）
+      x-milestone: true
       parameters:
         - name: tenant_id
           in: query
@@ -2541,6 +2731,7 @@ paths:
     get:
       tags: [admin]
       summary: 读取限额
+      x-milestone: true
       parameters:
         - name: tenant_id
           in: query
@@ -2559,6 +2750,7 @@ paths:
     put:
       tags: [admin]
       summary: 更新限额
+      x-milestone: true
       parameters:
         - name: tenant_id
           in: query
@@ -2580,6 +2772,7 @@ paths:
     get:
       tags: [admin]
       summary: 审计查询
+      x-milestone: true
       description: |
         按操作者、资源类型、动作与时间范围过滤。租户管理员只能读取本租户，
         平台管理员可跨租户。传 offset 走偏移分页并返回 total；省略 offset
@@ -2631,6 +2824,7 @@ paths:
     get:
       tags: [admin]
       summary: 审计同步导出（CSV）
+      x-milestone: true
       description: |
         与查询相同的过滤条件，同步返回 UTF-8 CSV（首行表头，RFC 4180 转义，
         以 = + - @ 开头的单元格加单引号前缀防止公式注入）。上限 10 万行或
@@ -2671,6 +2865,8 @@ paths:
     post:
       tags: [admin]
       summary: 导出审计（异步任务，M1 未挂载）
+      x-milestone: false
+      x-reason: M2 · F-PLT-005
       description: M1 不挂载该端点，路由返回 404；异步版随 M2 任务框架回归。
       requestBody:
         required: true
@@ -2691,6 +2887,7 @@ paths:
     get:
       tags: [admin]
       summary: 告警事件列表
+      x-milestone: true
       parameters:
         - name: level
           in: query
@@ -2743,6 +2940,7 @@ paths:
     post:
       tags: [admin]
       summary: 确认告警
+      x-milestone: true
       description: 记录确认人与时间；重复确认幂等，保留首次确认人。
       responses:
         '204': { description: 已确认 }
@@ -2752,6 +2950,8 @@ paths:
     get:
       tags: [admin]
       summary: 运维诊断（脱敏）
+      x-milestone: false
+      x-reason: M3 · F-PLT-007
       responses:
         '200':
           description: 诊断信息
@@ -2771,6 +2971,8 @@ paths:
     post:
       tags: [admin]
       summary: 生成脱敏诊断包
+      x-milestone: false
+      x-reason: M3 · F-PLT-007
       responses:
         '202':
           description: 任务已接受
@@ -2781,6 +2983,8 @@ paths:
     get:
       tags: [admin]
       summary: 备份记录
+      x-milestone: false
+      x-reason: M3 · F-PLT-008
       responses:
         '200':
           description: 备份列表
@@ -2796,6 +3000,8 @@ paths:
     post:
       tags: [admin]
       summary: 立即执行备份
+      x-milestone: false
+      x-reason: M3 · F-PLT-008
       responses:
         '202':
           description: 任务已接受
@@ -2806,6 +3012,8 @@ paths:
     get:
       tags: [admin]
       summary: 扩展点登记列表
+      x-milestone: false
+      x-reason: M5 · F-PLT-010
       responses:
         '200':
           description: 列表
@@ -2825,6 +3033,8 @@ paths:
     post:
       tags: [admin]
       summary: 登记扩展点
+      x-milestone: false
+      x-reason: M5 · F-PLT-010
       requestBody:
         required: true
         content:
@@ -2848,12 +3058,16 @@ paths:
     delete:
       tags: [admin]
       summary: 注销扩展点
+      x-milestone: false
+      x-reason: M5 · F-PLT-010
       responses:
         '204': { description: 已注销 }
   /admin/ai/providers:
     get:
       tags: [ai]
       summary: AI Provider 列表（不含密钥）
+      x-milestone: false
+      x-reason: M5 · F-AIX-001
       responses:
         '200':
           description: 列表
@@ -2875,6 +3089,8 @@ paths:
     put:
       tags: [ai]
       summary: 配置 Provider
+      x-milestone: false
+      x-reason: M5 · F-AIX-001
       requestBody:
         required: true
         content:
@@ -2899,6 +3115,8 @@ paths:
     post:
       tags: [ai]
       summary: 连通性测试
+      x-milestone: false
+      x-reason: M5 · F-AIX-001
       responses:
         '200':
           description: 测试结果
@@ -2914,6 +3132,8 @@ paths:
     get:
       tags: [ai]
       summary: AI 开关与额度
+      x-milestone: false
+      x-reason: M5 · F-AIX-004
       responses:
         '200':
           description: 设置
@@ -2928,6 +3148,8 @@ paths:
     patch:
       tags: [ai]
       summary: 更新 AI 开关与额度
+      x-milestone: false
+      x-reason: M5 · F-AIX-004
       requestBody:
         required: true
         content:
@@ -2943,6 +3165,8 @@ paths:
     get:
       tags: [admin]
       summary: API Key 列表（不返回明文）
+      x-milestone: false
+      x-reason: M3 · F-PLT-009
       responses:
         '200':
           description: 列表
@@ -2957,6 +3181,8 @@ paths:
     post:
       tags: [admin]
       summary: 创建 API Key（仅本次返回明文）
+      x-milestone: false
+      x-reason: M3 · F-PLT-009
       requestBody:
         required: true
         content:
@@ -2988,12 +3214,16 @@ paths:
     delete:
       tags: [admin]
       summary: 吊销 API Key
+      x-milestone: false
+      x-reason: M3 · F-PLT-009
       responses:
         '204': { description: 已吊销 }
   /event-subscriptions:
     get:
       tags: [admin]
       summary: 事件订阅列表
+      x-milestone: false
+      x-reason: M3 · F-PLT-009
       responses:
         '200':
           description: 列表
@@ -3008,6 +3238,8 @@ paths:
     post:
       tags: [admin]
       summary: 新增事件订阅
+      x-milestone: false
+      x-reason: M3 · F-PLT-009
       requestBody:
         required: true
         content:
@@ -3027,6 +3259,7 @@ paths:
     get:
       tags: [admin]
       summary: 存活检查
+      x-milestone: true
       security: []
       responses:
         '200':
@@ -3038,6 +3271,7 @@ paths:
     get:
       tags: [admin]
       summary: 就绪检查（依赖不可用返回 503）
+      x-milestone: true
       security: []
       responses:
         '200':
