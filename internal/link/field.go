@@ -139,25 +139,6 @@ func normalizeValue(raw any, _ fieldtype.ValueContext) (any, error) {
 	}
 }
 
-// storedID renders one stored cell as the target id used for a summary.
-func storedID(value any) (string, bool) {
-	switch typed := value.(type) {
-	case string:
-		if typed == "" {
-			return "", false
-		}
-		return typed, true
-	case map[string]any:
-		text, ok := typed["id"].(string)
-		if !ok || text == "" {
-			return "", false
-		}
-		return text, true
-	default:
-		return "", false
-	}
-}
-
 // linkFields lists the link fields of a table together with their target table.
 func linkFields(fields []data.Field) []linkField {
 	out := make([]linkField, 0, 2)
