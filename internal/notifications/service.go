@@ -12,6 +12,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/jackc/pgx/v5"
@@ -64,22 +65,22 @@ func New(d Deps) *Service {
 // List reads one page of the caller's inbox, newest first. unreadOnly keeps
 // only the rows the caller has not read yet, which is also how the client
 // derives the unread count: the total of that filtered page.
-func (s *Service) List(ctx context.Context, unreadOnly bool, params PageParams) ([]Notification, int, error) {
+func (s *Service) List(ctx context.Context, unreadOnly bool, form pagination.Form) (pagination.Page[Notification], error) {
 	tenantID, userID, err := s.subject(ctx)
 	if err != nil {
-		return nil, 0, err
+		return pagination.Page[Notification]{}, err
 	}
-	listed, listErr := listForUser(ctx, s.pool, tenantID, userID, unreadOnly, params.Limit, params.Offset)
+	listed, listErr := listForUser(ctx, s.pool, tenantID, userID, unreadOnly, form.Limit, form.OffsetValue())
 	items, err := db.One("notification", listed, listErr)
 	if err != nil {
-		return nil, 0, err
+		return pagination.Page[Notification]{}, err
 	}
 	counted, countErr := countForUser(ctx, s.pool, tenantID, userID, unreadOnly)
 	total, err := db.One("notification", counted, countErr)
 	if err != nil {
-		return nil, 0, err
+		return pagination.Page[Notification]{}, err
 	}
-	return items, int(total), nil
+	return pagination.NewOffsetPage(items, int(total)), nil
 }
 
 // MarkRead flips the named notifications of the caller to read. The call is

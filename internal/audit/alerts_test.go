@@ -11,6 +11,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 )
 
@@ -21,7 +22,7 @@ func emit(t *testing.T, h *harness, ev ports.AlertEvent) {
 
 func alertsOf(t *testing.T, h *harness, filter audit.AlertFilter) []audit.AlertEntry {
 	t.Helper()
-	page, err := h.svc.ListAlerts(context.Background(), filter, audit.PageParams{Limit: 100})
+	page, err := h.svc.ListAlerts(context.Background(), filter, pagination.Form{Limit: 100, Keyset: true})
 	if err != nil {
 		t.Fatalf("list alerts: %v", err)
 	}
@@ -246,7 +247,7 @@ func TestAlertQueueDrainOnClose(t *testing.T) {
 	svc.Emit(ctx, ports.AlertEvent{TenantID: "tenant-a", Level: "error", Source: audit.SourceAuditCleanup, Summary: "cleanup failed"})
 	cancel()
 	svc.Close()
-	page, err := h.svc.ListAlerts(context.Background(), audit.AlertFilter{TenantID: "tenant-a"}, audit.PageParams{Limit: 10})
+	page, err := h.svc.ListAlerts(context.Background(), audit.AlertFilter{TenantID: "tenant-a"}, pagination.Form{Limit: 10, Keyset: true})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
