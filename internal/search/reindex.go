@@ -101,7 +101,7 @@ func (s *Service) Reindex(ctx context.Context, tenantID, actor, reason string, p
 			Context: event,
 		})
 	}()
-	if err = s.setModel(ctx, tenantID, actor, RebuildMarker); err != nil {
+	if err = s.setModel(ctx, tenantID, actor, rebuildMarker); err != nil {
 		return result, err
 	}
 	tables, err := s.tenantTables(ctx, tenantID)
@@ -351,7 +351,7 @@ func (s *Service) countGaps(ctx context.Context, tables []string) (int, error) {
 		}
 		indexed := make([]data.Field, 0, len(fields))
 		for _, field := range fields {
-			if IndexedType(field.Type) {
+			if indexedType(field.Type) {
 				indexed = append(indexed, field)
 			}
 		}
