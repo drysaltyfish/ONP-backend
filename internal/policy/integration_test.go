@@ -31,7 +31,7 @@ func mustDeny(t *testing.T, d policy.Decision, wantCode string) {
 
 func (h *harness) subject(t *testing.T, ctx context.Context) policy.Subject {
 	t.Helper()
-	sub, err := h.svc.SubjectFrom(ctx)
+	sub, err := h.Runtime.Policy.SubjectFrom(ctx)
 	if err != nil {
 		t.Fatalf("subject: %v", err)
 	}
@@ -42,12 +42,12 @@ func (h *harness) subject(t *testing.T, ctx context.Context) policy.Subject {
 // binding is inherited by every table, view and record of the app.
 func TestSeedSystemRolesAndOwnerInheritance(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	ctx := h.as(tenant, owner)
 
-	roles, err := h.svc.ListRoles(ctx, app)
+	roles, err := h.Runtime.Policy.ListRoles(ctx, app)
 	if err != nil {
 		t.Fatalf("list roles: %v", err)
 	}
@@ -86,8 +86,8 @@ func TestSeedSystemRolesAndOwnerInheritance(t *testing.T) {
 // delete them.
 func TestReaderAndEditorActions(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 
 	reader := h.user(tenant, "reader")
@@ -119,8 +119,8 @@ func TestReaderAndEditorActions(t *testing.T) {
 // leaves, as soon as the authorization change event arrives.
 func TestGroupBindingInheritance(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 
 	groupID := h.group(tenant, "editors")
@@ -139,7 +139,7 @@ func TestGroupBindingInheritance(t *testing.T) {
 	// Identity publishes authz.changed when membership changes; the policy
 	// service reacts through the event bus.
 	h.leave(groupID, member)
-	h.svc.OnEvent(ctx, ports.Event{Kind: policy.EventAuthzChanged, TenantID: tenant})
+	h.Runtime.Policy.OnEvent(ctx, ports.Event{Kind: policy.EventAuthzChanged, TenantID: tenant})
 	sub = h.subject(t, ctx)
 	mustDeny(t, h.decide(ctx, sub, res, policy.PermRecordCreate), policy.CodePermDenied)
 }
@@ -147,12 +147,12 @@ func TestGroupBindingInheritance(t *testing.T) {
 // Decisions never cross a tenant boundary, even when IDs collide.
 func TestDecideTenantIsolation(t *testing.T) {
 	h := newHarness(t)
-	tenantA := h.tenant("alpha")
-	ownerA := h.user(tenantA, "owner")
+	tntA := h.tenant()
+	tenantA, ownerA := tntA.TenantID, tntA.UserID
 	appA := h.app(tenantA, ownerA)
 
-	tenantB := h.tenant("beta")
-	userB := h.user(tenantB, "outsider")
+	tntB := h.tenant()
+	tenantB, userB := tntB.TenantID, tntB.UserID
 	ctxB := h.as(tenantB, userB)
 	subB := h.subject(t, ctxB)
 
@@ -165,20 +165,20 @@ func TestDecideTenantIsolation(t *testing.T) {
 // the merged row predicate that the query layer applies.
 func TestDescribeWithScopedRole(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	ownerCtx := h.as(tenant, owner)
 
-	tableID := "tbl-scoped"
-	h.field.set(tableID, "f1", "f2", "f3", "f_creator")
-	h.res.add(tenant, app, "table", tableID)
+	// The table and its fields come from the production data-model path, so the
+	// field ownership check runs against the real checker.
+	tableID, fields := h.table(tenant, owner, app, "f1", "f2", "f3", "f_creator")
 
-	role, err := h.svc.CreateRole(ownerCtx, app, policy.RoleInput{
+	role, err := h.Runtime.Policy.CreateRole(ownerCtx, app, policy.RoleInput{
 		Name:         "own-records",
 		Permissions:  map[string][]string{"table": {"read"}, "record": {"read", "create", "update"}},
-		RowPredicate: predicateJSON(t, map[string]any{"field": "f_creator", "op": "eq", "value": "u1"}),
-		FieldPerms:   predicateJSON(t, map[string]any{"f2": map[string]any{"read": false, "write": false}}),
+		RowPredicate: predicateJSON(t, map[string]any{"field": fields["f_creator"], "op": "eq", "value": "u1"}),
+		FieldPerms:   predicateJSON(t, map[string]any{fields["f2"]: map[string]any{"read": false, "write": false}}),
 	})
 	if err != nil {
 		t.Fatalf("create role: %v", err)
@@ -192,34 +192,34 @@ func TestDescribeWithScopedRole(t *testing.T) {
 	ctx := h.as(tenant, member)
 	sub := h.subject(t, ctx)
 	res := serviceTableResource(tenant, app, tableID)
-	desc := h.describe(ctx, sub, res, []string{"f1", "f2", "f3"})
-	if !equalStrings(desc.ReadableFields, []string{"f1", "f3"}) {
-		t.Fatalf("readable = %v, want [f1 f3]", desc.ReadableFields)
+	desc := h.describe(ctx, sub, res, []string{fields["f1"], fields["f2"], fields["f3"]})
+	if !equalStrings(desc.ReadableFields, []string{fields["f1"], fields["f3"]}) {
+		t.Fatalf("readable = %v, want the first and third field", desc.ReadableFields)
 	}
-	if !equalStrings(desc.OmittedFields, []string{"f2"}) {
-		t.Fatalf("omitted = %v, want [f2]", desc.OmittedFields)
+	if !equalStrings(desc.OmittedFields, []string{fields["f2"]}) {
+		t.Fatalf("omitted = %v, want the second field", desc.OmittedFields)
 	}
-	if !equalStrings(desc.WritableFields, []string{"f1", "f3"}) {
-		t.Fatalf("writable = %v, want [f1 f3]", desc.WritableFields)
+	if !equalStrings(desc.WritableFields, []string{fields["f1"], fields["f3"]}) {
+		t.Fatalf("writable = %v, want the first and third field", desc.WritableFields)
 	}
-	if desc.RowPredicate == nil || desc.RowPredicate["field"] != "f_creator" {
+	if desc.RowPredicate == nil || desc.RowPredicate["field"] != fields["f_creator"] {
 		t.Fatalf("row predicate = %v", desc.RowPredicate)
 	}
 	if !desc.Can(policy.ResourceTable, policy.ActionRead) || desc.Can(policy.ResourceTable, policy.ActionDelete) {
 		t.Fatalf("effective table actions = %v", desc.Actions)
 	}
 
-	mustAllow(t, h.checkField(ctx, sub, res, "f1", policy.FieldRead))
-	mustDeny(t, h.checkField(ctx, sub, res, "f2", policy.FieldRead), policy.CodeFieldForbidden)
-	mustDeny(t, h.checkField(ctx, sub, res, "f2", policy.FieldWrite), policy.CodeFieldForbidden)
+	mustAllow(t, h.checkField(ctx, sub, res, fields["f1"], policy.FieldRead))
+	mustDeny(t, h.checkField(ctx, sub, res, fields["f2"], policy.FieldRead), policy.CodeFieldForbidden)
+	mustDeny(t, h.checkField(ctx, sub, res, fields["f2"], policy.FieldWrite), policy.CodeFieldForbidden)
 }
 
 // A role without any grant leaves the visitor with an empty description: no
 // field is readable, so the response can omit every key.
 func TestDescribeWithoutGrants(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	stranger := h.user(tenant, "stranger")
 
@@ -237,13 +237,13 @@ func TestDescribeWithoutGrants(t *testing.T) {
 // The route helpers render the same decisions as Decide/Describe.
 func TestRouteHelpers(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	member := h.user(tenant, "member")
 	res := serviceTableResource(tenant, app, "tbl-1")
 
-	sub, err := h.svc.Authorize(h.as(tenant, owner), res, policy.PermTableRead)
+	sub, err := h.Runtime.Policy.Authorize(h.as(tenant, owner), res, policy.PermTableRead)
 	if err != nil {
 		t.Fatalf("owner authorize: %v", err)
 	}
@@ -251,14 +251,14 @@ func TestRouteHelpers(t *testing.T) {
 		t.Fatalf("authorized subject = %+v", sub)
 	}
 
-	if _, err := h.svc.Authorize(h.as(tenant, member), res, policy.PermTableRead); errorCode(err) != policy.CodePermDenied {
+	if _, err := h.Runtime.Policy.Authorize(h.as(tenant, member), res, policy.PermTableRead); errorCode(err) != policy.CodePermDenied {
 		t.Fatalf("member authorize code = %q, want %q", errorCode(err), policy.CodePermDenied)
 	}
-	if _, err := h.svc.Authorize(context.Background(), res, policy.PermTableRead); errorCode(err) != "auth.token_missing" {
+	if _, err := h.Runtime.Policy.Authorize(context.Background(), res, policy.PermTableRead); errorCode(err) != "auth.token_missing" {
 		t.Fatalf("anonymous authorize code = %q", errorCode(err))
 	}
 
-	desc, err := h.svc.DescribeFor(h.as(tenant, owner), res, []string{"f1", "f2"})
+	desc, err := h.Runtime.Policy.DescribeFor(h.as(tenant, owner), res, []string{"f1", "f2"})
 	if err != nil {
 		t.Fatalf("describe for owner: %v", err)
 	}

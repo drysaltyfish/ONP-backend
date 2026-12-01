@@ -36,8 +36,8 @@ func stringSet(t *testing.T, v any) []string {
 // HTTP surface.
 func TestRoleCRUDOverHTTP(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	path := "/v1/apps/" + app + "/roles"
 
@@ -83,8 +83,8 @@ func TestRoleCRUDOverHTTP(t *testing.T) {
 	if missing := h.do("GET", path+"/"+roleID, nil, tenant, owner, "member"); missing.status != 404 {
 		t.Fatalf("get deleted role: status=%d body=%v", missing.status, missing.body)
 	}
-	if !h.audit.has("role.create") || !h.audit.has("role.update") || !h.audit.has("role.delete") {
-		t.Fatalf("audit actions = %v", h.audit.actions())
+	if !h.auditHas(tenant, "role.create") || !h.auditHas(tenant, "role.update") || !h.auditHas(tenant, "role.delete") {
+		t.Fatalf("audit actions = %v", h.auditActions(tenant))
 	}
 }
 
@@ -92,8 +92,8 @@ func TestRoleCRUDOverHTTP(t *testing.T) {
 // and duplicate names.
 func TestRoleValidationAndConflicts(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	path := "/v1/apps/" + app + "/roles"
 
@@ -150,8 +150,8 @@ func TestRoleValidationAndConflicts(t *testing.T) {
 // permissions are editable.
 func TestSystemRoleGuards(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	ownerRole := h.roleFor(t, app, policy.SystemOwner)
 	path := "/v1/apps/" + app + "/roles/" + ownerRole.ID
@@ -176,12 +176,12 @@ func TestSystemRoleGuards(t *testing.T) {
 // A role that is still bound cannot be deleted.
 func TestRoleBoundDeleteGuard(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	member := h.user(tenant, "member")
 
-	role, err := h.svc.CreateRole(h.as(tenant, owner), app, policy.RoleInput{
+	role, err := h.Runtime.Policy.CreateRole(h.as(tenant, owner), app, policy.RoleInput{
 		Name: "operator", Permissions: map[string][]string{"table": {"read"}},
 	})
 	if err != nil {
@@ -205,8 +205,8 @@ func TestRoleBoundDeleteGuard(t *testing.T) {
 // second one.
 func TestBindingIdempotent(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	member := h.user(tenant, "member")
 	readerRole := h.roleFor(t, app, policy.SystemReader)
@@ -225,7 +225,7 @@ func TestBindingIdempotent(t *testing.T) {
 	}
 
 	var count int
-	if err := h.pool.QueryRow(context.Background(),
+	if err := h.Pool.QueryRow(context.Background(),
 		"SELECT count(*) FROM role_bindings WHERE app_id=$1 AND principal_id=$2", app, member).Scan(&count); err != nil {
 		t.Fatalf("count bindings: %v", err)
 	}
@@ -236,16 +236,16 @@ func TestBindingIdempotent(t *testing.T) {
 	if listed.status != 200 || len(listed.items()) != 2 { // owner + member
 		t.Fatalf("list bindings: status=%d items=%v", listed.status, listed.items())
 	}
-	if !h.audit.has("role.binding.create") {
-		t.Fatalf("audit actions = %v", h.audit.actions())
+	if !h.auditHas(tenant, "role.binding.create") {
+		t.Fatalf("audit actions = %v", h.auditActions(tenant))
 	}
 }
 
 // Binding validation covers the M1 scope rules and the field ownership check.
 func TestBindingValidationErrors(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	member := h.user(tenant, "member")
 	readerRole := h.roleFor(t, app, policy.SystemReader)
@@ -265,9 +265,12 @@ func TestBindingValidationErrors(t *testing.T) {
 		t.Fatalf("view binding: status=%d code=%q", res.status, res.code())
 	}
 
-	scoped, err := h.svc.CreateRole(h.as(tenant, owner), app, policy.RoleInput{
+	// The table and its fields are real, so the binding checks run against the
+	// production data checker instead of a fake.
+	tableID, tableFields := h.table(tenant, owner, app, "f1", "f2")
+	scoped, err := h.Runtime.Policy.CreateRole(h.as(tenant, owner), app, policy.RoleInput{
 		Name: "own", Permissions: map[string][]string{"table": {"read"}},
-		RowPredicate: predicateJSON(t, map[string]any{"field": "f1", "op": "eq", "value": "x"}),
+		RowPredicate: predicateJSON(t, map[string]any{"field": tableFields["f1"], "op": "eq", "value": "x"}),
 	})
 	if err != nil {
 		t.Fatalf("create scoped role: %v", err)
@@ -278,9 +281,6 @@ func TestBindingValidationErrors(t *testing.T) {
 		t.Fatalf("scoped app binding: status=%d code=%q", res.status, res.code())
 	}
 
-	tableID := "tbl-1"
-	h.res.add(tenant, app, "table", tableID)
-	h.field.set(tableID, "f1", "f2")
 	scopedTable := base()
 	scopedTable["role_id"] = scoped.ID
 	scopedTable["resource_type"] = "table"
@@ -290,10 +290,10 @@ func TestBindingValidationErrors(t *testing.T) {
 	}
 
 	// A role referencing a field of another table is refused.
-	h.field.set("tbl-2", "other-field")
-	other, err := h.svc.CreateRole(h.as(tenant, owner), app, policy.RoleInput{
+	_, otherFields := h.table(tenant, owner, app, "other-field")
+	other, err := h.Runtime.Policy.CreateRole(h.as(tenant, owner), app, policy.RoleInput{
 		Name: "other", Permissions: map[string][]string{"table": {"read"}},
-		RowPredicate: predicateJSON(t, map[string]any{"field": "other-field", "op": "eq", "value": "x"}),
+		RowPredicate: predicateJSON(t, map[string]any{"field": otherFields["other-field"], "op": "eq", "value": "x"}),
 	})
 	if err != nil {
 		t.Fatalf("create other role: %v", err)
@@ -322,13 +322,13 @@ func TestBindingValidationErrors(t *testing.T) {
 // Cross-tenant and cross-app identifiers answer 404 so existence never leaks.
 func TestTenantIsolationReturns404(t *testing.T) {
 	h := newHarness(t)
-	tenantA := h.tenant("alpha")
-	ownerA := h.user(tenantA, "owner-a")
+	tntA := h.tenant()
+	tenantA, ownerA := tntA.TenantID, tntA.UserID
 	appA := h.app(tenantA, ownerA)
 	roleA := h.roleFor(t, appA, policy.SystemReader)
 
-	tenantB := h.tenant("beta")
-	adminB := h.user(tenantB, "admin-b")
+	tntB := h.tenant()
+	tenantB, adminB := tntB.TenantID, tntB.UserID
 
 	// Tenant B's administrator reaches the policy surface but never tenant A's
 	// rows.
@@ -363,22 +363,22 @@ func TestTenantIsolationReturns404(t *testing.T) {
 // decisions use.
 func TestSeamsForOtherSlices(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	member := h.user(tenant, "member")
 	groupID := h.group(tenant, "readers")
 	h.join(groupID, member, tenant)
 
 	ctx := context.Background()
-	apps, err := h.svc.AppIDsForSubject(ctx, policy.Subject{TenantID: tenant, UserID: owner})
+	apps, err := h.Runtime.Policy.AppIDsForSubject(ctx, policy.Subject{TenantID: tenant, UserID: owner})
 	if err != nil {
 		t.Fatalf("app ids: %v", err)
 	}
 	if len(apps) != 1 || apps[0] != app {
 		t.Fatalf("owner app ids = %v, want [%s]", apps, app)
 	}
-	strangerApps, err := h.svc.AppIDsForSubject(ctx, policy.Subject{TenantID: tenant, UserID: member})
+	strangerApps, err := h.Runtime.Policy.AppIDsForSubject(ctx, policy.Subject{TenantID: tenant, UserID: member})
 	if err != nil {
 		t.Fatalf("app ids: %v", err)
 	}
@@ -388,13 +388,13 @@ func TestSeamsForOtherSlices(t *testing.T) {
 
 	readerRole := h.roleFor(t, app, policy.SystemReader)
 	bound := h.bind(t, tenant, app, readerRole, policy.PrincipalGroup, groupID, policy.BindApp, app)
-	if grouped, err := h.svc.GroupBound(ctx, tenant, groupID); err != nil || !grouped {
+	if grouped, err := h.Runtime.Policy.GroupBound(ctx, tenant, groupID); err != nil || !grouped {
 		t.Fatalf("group bound = %v, %v", grouped, err)
 	}
-	if err := h.svc.DeleteBinding(h.as(tenant, owner), app, bound.ID); err != nil {
+	if err := h.Runtime.Policy.DeleteBinding(h.as(tenant, owner), app, bound.ID); err != nil {
 		t.Fatalf("delete binding: %v", err)
 	}
-	if grouped, err := h.svc.GroupBound(ctx, tenant, groupID); err != nil || grouped {
+	if grouped, err := h.Runtime.Policy.GroupBound(ctx, tenant, groupID); err != nil || grouped {
 		t.Fatalf("group bound after unbind = %v, %v", grouped, err)
 	}
 	if code := errorCode(policy.GroupBoundError()); code != "group.bound" {

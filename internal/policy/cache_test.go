@@ -9,6 +9,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/policy"
+	"github.com/bitnp/onp-backend/internal/testutil"
 )
 
 // waitForListener waits until at least n connections are parked on the event
@@ -18,7 +19,7 @@ func (h *harness) waitForListener(tb testing.TB, n int) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var count int
-		err := h.pool.QueryRow(context.Background(),
+		err := h.Pool.QueryRow(context.Background(),
 			"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "+
 				"AND query LIKE 'LISTEN onp_events%'").Scan(&count)
 		if err == nil && count >= n {
@@ -35,23 +36,24 @@ func (h *harness) waitForListener(tb testing.TB, n int) {
 // denial is dropped when the authorization change event arrives.
 func TestCacheInvalidationAcrossInstances(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	member := h.user(tenant, "member")
 
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	peer := policy.New(policy.Deps{
-		Pool: h.pool, Clock: h.clock, Log: log,
+		Pool: h.Pool, Log: log,
 		CacheTTL: time.Hour, // a notification, not the TTL, must do the work
 	})
-	bus := events.NewBus(h.pool, log)
+	bus := events.NewBus(h.Pool, log)
 	bus.Subscribe(policy.EventAuthzChanged, peer.OnEvent)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	bus.Start(ctx)
 	defer bus.Close()
-	h.waitForListener(t, 1)
+	// The stack runs its own event listener; the peer is the second one.
+	h.waitForListener(t, 2)
 
 	sub := policy.Subject{TenantID: tenant, UserID: member}
 	res := serviceTableResource(tenant, app, "tbl-1")
@@ -83,8 +85,8 @@ func TestCacheInvalidationAcrossInstances(t *testing.T) {
 // grants are rebuilt on the next decision.
 func TestCacheTTLFallback(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	member := h.user(tenant, "member")
 
@@ -94,17 +96,19 @@ func TestCacheTTLFallback(t *testing.T) {
 
 	// Insert a binding behind the service's back: no event is published.
 	role := h.roleFor(t, app, policy.SystemReader)
-	if _, err := h.pool.Exec(context.Background(),
+	if _, err := h.Pool.Exec(context.Background(),
 		"INSERT INTO role_bindings (id, tenant_id, app_id, role_id, principal_type, principal_id, resource_type, resource_id, created_at) "+
 			"VALUES ($1,$2,$3,$4,'user',$5,'app',$3,$6)",
-		testIDs.New(), tenant, app, role.ID, member, h.clock.Now()); err != nil {
+		testIDs.New(), tenant, app, role.ID, member, time.Now().UTC()); err != nil {
 		t.Fatalf("insert binding: %v", err)
 	}
 
 	// The cached denial is still served inside the TTL window.
 	mustDeny(t, h.decide(context.Background(), sub, res, policy.PermRecordRead), policy.CodePermDenied)
 
-	h.clock.Set(h.clock.Now().Add(policy.DefaultCacheTTL + time.Second))
+	// Stack builds the production service with the default cache TTL, so a
+	// missed notification is corrected after the real interval.
+	time.Sleep(policy.DefaultCacheTTL + time.Second)
 	mustAllow(t, h.decide(context.Background(), sub, res, policy.PermRecordRead))
 }
 
@@ -112,8 +116,8 @@ func TestCacheTTLFallback(t *testing.T) {
 // performed it: the local cache is invalidated after commit.
 func TestBindingRevocationIsImmediate(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	member := h.user(tenant, "member")
 
@@ -123,7 +127,7 @@ func TestBindingRevocationIsImmediate(t *testing.T) {
 	res := serviceTableResource(tenant, app, "tbl-1")
 	mustAllow(t, h.decide(ctx, sub, res, policy.PermTableRead))
 
-	if err := h.svc.DeleteBinding(h.as(tenant, owner), app, binding.ID); err != nil {
+	if err := h.Runtime.Policy.DeleteBinding(h.as(tenant, owner), app, binding.ID); err != nil {
 		t.Fatalf("delete binding: %v", err)
 	}
 	mustDeny(t, h.decide(ctx, sub, res, policy.PermTableRead), policy.CodePermDenied)
@@ -134,8 +138,8 @@ func TestBindingRevocationIsImmediate(t *testing.T) {
 // administrator (no tenant) has no app-role authority.
 func TestRoleManagementAuthorization(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 	stranger := h.user(tenant, "stranger")
 
@@ -147,8 +151,13 @@ func TestRoleManagementAuthorization(t *testing.T) {
 	}
 
 	// A platform administrator has no tenant, so app-scoped roles are out of
-	// their management plane reach.
-	res = h.do("POST", "/v1/apps/"+app+"/roles", body, "", "platform-root", "platform_admin")
+	// their management plane reach. The session is a real one: the testing
+	// credential is tenant-scoped and cannot express a tenant-less principal.
+	admin, err := h.Runtime.Identity.Bootstrap(context.Background(), "root", "root@example.com", testutil.DefaultPassword)
+	if err != nil {
+		t.Fatalf("bootstrap platform administrator: %v", err)
+	}
+	res = h.doWith(h.LoginAs(admin.UserID), "POST", "/v1/apps/"+app+"/roles", body)
 	if res.status != 403 || res.code() != policy.CodeScopeInsufficient {
 		t.Fatalf("platform admin create role: status=%d code=%q", res.status, res.code())
 	}
@@ -168,27 +177,24 @@ func TestRoleManagementAuthorization(t *testing.T) {
 // resource are resolved once, then every decision is served from the process
 // cache plus the pure evaluator.
 func BenchmarkDecideCacheHit(b *testing.B) {
-	h := newHarness(b)
-	tenant := h.tenant("bench")
-	owner := h.user(tenant, "owner")
-	app := h.app(tenant, owner)
+	svc, tenant, owner, app := newBenchService(b)
 
 	ctx := context.Background()
 	sub := policy.Subject{TenantID: tenant, UserID: owner}
 	res := serviceTableResource(tenant, app, "tbl-1")
-	if d, err := h.svc.Decide(ctx, sub, res, policy.PermRecordRead); err != nil || !d.Allowed {
+	if d, err := svc.Decide(ctx, sub, res, policy.PermRecordRead); err != nil || !d.Allowed {
 		b.Fatalf("warm-up decision failed: %v %v", d, err)
 	}
-	hitsBefore, _ := h.svc.CacheStats()
+	hitsBefore, _ := svc.CacheStats()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		d, err := h.svc.Decide(ctx, sub, res, policy.PermRecordRead)
+		d, err := svc.Decide(ctx, sub, res, policy.PermRecordRead)
 		if err != nil || !d.Allowed {
 			b.Fatalf("cached decision failed: %v %v", d, err)
 		}
 	}
 	b.StopTimer()
-	if hits, _ := h.svc.CacheStats(); hits <= hitsBefore {
+	if hits, _ := svc.CacheStats(); hits <= hitsBefore {
 		b.Fatalf("decisions were not served from the cache (hits %d -> %d)", hitsBefore, hits)
 	}
 }
@@ -197,8 +203,8 @@ func BenchmarkDecideCacheHit(b *testing.B) {
 // the mean with a wide margin so it is not a timing flake.
 func TestCacheHitLatency(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("latency")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	app := h.app(tenant, owner)
 
 	ctx := context.Background()
