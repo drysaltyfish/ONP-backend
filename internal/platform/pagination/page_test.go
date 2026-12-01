@@ -87,3 +87,31 @@ func TestNewKeysetPageLastPageDropsCursor(t *testing.T) {
 		t.Fatalf("next_cursor must be absent on last page: %s", body["next_cursor"])
 	}
 }
+
+// TestNewItemsPageOmitsTotalAndCursor pins the items-only envelope: a resource
+// that has never reported a total must not start doing so.
+func TestNewItemsPageOmitsTotalAndCursor(t *testing.T) {
+	page := pagination.NewItemsPage([]row{{ID: "a"}})
+
+	if page.Total != nil {
+		t.Fatalf("total = %d, want nil", *page.Total)
+	}
+	if page.NextCursor != "" {
+		t.Fatalf("next_cursor = %q, want empty", page.NextCursor)
+	}
+
+	body := decodePage(t, page)
+	if _, ok := body["total"]; ok {
+		t.Fatalf("total must be absent in an items-only page: %s", body["total"])
+	}
+	if _, ok := body["next_cursor"]; ok {
+		t.Fatalf("next_cursor must be absent in an items-only page: %s", body["next_cursor"])
+	}
+	var items []row
+	if err := json.Unmarshal(body["items"], &items); err != nil {
+		t.Fatalf("items: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != "a" {
+		t.Fatalf("items = %#v", items)
+	}
+}
