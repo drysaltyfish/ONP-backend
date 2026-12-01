@@ -13,128 +13,106 @@ import (
 // flattened path so the root composition can mount several slices on the same
 // prefixes.
 func (s *Service) Mount(r chi.Router) {
-	r.Post("/tables/{table_id}/records", s.handleCreateRecord)
-	r.Patch("/tables/{table_id}/records/{record_id}", s.handleUpdateRecord)
-	r.Delete("/tables/{table_id}/records/{record_id}", s.handleDeleteRecord)
-	r.Post("/tables/{table_id}/records/{record_id}/restore", s.handleRestoreRecord)
+	r.Post("/tables/{table_id}/records", httpx.Endpoint(s.handleCreateRecord))
+	r.Patch("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleUpdateRecord))
+	r.Delete("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleDeleteRecord))
+	r.Post("/tables/{table_id}/records/{record_id}/restore", httpx.Endpoint(s.handleRestoreRecord))
 
-	r.Post("/tables/{table_id}/records:batchCreate", s.handleBatchCreate)
-	r.Post("/tables/{table_id}/records:batchUpdate", s.handleBatchUpdate)
-	r.Post("/tables/{table_id}/records:batchDelete", s.handleBatchDelete)
-	r.Post("/tables/{table_id}/records:validate", s.handleValidateRecords)
+	r.Post("/tables/{table_id}/records:batchCreate", httpx.Endpoint(s.handleBatchCreate))
+	r.Post("/tables/{table_id}/records:batchUpdate", httpx.Endpoint(s.handleBatchUpdate))
+	r.Post("/tables/{table_id}/records:batchDelete", httpx.Endpoint(s.handleBatchDelete))
+	r.Post("/tables/{table_id}/records:validate", httpx.Endpoint(s.handleValidateRecords))
 }
 
-func (s *Service) fail(w http.ResponseWriter, r *http.Request, err error) {
-	errs.LogWrite(r.Context(), s.log, w, r, err)
-}
-
-func tableIDOf(r *http.Request) string  { return chi.URLParam(r, "table_id") }
-func recordIDOf(r *http.Request) string { return chi.URLParam(r, "record_id") }
-
-func (s *Service) handleCreateRecord(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleCreateRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in RecordWrite
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	record, err := s.CreateRecord(r.Context(), tableIDOf(r), in)
+	record, err := s.CreateRecord(r.Context(), httpx.PathParam(r, "table_id"), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusCreated, record)
+	return httpx.Result{Status: http.StatusCreated, Body: record}, nil
 }
 
-func (s *Service) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleUpdateRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in RecordWrite
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	record, err := s.UpdateRecord(r.Context(), tableIDOf(r), recordIDOf(r), in)
+	record, err := s.UpdateRecord(r.Context(), httpx.PathParam(r, "table_id"), httpx.PathParam(r, "record_id"), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, record)
+	return httpx.Result{Status: http.StatusOK, Body: record}, nil
 }
 
-func (s *Service) handleDeleteRecord(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleDeleteRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	version, err := optionalVersion(r)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	if err := s.DeleteRecord(r.Context(), tableIDOf(r), recordIDOf(r), version); err != nil {
-		s.fail(w, r, err)
-		return
+	if err := s.DeleteRecord(r.Context(), httpx.PathParam(r, "table_id"), httpx.PathParam(r, "record_id"), version); err != nil {
+		return httpx.Result{}, err
 	}
-	httpx.NoContent(w)
+	return httpx.Result{Status: http.StatusNoContent}, nil
 }
 
-func (s *Service) handleRestoreRecord(w http.ResponseWriter, r *http.Request) {
-	record, err := s.RestoreRecord(r.Context(), tableIDOf(r), recordIDOf(r))
+func (s *Service) handleRestoreRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	record, err := s.RestoreRecord(r.Context(), httpx.PathParam(r, "table_id"), httpx.PathParam(r, "record_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, record)
+	return httpx.Result{Status: http.StatusOK, Body: record}, nil
 }
 
-func (s *Service) handleBatchCreate(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleBatchCreate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in BatchCreateInput
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	result, err := s.BatchCreate(r.Context(), tableIDOf(r), in)
+	result, err := s.BatchCreate(r.Context(), httpx.PathParam(r, "table_id"), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, result)
+	return httpx.Result{Status: http.StatusOK, Body: result}, nil
 }
 
-func (s *Service) handleBatchUpdate(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleBatchUpdate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in BatchUpdateInput
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	result, err := s.BatchUpdate(r.Context(), tableIDOf(r), in)
+	result, err := s.BatchUpdate(r.Context(), httpx.PathParam(r, "table_id"), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, result)
+	return httpx.Result{Status: http.StatusOK, Body: result}, nil
 }
 
-func (s *Service) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleBatchDelete(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in BatchDeleteInput
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	result, err := s.BatchDelete(r.Context(), tableIDOf(r), in)
+	result, err := s.BatchDelete(r.Context(), httpx.PathParam(r, "table_id"), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, result)
+	return httpx.Result{Status: http.StatusOK, Body: result}, nil
 }
 
-func (s *Service) handleValidateRecords(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleValidateRecords(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in RecordWrite
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	result, err := s.ValidateWrite(r.Context(), tableIDOf(r), in)
+	result, err := s.ValidateWrite(r.Context(), httpx.PathParam(r, "table_id"), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, result)
+	return httpx.Result{Status: http.StatusOK, Body: result}, nil
 }
 
 // optionalVersion reads the optional ?version= guard of a delete.
