@@ -39,6 +39,7 @@ type exportReader struct {
 
 	encoder   encoder
 	buf       bytes.Buffer
+	closed    bool
 	offset    *int
 	cursor    string
 	queue     []records.Record
@@ -62,6 +63,28 @@ func newExportReader(ctx context.Context, source resolved, batch int, report pro
 // reports the failure of the underlying page fetch unchanged, so a cancelled
 // job stops at the next page boundary.
 func (r *exportReader) Read(p []byte) (int, error) {
+	n, err := r.read(p)
+	if err != nil {
+		// The store stops at the first error; the encoder must release its
+		// temporary files even when the export never reached the footer.
+		r.Close()
+	}
+	return n, err
+}
+
+// Close releases the encoder. It is idempotent and is also called at the end of
+// Read, so a caller that only drains the reader leaks nothing.
+func (r *exportReader) Close() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	r.encoder.close()
+	return nil
+}
+
+// read is the body of Read without the close bookkeeping.
+func (r *exportReader) read(p []byte) (int, error) {
 	for {
 		if r.buf.Len() > 0 {
 			return r.buf.Read(p)

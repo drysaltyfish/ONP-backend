@@ -140,6 +140,9 @@ func (s *Service) runExport(ctx context.Context, run *jobs.Run) (map[string]any,
 		return nil, err
 	}
 	reader := newExportReader(ctx, source, s.batch(job.TenantID), run.Progress)
+	// The encoder may hold a workbook open; the artifact store stops reading at
+	// the first error, so the release belongs to the handler, not to the reader.
+	defer reader.Close()
 	artifact, err := run.Artifact(ctx, jobs.ArtifactInput{
 		Kind:        jobs.ArtifactExport,
 		Filename:    exportFilename(source.table.Name, plan.Format, s.clock.Now()),
@@ -287,10 +290,14 @@ func exportFilename(table, format string, at time.Time) string {
 
 // contentTypeOf is the media type of one export format.
 func contentTypeOf(format string) string {
-	if format == FormatJSON {
+	switch format {
+	case FormatJSON:
 		return "application/json"
+	case FormatXLSX:
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	default:
+		return "text/csv; charset=utf-8"
 	}
-	return "text/csv; charset=utf-8"
 }
 
 // offsetPage is the offset envelope of the task list. It is declared here so

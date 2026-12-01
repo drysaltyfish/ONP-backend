@@ -28,6 +28,7 @@ import (
 const (
 	fieldFile                 = "file"
 	fieldFormat               = "format"
+	fieldSheet                = "sheet"
 	fieldMapping              = "mapping"
 	fieldDryRun               = "dry_run"
 	fieldIgnoreUnknownHeaders = "ignore_unknown_headers"
@@ -45,8 +46,11 @@ type upload struct {
 	Bytes    int64
 	SHA256   string
 	Format   string
-	Mapping  map[string]string
-	DryRun   bool
+	// Sheet is the chosen worksheet of an xlsx upload. An empty name is only
+	// valid for a workbook with a single worksheet.
+	Sheet   string
+	Mapping map[string]string
+	DryRun  bool
 	// IgnoreUnknown skips a header that maps to no field.
 	IgnoreUnknown bool
 }
@@ -75,10 +79,10 @@ func (s *Service) Submit(ctx context.Context, tableID string, r *http.Request) (
 			s.removeStaged(staged.Path)
 		}
 	}()
-	if staged.Format != FormatCSV {
-		return jobs.Job{}, errFormatUnsupported(staged.Format)
+	if err := checkImportFormat(staged.Format); err != nil {
+		return jobs.Job{}, err
 	}
-	src, err := openSource(staged.Path, scope.Fields, staged.Mapping, staged.IgnoreUnknown)
+	src, err := openSource(staged.Path, staged.Format, staged.Sheet, scope.Fields, staged.Mapping, staged.IgnoreUnknown)
 	if err != nil {
 		return jobs.Job{}, err
 	}
@@ -95,7 +99,8 @@ func (s *Service) Submit(ctx context.Context, tableID string, r *http.Request) (
 		Type: jobs.KindImport,
 		Params: map[string]any{
 			"table_id":               scope.Table.ID,
-			"format":                 FormatCSV,
+			"format":                 staged.Format,
+			"sheet":                  staged.Sheet,
 			"filename":               staged.Filename,
 			"file_path":              staged.Path,
 			"file_bytes":             staged.Bytes,
@@ -113,9 +118,10 @@ func (s *Service) Submit(ctx context.Context, tableID string, r *http.Request) (
 	s.recordAudit(ctx, ports.AuditEvent{
 		Action: "import.submit", ResourceType: "import", ResourceID: job.ID,
 		After: map[string]any{
-			"table_id": scope.Table.ID, "format": FormatCSV, "filename": staged.Filename,
-			"file_sha256": staged.SHA256, "file_bytes": staged.Bytes, "rows": rows,
-			"dry_run": staged.DryRun, "columns": len(resolved),
+			"table_id": scope.Table.ID, "format": staged.Format, "sheet": staged.Sheet,
+			"filename": staged.Filename, "file_sha256": staged.SHA256,
+			"file_bytes": staged.Bytes, "rows": rows, "dry_run": staged.DryRun,
+			"columns": len(resolved),
 		},
 	})
 	return job, nil
@@ -192,6 +198,13 @@ func (s *Service) stage(ctx context.Context, tenantID string, r *http.Request) (
 				return upload{}, readErr
 			}
 			out.Format = strings.ToLower(strings.TrimSpace(value))
+		case fieldSheet:
+			value, readErr := readField(part)
+			if readErr != nil {
+				cleanup()
+				return upload{}, readErr
+			}
+			out.Sheet = strings.TrimSpace(value)
 		case fieldMapping:
 			value, readErr := readField(part)
 			if readErr != nil {
@@ -384,6 +397,7 @@ func (s *Service) recordAudit(ctx context.Context, ev ports.AuditEvent) {
 type importParams struct {
 	TableID       string
 	Format        string
+	Sheet         string
 	Filename      string
 	Path          string
 	Bytes         int64
@@ -400,6 +414,7 @@ func paramsOf(raw map[string]any) (importParams, error) {
 	out := importParams{
 		TableID:       stringParam(raw, "table_id"),
 		Format:        stringParam(raw, "format"),
+		Sheet:         stringParam(raw, "sheet"),
 		Filename:      stringParam(raw, "filename"),
 		Path:          stringParam(raw, "file_path"),
 		SHA256:        stringParam(raw, "file_sha256"),
@@ -470,8 +485,8 @@ func (s *Service) runImport(ctx context.Context, run *jobs.Run) (map[string]any,
 		return nil, errs.Internal(errors.New("io: the staged upload is outside the staging root"))
 	}
 	defer s.removeStaged(params.Path)
-	if params.Format != FormatCSV {
-		return nil, errFormatUnsupported(params.Format)
+	if err := checkImportFormat(params.Format); err != nil {
+		return nil, err
 	}
 	if params.DryRun {
 		return s.dryRun(ctx, run, params)
@@ -497,7 +512,7 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 	if err != nil {
 		return nil, err
 	}
-	src, err := openSource(params.Path, scope.Fields, params.Mapping, params.IgnoreUnknown)
+	src, err := openSource(params.Path, params.Format, params.Sheet, scope.Fields, params.Mapping, params.IgnoreUnknown)
 	if err != nil {
 		return nil, err
 	}
@@ -513,10 +528,10 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 			}
 			row, cellErr := src.values(record)
 			if cellErr != nil {
-				report.add(src.row, cellErr.Column, "validation.invalid", cellErr.Reason)
+				report.add(src.at(), cellErr.Column, "validation.invalid", cellErr.Reason)
 				continue
 			}
-			fileRows = append(fileRows, src.row)
+			fileRows = append(fileRows, src.at())
 			return row, true, nil
 		}
 	}
@@ -538,7 +553,7 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 	if err != nil {
 		return nil, err
 	}
-	if src.row == 0 {
+	if src.at() == 0 {
 		return nil, errs.Invalid("the file contains no data row")
 	}
 	artifact, err := run.Artifact(ctx, jobs.ArtifactInput{
@@ -553,12 +568,12 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 	s.recordAudit(ctx, ports.AuditEvent{
 		Action: "import.succeed", ResourceType: "import", ResourceID: run.Job.ID,
 		After: map[string]any{
-			"table_id": params.TableID, "dry_run": true, "rows": src.row,
+			"table_id": params.TableID, "dry_run": true, "rows": src.at(),
 			"error_count": len(report.entries), "artifact_id": artifact.ID,
 		},
 	})
 	return map[string]any{
-		"dry_run": true, "rows": src.row, "valid": result.Checked - result.Invalid,
+		"dry_run": true, "rows": src.at(), "valid": result.Checked - result.Invalid,
 		"error_count": len(report.entries), "artifact_id": artifact.ID,
 	}, nil
 }
@@ -570,7 +585,7 @@ func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParam
 	if err != nil {
 		return nil, err
 	}
-	src, err := openSource(params.Path, scope.Fields, params.Mapping, params.IgnoreUnknown)
+	src, err := openSource(params.Path, params.Format, params.Sheet, scope.Fields, params.Mapping, params.IgnoreUnknown)
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +597,7 @@ func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParam
 		}
 		row, cellErr := src.values(record)
 		if cellErr != nil {
-			return nil, false, errRowColumn(src.row, cellErr.Column, cellErr.Reason)
+			return nil, false, errRowColumn(src.at(), cellErr.Column, cellErr.Reason)
 		}
 		return row, true, nil
 	}

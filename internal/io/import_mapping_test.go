@@ -108,11 +108,11 @@ func TestRequiredFieldWithoutAColumnIsRefusedOnce(t *testing.T) {
 	}
 }
 
-// TestUnsupportedFormatIsRejected keeps the contract honest: this milestone
-// imports CSV only.
+// TestUnsupportedFormatIsRejected keeps the contract honest: the import reads
+// the formats this milestone declares and refuses the rest.
 func TestUnsupportedFormatIsRejected(t *testing.T) {
 	h := newHarness(t)
-	res := h.post(h.tableID(), h.tenant.UserID, uploadRequest{file: csvOf("名称", "a"), format: "xlsx"})
+	res := h.post(h.tableID(), h.tenant.UserID, uploadRequest{file: csvOf("名称", "a"), format: "json"})
 	if res.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want 422 (body %s)", res.StatusCode, readAll(t, res))
 	}

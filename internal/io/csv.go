@@ -13,17 +13,51 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/xuri/excelize/v2"
 )
 
 // bom is the UTF-8 byte order mark a spreadsheet application writes in front of
 // the header row. It is not part of the first header cell.
 const bom = "\ufeff"
 
-// column binds one CSV header to one writable field.
+// column binds one file header to one writable field.
 type column struct {
 	// Header is the file's header cell, exactly as it appears after the BOM.
 	Header string
 	Field  data.Field
+}
+
+// rowCell is one cell of a data row as the file states it. A CSV cell is text
+// and nothing else; an xlsx cell may additionally be stored as a number, which
+// is what makes a date serial and a scientific notation distinguishable from a
+// text cell that happens to look numeric.
+type rowCell struct {
+	// Text is the cell exactly as the file states it.
+	Text string
+	// Number reports that the file stores the cell as a number. It is only set
+	// by the xlsx reader, whose raw values are the stored numbers of the sheet.
+	Number bool
+}
+
+// rowSource is one open import file: its resolved columns and a streaming row
+// reader. The CSV and the xlsx readers both implement it, so the job handler
+// (dry run and confirm) is written once instead of once per format.
+type rowSource interface {
+	// next returns the next data row. The second result is false at the end of
+	// the file; blank rows are skipped by the reader.
+	next() ([]rowCell, bool, error)
+	// values converts one row into the field-id keyed values the write path
+	// normalizes.
+	values(cells []rowCell) (map[string]any, *cellError)
+	// resolvedMapping is the header to field id binding of this source.
+	resolvedMapping() map[string]string
+	// count reads the remaining rows and stops as soon as limit is exceeded.
+	count(limit int64) (int64, error)
+	// close releases the staged file and whatever the reader opened.
+	close() error
+	// at is the one-based ordinal of the last data row read; the header is row
+	// zero.
+	at() int
 }
 
 // cellError is one cell the file cannot express as a value of its field. The
@@ -51,9 +85,19 @@ type csvSource struct {
 	row int
 }
 
-// openSource opens one staged CSV file and binds its header to the given
+// openSource opens one staged upload in the given format and binds its header
+// to the given fields. The caller closes the result. xlsx is the only format
+// with more than one addressable table, hence the sheet argument.
+func openSource(path, format, sheet string, fields []data.Field, mapping map[string]string, ignoreUnknown bool) (rowSource, error) {
+	if format == FormatXLSX {
+		return openXlsxSource(path, sheet, fields, mapping, ignoreUnknown)
+	}
+	return openCSVSource(path, fields, mapping, ignoreUnknown)
+}
+
+// openCSVSource opens one staged CSV file and binds its header to the given
 // fields. The caller closes the result.
-func openSource(path string, fields []data.Field, mapping map[string]string, ignoreUnknown bool) (*csvSource, error) {
+func openCSVSource(path string, fields []data.Field, mapping map[string]string, ignoreUnknown bool) (*csvSource, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -87,7 +131,7 @@ func (s *csvSource) close() error { return s.file.Close() }
 
 // next returns the next raw data row. The second result is false at the end of
 // the file.
-func (s *csvSource) next() ([]string, bool, error) {
+func (s *csvSource) next() ([]rowCell, bool, error) {
 	record, err := s.reader.Read()
 	if errors.Is(err, io.EOF) {
 		return nil, false, nil
@@ -99,35 +143,27 @@ func (s *csvSource) next() ([]string, bool, error) {
 	if len(record) != s.width {
 		return nil, false, errRowInvalid(s.row, "the row has a different number of cells than the header")
 	}
-	return record, true, nil
+	cells := make([]rowCell, len(record))
+	for index, text := range record {
+		cells[index] = rowCell{Text: text}
+	}
+	return cells, true, nil
 }
 
 // values converts one raw row into the field-id keyed values the write path
-// normalizes. An empty cell is "no value", which is the same as an absent
-// member: it never clears anything and never satisfies a required field.
-func (s *csvSource) values(record []string) (map[string]any, *cellError) {
-	row := make(map[string]any, len(s.columns))
-	for index, col := range s.columns {
-		value, err := cellValue(col.Field, record[index])
-		if err != nil {
-			return nil, &cellError{Column: col.Header, Reason: err.Error()}
-		}
-		if value != nil {
-			row[col.Field.ID] = value
-		}
-	}
-	return row, nil
+// normalizes.
+func (s *csvSource) values(cells []rowCell) (map[string]any, *cellError) {
+	return rowValues(s.columns, cells, cellOptions{})
 }
 
 // resolvedMapping is the header to field id binding of this source. The job
 // stores it, so it never has to re-derive which header feeds which field.
 func (s *csvSource) resolvedMapping() map[string]string {
-	out := make(map[string]string, len(s.columns))
-	for _, col := range s.columns {
-		out[col.Header] = col.Field.ID
-	}
-	return out
+	return mappingOf(s.columns)
 }
+
+// at is the one-based ordinal of the last data row read.
+func (s *csvSource) at() int { return s.row }
 
 // count reads the whole file and returns the number of data rows. It stops as
 // soon as the limit is exceeded, so an enormous file is refused without being
@@ -159,19 +195,71 @@ func (s *csvSource) parseError(err error) error {
 	return err
 }
 
-// cellValue converts one CSV cell into the value the field type normalizes.
-func cellValue(field data.Field, text string) (any, error) {
+// cellOptions is the file-level context of a cell conversion. Only a workbook
+// carries dates as serial numbers, so the flag belongs to the source and not
+// to the individual cell.
+type cellOptions struct {
+	// date1904 reports that the workbook uses the 1904 date system.
+	date1904 bool
+}
+
+// rowValues converts one raw row into the field-id keyed values the write path
+// normalizes. An empty cell is "no value", which is the same as an absent
+// member: it never clears anything and never satisfies a required field.
+func rowValues(columns []column, cells []rowCell, opts cellOptions) (map[string]any, *cellError) {
+	row := make(map[string]any, len(columns))
+	for index, col := range columns {
+		if index >= len(cells) {
+			break
+		}
+		value, err := cellValue(col.Field, cells[index], opts)
+		if err != nil {
+			return nil, &cellError{Column: col.Header, Reason: err.Error()}
+		}
+		if value != nil {
+			row[col.Field.ID] = value
+		}
+	}
+	return row, nil
+}
+
+// mappingOf is the header to field id binding of one resolved column list. A
+// job stores it, so it never has to re-derive which header feeds which field.
+func mappingOf(columns []column) map[string]string {
+	out := make(map[string]string, len(columns))
+	for _, col := range columns {
+		out[col.Header] = col.Field.ID
+	}
+	return out
+}
+
+// cellValue converts one cell into the value the field type normalizes.
+func cellValue(field data.Field, cell rowCell, opts cellOptions) (any, error) {
+	text := cell.Text
 	if text == "" {
 		return nil, nil
 	}
 	registry := fieldtype.Default()
 	switch registry.Kind(field.Type) {
 	case fieldtype.KindBool:
+		// strconv.ParseBool covers what a spreadsheet stores for a checkbox both
+		// raw (1/0) and formatted (true/false).
 		value, err := strconv.ParseBool(strings.TrimSpace(text))
 		if err != nil {
 			return nil, errors.New("must be true or false")
 		}
 		return value, nil
+	case fieldtype.KindDate:
+		return dateCellValue(field, cell, opts)
+	case fieldtype.KindDecimal, fieldtype.KindInteger:
+		// A number cell is handed over as the stored number, so a serial or an
+		// exponent never has to be guessed from a text cell.
+		if cell.Number {
+			if canonical, ok := canonicalNumberText(text); ok {
+				return canonical, nil
+			}
+		}
+		return text, nil
 	case fieldtype.KindOptionIDs, fieldtype.KindUserIDs, fieldtype.KindLinkIDs:
 		// A multi-value cell is a JSON array literal, which is what an export of
 		// the same field writes: ["opt_a","opt_b"].
@@ -183,6 +271,33 @@ func cellValue(field data.Field, text string) (any, error) {
 	default:
 		return text, nil
 	}
+}
+
+// dateCellValue converts one date cell. A workbook stores a date as a serial
+// number, so a numeric cell becomes the canonical date or date-time the field
+// normalizes; a text cell is passed through and the field validator decides.
+func dateCellValue(field data.Field, cell rowCell, opts cellOptions) (any, error) {
+	text := strings.TrimSpace(cell.Text)
+	if cell.Number {
+		if serial, err := strconv.ParseFloat(text, 64); err == nil && serial >= 1 && serial < maxExcelSerial {
+			at, err := excelize.ExcelDateToTime(serial, opts.date1904)
+			if err != nil {
+				return nil, errors.New("must be a date in YYYY-MM-DD form")
+			}
+			if isDateTimeField(field) {
+				return at.UTC().Format(fieldtype.TimestampLayout), nil
+			}
+			return at.UTC().Format(fieldtype.DateLayout), nil
+		}
+	}
+	return text, nil
+}
+
+// isDateTimeField reports whether a date field stores a date-time rather than a
+// date-only value.
+func isDateTimeField(field data.Field) bool {
+	format, _ := field.Property["format"].(string)
+	return format == "datetime"
 }
 
 // resolveMapping binds every header of the file to one writable field.

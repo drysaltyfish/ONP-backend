@@ -162,8 +162,11 @@ func TestExportRequestIsValidatedBeforeTheJobExists(t *testing.T) {
 		code   string
 	}{
 		{
+			// xlsx became a real format in ticket 16, so the placeholder that
+			// proved an unsupported format is refused uses one that stays
+			// unsupported.
 			name:   "unsupported format",
-			body:   map[string]any{"format": "xlsx"},
+			body:   map[string]any{"format": "pdf"},
 			status: http.StatusUnprocessableEntity,
 			code:   "validation.invalid",
 		},
