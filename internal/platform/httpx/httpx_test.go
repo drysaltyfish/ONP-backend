@@ -11,6 +11,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
+	"github.com/go-chi/chi/v5"
 )
 
 func TestRequestIDHonorsHeader(t *testing.T) {
@@ -43,6 +44,31 @@ func TestRecoverWrites500(t *testing.T) {
 
 // A decimal that float64 cannot represent must reach the caller as its exact
 // JSON literal: handlers decode into map[string]any and store the text.
+// PathParam reads a chi route parameter without letting a handler depend on
+// the router package directly; a route that does not declare it yields "".
+func TestPathParam(t *testing.T) {
+	router := chi.NewRouter()
+	var present, absent string
+	router.Get("/apps/{app_id}", func(w http.ResponseWriter, r *http.Request) {
+		present = httpx.PathParam(r, "app_id")
+	})
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/apps/app_123", nil))
+	if present != "app_123" {
+		t.Fatalf("path param = %q, want app_123", present)
+	}
+
+	router.Get("/tables/{table_id}/views", func(w http.ResponseWriter, r *http.Request) {
+		absent = httpx.PathParam(r, "app_id")
+	})
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/tables/t1/views", nil))
+	if absent != "" {
+		t.Fatalf("absent path param = %q, want empty", absent)
+	}
+
+	if got := httpx.PathParam(httptest.NewRequest(http.MethodGet, "/apps/app_123", nil), "app_id"); got != "" {
+		t.Fatalf("request outside a route = %q, want empty", got)
+	}
+}
 func TestDecodeKeepsExactNumbers(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"min":0.1234567890123456789}`))
 	rec := httptest.NewRecorder()
