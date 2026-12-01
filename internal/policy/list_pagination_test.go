@@ -10,9 +10,9 @@ import (
 // when the request carries an offset as well.
 func TestOffsetListsRejectCursor(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	app := h.app(tenant, owner)
+	tenantID := h.tenant().TenantID
+	owner := h.user(tenantID, "owner")
+	app := h.app(tenantID, owner)
 
 	cases := map[string]string{
 		"roles":    "/v1/apps/" + app + "/roles",
@@ -21,7 +21,7 @@ func TestOffsetListsRejectCursor(t *testing.T) {
 	for name, path := range cases {
 		t.Run(name, func(t *testing.T) {
 			for _, query := range []string{"?cursor=abc", "?offset=0&cursor=abc"} {
-				res := h.do("GET", path+query, nil, tenant, owner, "member")
+				res := h.do("GET", path+query, nil, tenantID, owner, "member")
 				if res.status != http.StatusUnprocessableEntity {
 					t.Fatalf("%s%s = %d %v, want 422", path, query, res.status, res.body)
 				}
@@ -37,11 +37,11 @@ func TestOffsetListsRejectCursor(t *testing.T) {
 // it has always reported, so the migration to pagination.Page changed no JSON.
 func TestOffsetListReportsTotal(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	app := h.app(tenant, owner)
+	tenantID := h.tenant().TenantID
+	owner := h.user(tenantID, "owner")
+	app := h.app(tenantID, owner)
 
-	res := h.do("GET", "/v1/apps/"+app+"/roles", nil, tenant, owner, "member")
+	res := h.do("GET", "/v1/apps/"+app+"/roles", nil, tenantID, owner, "member")
 	if res.status != http.StatusOK {
 		t.Fatalf("list roles = %d %v", res.status, res.body)
 	}
