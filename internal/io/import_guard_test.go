@@ -1,8 +1,8 @@
 package io_test
 
 import (
+	"context"
 	"net/http"
-	"slices"
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
@@ -48,7 +48,13 @@ func TestMissingStagedUploadFailsTheJob(t *testing.T) {
 	// The attempt failed in the worker before it reached the write half. The
 	// business audit must say so: import.fail is the forensic fact of a failed
 	// import, wherever the failure happened.
-	if actions := h.auditActions(job.ID); !slices.Contains(actions, "import.fail") {
-		t.Fatalf("audit actions = %v, want an import.fail entry for the failed attempt", actions)
+	var failures int
+	if err := h.stack.Pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM audit_logs WHERE resource_id=$1 AND action='import.fail'`,
+		job.ID).Scan(&failures); err != nil {
+		t.Fatalf("count import.fail: %v", err)
+	}
+	if failures != 1 {
+		t.Fatalf("import.fail audit rows = %d, want 1 for the failed attempt", failures)
 	}
 }
