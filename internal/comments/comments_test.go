@@ -2,6 +2,7 @@ package comments_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -163,5 +164,89 @@ func TestReplyThread(t *testing.T) {
 	}
 	if member, _ := fields[0].(map[string]any)["field"].(string); member != "parent_id" {
 		t.Fatalf("cross-record reply member = %q, want parent_id", member)
+	}
+}
+
+// Editing is limited to the author and to a holder of comment:manage; the
+// resolve flag is a second editable member, and a body that is empty or too
+// long is refused before anything is written.
+func TestUpdateComment(t *testing.T) {
+	h := newHarness(t)
+	f := h.fixture()
+	member := h.user(f.TenantID, "member")
+	h.bindRole(f, member, map[string][]string{
+		"table":  {"read", "comment:create"},
+		"record": {"read"},
+	})
+
+	mine := h.postComment(f, member, map[string]any{"body": "我的评论"})
+	if mine.status != http.StatusCreated {
+		t.Fatalf("create own comment = %d %s", mine.status, mine.raw)
+	}
+	mineID, _ := mine.body["id"].(string)
+	edited := h.patchComment(f.TenantID, member, mineID, map[string]any{"body": "改过的评论"})
+	if edited.status != http.StatusOK {
+		t.Fatalf("author edit = %d %s", edited.status, edited.raw)
+	}
+	if got, _ := edited.body["body"].(string); got != "改过的评论" {
+		t.Fatalf("edited body = %q", got)
+	}
+
+	// The resolve flag records who resolved the thread and clears on undo.
+	resolved := h.patchComment(f.TenantID, member, mineID, map[string]any{"resolved": true})
+	if resolved.status != http.StatusOK {
+		t.Fatalf("resolve = %d %s", resolved.status, resolved.raw)
+	}
+	if _, ok := resolved.body["resolved_at"].(string); !ok {
+		t.Fatalf("resolved_at is missing: %s", resolved.raw)
+	}
+	if got, _ := resolved.body["resolved_by"].(string); got != member {
+		t.Fatalf("resolved_by = %q, want %q", got, member)
+	}
+	reopened := h.patchComment(f.TenantID, member, mineID, map[string]any{"resolved": false})
+	if reopened.status != http.StatusOK {
+		t.Fatalf("unresolve = %d %s", reopened.status, reopened.raw)
+	}
+	for _, absent := range []string{"resolved_at", "resolved_by"} {
+		if _, ok := reopened.body[absent]; ok {
+			t.Fatalf("%s must be cleared on reopen: %s", absent, reopened.raw)
+		}
+	}
+
+	// A member without comment:manage may not edit someone else's comment.
+	foreign := h.postComment(f, f.OwnerID, map[string]any{"body": "所有人的评论"})
+	if foreign.status != http.StatusCreated {
+		t.Fatalf("create owner comment = %d %s", foreign.status, foreign.raw)
+	}
+	denied := h.patchComment(f.TenantID, member, foreign.body["id"].(string),
+		map[string]any{"body": "越权修改"})
+	if denied.status != http.StatusForbidden || denied.code() != "perm.denied" {
+		t.Fatalf("non-author edit = %d %s, want 403 perm.denied", denied.status, denied.raw)
+	}
+	// The owner holds comment:manage and may edit any comment of the table.
+	managed := h.patchComment(f.TenantID, f.OwnerID, mineID, map[string]any{"body": "管理员改的"})
+	if managed.status != http.StatusOK {
+		t.Fatalf("manager edit = %d %s", managed.status, managed.raw)
+	}
+
+	// Validation happens before the write, so a refused body leaves the stored
+	// one untouched.
+	blank := h.patchComment(f.TenantID, member, mineID, map[string]any{"body": "   "})
+	if blank.status != http.StatusUnprocessableEntity {
+		t.Fatalf("blank body = %d %s, want 422", blank.status, blank.raw)
+	}
+	long := h.patchComment(f.TenantID, member, mineID,
+		map[string]any{"body": strings.Repeat("字", 10001)})
+	if long.status != http.StatusUnprocessableEntity {
+		t.Fatalf("overlong body = %d %s, want 422", long.status, long.raw)
+	}
+	kept := h.listComments(f, member, "")
+	if got, _ := kept.item(0)["body"].(string); got != "管理员改的" {
+		t.Fatalf("stored body after refused edits = %q", got)
+	}
+
+	missing := h.patchComment(f.TenantID, member, "cmt_missing", map[string]any{"body": "x"})
+	if missing.status != http.StatusNotFound || missing.code() != "comment.not_found" {
+		t.Fatalf("unknown comment = %d %s, want 404 comment.not_found", missing.status, missing.raw)
 	}
 }

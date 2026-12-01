@@ -14,6 +14,7 @@ func (s *Service) Routes() []httpx.Route {
 	return []httpx.Route{
 		httpx.Get("/records/{record_id}/comments", httpx.Endpoint(s.handleList)),
 		httpx.Post("/records/{record_id}/comments", httpx.Endpoint(s.handleCreate)),
+		httpx.Patch("/comments/{comment_id}", httpx.Endpoint(s.handleUpdate)),
 	}
 }
 
@@ -28,6 +29,18 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Resu
 		return httpx.Result{}, err
 	}
 	return httpx.Result{Status: http.StatusOK, Body: pagination.NewOffsetPage(items, total)}, nil
+}
+
+func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	var patch Patch
+	if err := httpx.Decode(w, r, &patch); err != nil {
+		return httpx.Result{}, err
+	}
+	comment, err := s.Update(r.Context(), httpx.PathParam(r, "comment_id"), patch)
+	if err != nil {
+		return httpx.Result{}, err
+	}
+	return httpx.Result{Status: http.StatusOK, Body: comment}, nil
 }
 
 func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
