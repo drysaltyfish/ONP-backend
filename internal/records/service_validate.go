@@ -2,110 +2,40 @@ package records
 
 import (
 	"context"
+	"strings"
 
-	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/policy"
 )
 
-// ValidateWrite is the dry run of a record create: it reuses the exact same
-// normalizer and the same unique and row checks, but persists nothing, writes
-// no operation or audit entry and does not touch the table sequence.
+// ValidateWrite is the dry run of a record create: it is the one write path in
+// ModePreview, so it answers the same validation, unique-value, row-scope and
+// limit decisions as the real create without writing anything.
+//
+// A validation problem is reported in the 200 body (the dry run always answers
+// 200 for "this record is not acceptable"), while a resource limit is the
+// write's own typed rejection and is returned as such: a limit is not a
+// statement about the record, and the client that asked "can I create this?"
+// must see the same limit.error the write would raise.
 func (s *Service) ValidateWrite(ctx context.Context, tableID string, in RecordWrite) (ValidateResult, error) {
-	sub, table, set, desc, err := s.readContext(ctx, tableID, policy.PermRecordCreate)
+	sess, err := s.previewSession(ctx, tableID, policy.PermRecordCreate)
 	if err != nil {
 		return ValidateResult{}, err
 	}
-	writable := make(map[string]struct{}, len(desc.WritableFields))
-	for _, fieldID := range desc.WritableFields {
-		writable[fieldID] = struct{}{}
+	_, err = sess.apply(ctx, writeRequest{Mode: ModePreview, Values: in.Data})
+	if err == nil {
+		return ValidateResult{Valid: true, Errors: []map[string]any{}}, nil
 	}
-	normalizer := &normalizer{
-		registry:  s.registry,
-		set:       set,
-		writable:  writable,
-		textLimit: s.textLimit(sub.TenantID),
-	}
-	normalized, err := normalizer.normalize(ctx, s.pool, sub.TenantID, in.Data)
-	if err != nil {
+	typed, ok := errs.As(err)
+	if !ok {
 		return ValidateResult{}, err
 	}
-	// The dry run runs the same database-backed value check as the real write,
-	// outside any transaction.
-	check, err := s.prepareFieldValues(ctx, table, set.list)
-	if err != nil {
+	if strings.HasPrefix(typed.Code, "limit.") {
 		return ValidateResult{}, err
 	}
-	result := ValidateResult{Valid: true, Errors: []map[string]any{}}
-	add := func(code, message string, fields []map[string]any) {
-		result.Valid = false
-		entry := map[string]any{"code": code, "message": message}
-		if len(fields) > 0 {
-			entry["details"] = map[string]any{"fields": fields}
-		}
-		result.Errors = append(result.Errors, entry)
+	entry := map[string]any{"code": typed.Code, "message": typed.Message}
+	if len(typed.Details) > 0 {
+		entry["details"] = typed.Details
 	}
-	if len(normalized.ReadOnly) > 0 {
-		ids := sortedCopy(normalized.ReadOnly)
-		add("field.readonly", "server-assigned fields are read-only", nil)
-		result.Errors[len(result.Errors)-1]["details"] = map[string]any{"fields": ids}
-	}
-	if len(normalized.Forbidden) > 0 {
-		forbidden := policy.FieldForbidden(sortedCopy(normalized.Forbidden))
-		add(forbidden.Code, forbidden.Message, nil)
-		result.Errors[len(result.Errors)-1]["details"] = forbidden.Details
-	}
-	if len(normalized.Diagnostics) > 0 {
-		add("validation.invalid", "record is invalid", normalized.Diagnostics)
-	}
-	if diags := checkRequired(set, normalized.Values, true); len(diags) > 0 {
-		add("validation.invalid", "required fields are missing", diags)
-	}
-	// The row scope and the unique constraint read the current database, so the
-	// dry run reports the same conflicts the real write would hit.
-	cellData := make(map[string]any, len(normalized.Values))
-	for fieldID, value := range normalized.Values {
-		cellData[fieldID] = value
-	}
-	if check != nil && len(cellData) > 0 &&
-		len(normalized.Diagnostics) == 0 && len(normalized.ReadOnly) == 0 && len(normalized.Forbidden) == 0 {
-		if err := check.Validate(ctx, s.pool, sub.TenantID, table.ID, cellData); err != nil {
-			typed, ok := errs.As(err)
-			if !ok {
-				return ValidateResult{}, err
-			}
-			entry := map[string]any{"code": typed.Code, "message": typed.Message}
-			if len(typed.Details) > 0 {
-				entry["details"] = typed.Details
-			}
-			result.Valid = false
-			result.Errors = append(result.Errors, entry)
-		}
-	}
-	if len(normalized.Diagnostics) == 0 && len(normalized.ReadOnly) == 0 && len(normalized.Forbidden) == 0 {
-		if !matchesPredicate(s.registry, set.byID, cellData, desc.RowPredicate) {
-			rowForbidden := policy.RowForbidden()
-			add(rowForbidden.Code, rowForbidden.Message, nil)
-		}
-		for fieldID, value := range normalized.Values {
-			field, known := set.byID[fieldID]
-			if !known || !field.Unique {
-				continue
-			}
-			canonical, ok := data.CanonicalUniqueValue(s.registry, field, value)
-			if !ok {
-				continue
-			}
-			owner, err := uniqueRecordID(ctx, s.pool, table.ID, field.ID, data.UniqueValueHash(canonical))
-			if err != nil {
-				return ValidateResult{}, err
-			}
-			if owner != "" {
-				add("validation.duplicate_value", "the field already contains this value", []map[string]any{
-					fieldDiagnostic(fieldID, "value is already used by record "+owner),
-				})
-			}
-		}
-	}
-	return result, nil
+	return ValidateResult{Valid: false, Errors: []map[string]any{entry}}, nil
 }
