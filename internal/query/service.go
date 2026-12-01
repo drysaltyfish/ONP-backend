@@ -22,6 +22,9 @@ const (
 // regular request and the caller's transaction for the snapshot entry.
 func (s *Service) pageScope(ctx context.Context, q db.Querier, scope records.ReadScope, req Request) (Page, error) {
 	cat := s.catalog(scope)
+	if err := s.resolveLookups(ctx, cat, req.Filter, scope.Desc.RowPredicate); err != nil {
+		return Page{}, err
+	}
 	selection, err := s.selection(cat, req.Fields)
 	if err != nil {
 		return Page{}, err

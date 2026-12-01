@@ -167,6 +167,8 @@ func (s *Service) catalog(scope records.ReadScope) *catalog {
 	cat := newCatalog(scope.Fields)
 	cat.registry = s.registry
 	cat.restrict(scope.Desc.ReadableFields)
+	cat.tableID = scope.Table.ID
+	cat.tenantID = scope.Table.TenantID
 	return cat
 }
 
