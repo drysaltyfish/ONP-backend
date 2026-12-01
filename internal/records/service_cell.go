@@ -34,24 +34,14 @@ func (s *Service) ApplyCell(ctx context.Context, req ApplyCellRequest) (ApplyCel
 		// grants from the request context.
 		ctx = reqctx.WithUserID(ctx, req.ActorID)
 	}
-	sub, err := s.subject(ctx)
-	if err != nil {
+	if _, err := s.subject(ctx); err != nil {
 		return ApplyCellResult{}, err
-	}
-	if req.ClientOpID != "" {
-		previous, found, err := operationByClientOp(ctx, s.pool, req.TableID, sub.UserID, req.ClientOpID)
-		if err != nil {
-			return ApplyCellResult{}, err
-		}
-		if found {
-			return cellResultOf(previous), nil
-		}
 	}
 	var (
 		out      ApplyCellResult
 		captured *writeSession
 	)
-	err = s.runWrite(ctx, req.TableID, policy.PermRecordUpdate, func(sess *writeSession) error {
+	err := s.runWrite(ctx, req.TableID, policy.PermRecordUpdate, func(sess *writeSession) error {
 		captured = sess
 		result, err := sess.apply(ctx, writeRequest{
 			Mode: ModeLWW, RecordID: req.RecordID,
@@ -65,6 +55,11 @@ func (s *Service) ApplyCell(ctx context.Context, req ApplyCellRequest) (ApplyCel
 		})
 		if err != nil {
 			return err
+		}
+		if result.Duplicate != nil {
+			// A repeated delivery allocates neither a version nor a sequence number.
+			out = cellResultOf(*result.Duplicate)
+			return nil
 		}
 		out = ApplyCellResult{
 			TableID: sess.table.ID, RecordID: result.Record.ID, FieldID: req.FieldID,
