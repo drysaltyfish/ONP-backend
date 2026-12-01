@@ -85,12 +85,7 @@ func Run() error {
 	}
 	defer rt.Close()
 
-	rt.Bus.Start(ctx)
-	rt.Audit.Start(ctx)
-	defer rt.Audit.Close()
-	rt.Config.Start(ctx)
-	rt.Jobs.Start(ctx)
-	defer rt.Jobs.Close()
+	rt.Start(ctx)
 
 	go func() {
 		// Retention cleanup for soft-deleted applications/tables/fields, then the
