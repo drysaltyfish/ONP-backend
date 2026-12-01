@@ -12,6 +12,17 @@ ROOT = Path(__file__).resolve().parents[1]
 INTERNAL = ROOT / 'internal'
 FAILURES = []
 
+# One Go file may not exceed this many lines. 200-500 lines stays the review
+# guidance; this is the mechanical red line that replaced "please keep files
+# small" in review comments (spec D1.4 of the M2 presentation milestone).
+MAX_GO_LINES = 1000
+
+
+def go_files():
+    """Every Go file the gate measures: production, tests and tooling."""
+    roots = [INTERNAL, ROOT / 'cmd', ROOT / 'scripts']
+    return [p for root in roots if root.is_dir() for p in root.rglob('*.go')]
+
 
 def production_files():
     return [p for p in INTERNAL.rglob('*.go') if not p.name.endswith('_test.go')]
@@ -93,6 +104,28 @@ LINK_CHECKED_DOCS = [
 ]
 
 
+def check_file_length():
+    """Fail when one Go file is longer than MAX_GO_LINES.
+
+    A file that big hides its own seams: the reader cannot hold it, and the
+    review never sees the middle. The check reports the longest file so the
+    margin is visible before the limit is hit.
+    """
+    longest = (None, 0)
+    oversized = []
+    for path in go_files():
+        lines = len(path.read_text(encoding='utf-8').splitlines())
+        if lines > longest[1]:
+            longest = (path, lines)
+        if lines > MAX_GO_LINES:
+            oversized.append((path, lines, ''))
+    if oversized:
+        fail('file-length', 'Go file longer than %d lines' % MAX_GO_LINES, oversized)
+        return
+    print('ok   file-length (longest %d <= %d: %s)' % (
+        longest[1], MAX_GO_LINES, longest[0].relative_to(ROOT) if longest[0] else '-'))
+
+
 def check_docs():
     missing = [p for p in REQUIRED_DOCS if not (ROOT / p).is_file()]
     if missing:
@@ -146,6 +179,7 @@ def check_docs():
 
 def main():
     check_docs()
+    check_file_length()
     prod = production_files()
 
     expect_none('no-service-fail', r'func \(s \*Service\) fail\(|s\.fail\(', prod)
@@ -165,13 +199,15 @@ def main():
     expect_only('test-auth-adapter', r'X-Test-Tenant', all_files, 'internal/testutil')
 
     internal_errors = hits(prod, r'errs\.Internal\(err\)')
-    budgets = 19
+    # M2 raises the budget once (spec D11): the job framework adds the
+    # filesystem classification of the artifact store.
+    budgets = 21
     if len(internal_errors) > budgets:
         fail('errs-internal-budget', '%d occurrences of errs.Internal(err) exceed the whitelist budget of %d' % (len(internal_errors), budgets), internal_errors)
     else:
         print('ok   errs-internal-budget (errs.Internal(err): %d <= %d)' % (len(internal_errors), budgets))
     total_internal = hits(prod, r'errs\.Internal\(')
-    print('info errs-internal-total (%d occurrences; ratchet at 29)' % len(total_internal))
+    print('info errs-internal-total (%d occurrences; ratchet at 30)' % len(total_internal))
 
     if FAILURES:
         print('FAILED %d convention check(s)' % len(FAILURES))
