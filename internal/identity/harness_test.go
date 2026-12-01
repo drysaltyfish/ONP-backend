@@ -16,6 +16,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/config"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/testutil"
@@ -121,14 +122,15 @@ func buildHarness(t *testing.T, pool *pgxpool.Pool, clk *clock.Fixed, sink ports
 		Pool: pool, Clock: clk, Signer: signer,
 		Hasher: identity.FastPasswordHasher(), Audit: sink, Log: log,
 	})
+	routes := httpx.Routes(svc.Routes())
 	srv := server.New(server.Deps{
 		Config:        config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20},
 		Log:           log,
 		Pool:          pool,
 		Authenticator: svc.Authenticator(),
 		Audit:         sink,
-		Mount:         svc.Mount,
-		PublicPaths:   svc.PublicPaths(),
+		Mount:         routes.Mount,
+		PublicPaths:   routes.PublicPaths(),
 	})
 	h := &harness{t: t, pool: pool, clock: clk, svc: svc, logs: logs, ts: httptest.NewServer(srv.Handler)}
 	t.Cleanup(h.ts.Close)
