@@ -20,6 +20,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/server"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
@@ -60,6 +61,9 @@ type Deps struct {
 	// CursorSecret signs query cursors and JWTSecret signs session tokens.
 	CursorSecret []byte
 	JWTSecret    string
+	// ArtifactDir is the root of the job artifact store; empty falls back to
+	// ARTIFACT_DIR and then to the documented default.
+	ArtifactDir string
 }
 
 // Runtime is the assembled service graph. Build only wires services; starting
@@ -74,6 +78,9 @@ type Runtime struct {
 	Views    *views.Service
 	Comments *comments.Service
 	Collab   *collab.Service
+	// Jobs is the asynchronous task framework (import, export, restore,
+	// reindex). Its worker pool is started by the composition root.
+	Jobs *jobs.Service
 	// Identity issues and validates sessions; callers need it for Bootstrap.
 	Identity      *identity.Service
 	Bus           *events.Bus
@@ -213,6 +220,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	})
 	recordsSvc.SetPublisher(collabSvc)
 
+	// The job framework only needs the audit sink and the limits provider: the
+	// feature slices register their handlers on it after Build.
+	jobsSvc := jobs.New(jobs.Deps{
+		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
+		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
+	})
+
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
 	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
@@ -234,6 +248,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Views:         viewsSvc,
 		Comments:      commentsSvc,
 		Collab:        collabSvc,
+		Jobs:          jobsSvc,
 		Identity:      ident,
 		Bus:           bus,
 		Authenticator: ident.Authenticator(),
@@ -267,6 +282,7 @@ func (r *Runtime) Routes() httpx.Routes {
 		r.Collab.Routes,
 		r.Config.Routes,
 		r.Audit.Routes,
+		r.Jobs.Routes,
 	} {
 		routes = append(routes, source()...)
 	}
@@ -282,11 +298,14 @@ func (r *Runtime) PublicPaths() func(*http.Request) bool {
 	return r.Routes().PublicPaths()
 }
 
-// Close releases what Build created: the event bus and the config cache. It
-// does not close the pool, which the caller owns.
+// Close releases what Build created: the job workers, the event bus and the
+// config cache. It does not close the pool, which the caller owns.
 func (r *Runtime) Close() {
 	if r == nil {
 		return
+	}
+	if r.Jobs != nil {
+		r.Jobs.Close()
 	}
 	if r.Config != nil {
 		r.Config.Close()

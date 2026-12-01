@@ -14,6 +14,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
+	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
@@ -38,6 +39,7 @@ func routeTable(t *testing.T) httpx.Routes {
 		Collab:   new(collab.Service),
 		Config:   new(configsvc.Service),
 		Audit:    new(audit.Service),
+		Jobs:     new(jobs.Service),
 	}
 	return rt.Routes()
 }
@@ -73,6 +75,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /admin/tenants/{tenant_id}/config",
 		"GET /admin/usage",
 		"GET /apps",
+		"GET /artifacts/{artifact_id}/content",
 		"GET /apps/{app_id}",
 		"GET /apps/{app_id}/role-bindings",
 		"GET /apps/{app_id}/roles",
@@ -83,6 +86,7 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"GET /groups",
 		"GET /groups/{group_id}",
 		"GET /groups/{group_id}/members",
+		"GET /jobs/{job_id}",
 		"GET /tables/{table_id}",
 		"GET /tables/{table_id}/fields",
 		"GET /tables/{table_id}/records",
@@ -117,6 +121,8 @@ func TestRouteTableKeepsEveryOperationOfTheHandWrittenMounts(t *testing.T) {
 		"POST /auth/refresh",
 		"POST /groups",
 		"POST /groups/{group_id}/members",
+		"POST /jobs/{job_id}/cancel",
+		"POST /jobs/{job_id}/retry",
 		"POST /tables/{table_id}/fields",
 		"POST /tables/{table_id}/fields/reorder",
 		"POST /tables/{table_id}/fields/{field_id}/restore",
