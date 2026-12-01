@@ -1321,11 +1321,15 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Unprocessable' }
       description: >-
-        M1 只接受 grid 视图；kanban/calendar/gantt/form 返回 422
-        validation.view_type_unsupported。visibility 只接受 public/personal，
-        restricted 返回 422 validation.view_visibility_unsupported；group 或 form
-        非空返回 422 validation.view_config_unsupported。视图数超限返回 409
-        limit.view_count_exceeded，表内活跃视图名重复返回 409 view.name_conflict。
+        grid/kanban/calendar/gantt/form 五种视图类型均已支持，类型不在白名单内返回
+        422 validation.view_type_unsupported（details.supported 列出五种）。
+        visibility 只接受 public/personal，restricted 返回 422
+        validation.view_visibility_unsupported（改用共享端点设置）。config 与类型
+        不匹配——kanban 缺 group 或 group 不是单选、calendar 的 date_field 不是日期、
+        gantt 缺 start_field/end_field、form 缺 config.form、非 form 类型携带
+        config.form——返回 422 validation.invalid，details.fields[0].field 指向该配置
+        小节（如 config.group）。视图数超限返回 409 limit.view_count_exceeded，
+        表内活跃视图名重复返回 409 view.name_conflict。
   /views/{view_id}:
     parameters:
       - $ref: '#/components/parameters/ViewId'
