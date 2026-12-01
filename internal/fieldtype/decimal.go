@@ -64,6 +64,19 @@ func allDigits(value string) bool {
 	return true
 }
 
+// decimalDigits counts the digits of a canonical decimal, sign and point
+// excluded. It bounds what a numeric cast and a decimal comparison have to
+// carry, so a scale of forty thousand zeros counts as the digits it is.
+func decimalDigits(canonical string) int {
+	digits := 0
+	for _, r := range canonical {
+		if r >= '0' && r <= '9' {
+			digits++
+		}
+	}
+	return digits
+}
+
 // decimalPlaces returns the number of fractional digits of a canonical
 // decimal.
 func decimalPlaces(canonical string) int {

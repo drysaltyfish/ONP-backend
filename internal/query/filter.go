@@ -36,12 +36,12 @@ type catalog struct {
 	lookups map[string]lookupTarget
 }
 
-func newCatalog(fields []data.Field) *catalog {
+func newCatalog(fields []data.Field, registry *fieldtype.Registry) *catalog {
 	c := &catalog{
 		list:     fields,
 		byID:     make(map[string]data.Field, len(fields)),
 		readable: make(map[string]struct{}, len(fields)),
-		registry: fieldtype.Default(),
+		registry: registry,
 	}
 	for _, field := range fields {
 		c.byID[field.ID] = field

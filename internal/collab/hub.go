@@ -115,6 +115,13 @@ type Service struct {
 	byTenant map[string]int
 	closed   bool
 
+	// stale holds the sessions an event invalidated but a revalidation has not
+	// re-decided yet, and revalidateCh queues them for the workers below. The
+	// event goroutine only marks and enqueues: it never touches the database,
+	// because a slow tenant must not hold the revocation stream (ticket 18).
+	stale        map[string]struct{}
+	revalidateCh chan *session
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -136,6 +143,16 @@ type tableHub struct {
 // committed operation; records then marks the operation failed and alerts.
 var errBackpressure = errors.New("collab: subscriber queue overflow")
 
+const (
+	// revalidateWorkers is the number of goroutines that re-decide the sessions
+	// a revocation invalidated, and revalidateQueue is how many sessions may
+	// wait for one. Both bound the database work one event can create: the
+	// event goroutine (and with it every other kind on the bus) is never held
+	// by a tenant with many connections.
+	revalidateWorkers = 4
+	revalidateQueue   = 1024
+)
+
 // New builds the collaboration channel. The service is ready to mount after
 // New; Close stops the presence loop and closes every session.
 func New(d Deps) *Service {
@@ -145,10 +162,7 @@ func New(d Deps) *Service {
 	}
 	clk := clock.Or(d.Clock)
 	ids := idgen.Or(d.IDs)
-	alert := d.Alert
-	if alert == nil {
-		alert = ports.LogAlert{Log: log}
-	}
+	alert := ports.AlertOr(d.Alert, log)
 	heartbeat := d.Heartbeat
 	if heartbeat <= 0 {
 		heartbeat = DefaultHeartbeat
@@ -175,12 +189,14 @@ func New(d Deps) *Service {
 		record: d.Record, query: d.Query, auth: d.Auth, alert: alert,
 		heartbeat: heartbeat, idle: idle, gapFlush: gap, limitsFn: d.LimitsOverride,
 		textCompactUpdates: textCompactUpdates, textCompactBytes: textCompactBytes,
-		viewAccess: d.ViewAccess,
-		hubs:       map[string]*tableHub{},
-		sessions:   map[string]*session{},
-		byTenant:   map[string]int{},
-		ctx:        ctx,
-		cancel:     cancel,
+		viewAccess:   d.ViewAccess,
+		hubs:         map[string]*tableHub{},
+		sessions:     map[string]*session{},
+		byTenant:     map[string]int{},
+		stale:        map[string]struct{}{},
+		revalidateCh: make(chan *session, revalidateQueue),
+		ctx:          ctx,
+		cancel:       cancel,
 	}
 	s.store = &store{pool: d.Pool}
 	s.upgrader = websocket.Upgrader{
@@ -198,6 +214,13 @@ func New(d Deps) *Service {
 		defer s.wg.Done()
 		s.presenceLoop(ctx)
 	}()
+	for i := 0; i < revalidateWorkers; i++ {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.revalidateLoop(ctx)
+		}()
+	}
 	return s
 }
 
@@ -332,6 +355,7 @@ func (s *Service) addSession(sess *session) bool {
 func (s *Service) removeSession(sess *session) {
 	s.mu.Lock()
 	delete(s.sessions, sess.id)
+	delete(s.stale, sess.id)
 	s.mu.Unlock()
 	s.unsubscribe(sess)
 }
@@ -593,6 +617,7 @@ func (s *Service) presenceLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.aggregatePresence()
+			s.sweepStale()
 		}
 	}
 }
@@ -649,9 +674,16 @@ func samePresence(a, b map[string]string) bool {
 
 // --- permission revocation ---
 
-// OnEvent closes the sessions a revocation event invalidates. The event is a
-// hint; the permission is re-decided against the database, never trusted from
-// the payload alone.
+// OnEvent marks the sessions a revocation event invalidates and hands them to
+// the revalidation pool. The event is a hint; the permission is re-decided
+// against the database, never trusted from the payload alone.
+//
+// The handler runs on the event dispatch goroutine, so it only marks and
+// enqueues: revalidating a session costs two queries, and doing that here for
+// every connection of a tenant would hold the whole event stream (revocations,
+// configuration hot reloads, link repairs) for O(connections) round trips.
+// A session that does not fit in the queue stays marked and is retried by the
+// presence sweep, so a revocation is delayed, never dropped.
 func (s *Service) OnEvent(ctx context.Context, ev ports.Event) {
 	switch ev.Kind {
 	case "authz.changed", "auth.changed":
@@ -664,9 +696,96 @@ func (s *Service) OnEvent(ctx context.Context, ev ports.Event) {
 			users[subject.ID] = struct{}{}
 		}
 	}
-	for _, sess := range s.sessionsOf(ev.TenantID, users) {
-		s.revalidate(ctx, sess)
+	sessions := s.sessionsOf(ev.TenantID, users)
+	if len(sessions) == 0 {
+		return
 	}
+	queued, dropped := s.markStale(sessions)
+	if dropped > 0 {
+		s.log.WarnContext(ctx, "collab revalidation queue is full; marked sessions are retried by the sweep",
+			"kind", ev.Kind, "tenant_id", ev.TenantID, "queued", queued,
+			"dropped", dropped, "affected", len(sessions), "depth", cap(s.revalidateCh))
+	}
+}
+
+// markStale flags every affected session and queues it for a revalidation.
+// The mark is what survives a full queue: the sweep of the presence ticker
+// re-enqueues whatever is still marked, so no revocation is lost.
+func (s *Service) markStale(sessions []*session) (queued, dropped int) {
+	s.mu.Lock()
+	for _, sess := range sessions {
+		s.stale[sess.id] = struct{}{}
+	}
+	s.mu.Unlock()
+	for _, sess := range sessions {
+		select {
+		case s.revalidateCh <- sess:
+			queued++
+		default:
+			dropped++
+		}
+	}
+	return queued, dropped
+}
+
+// sweepStale retries the marked sessions that did not fit in the queue. It runs
+// on the presence ticker and never blocks: a still-full queue is retried on the
+// next tick.
+func (s *Service) sweepStale() {
+	s.mu.Lock()
+	pending := make([]*session, 0, len(s.stale))
+	for id := range s.stale {
+		sess, ok := s.sessions[id]
+		if !ok {
+			delete(s.stale, id)
+			continue
+		}
+		pending = append(pending, sess)
+	}
+	s.mu.Unlock()
+	for _, sess := range pending {
+		select {
+		case s.revalidateCh <- sess:
+		default:
+			return
+		}
+	}
+}
+
+// revalidateLoop drains one revalidation worker.
+func (s *Service) revalidateLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case sess := <-s.revalidateCh:
+			s.revalidateSession(sess)
+		}
+	}
+}
+
+// revalidateSession re-decides one marked session outside the event goroutine.
+// A session that another worker (or the sweep) already took is skipped, and a
+// session that is already closing is not re-asked.
+func (s *Service) revalidateSession(sess *session) {
+	if sess == nil || sess.closing.Load() {
+		return
+	}
+	if !s.takeStale(sess) {
+		return
+	}
+	s.revalidate(context.Background(), sess)
+}
+
+// takeStale claims the pending revalidation of one session.
+func (s *Service) takeStale(sess *session) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.stale[sess.id]; !ok {
+		return false
+	}
+	delete(s.stale, sess.id)
+	return true
 }
 
 // revalidate re-checks one session and closes it when its table read access or

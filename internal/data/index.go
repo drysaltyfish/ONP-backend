@@ -25,35 +25,47 @@ func quoteLiteral(value string) string {
 }
 
 // ensureFieldIndex drops and recreates the expression indexes of a field
-// according to its type. The indexes are an optimization: queries stay correct
-// without them, and types with IndexNone get no index at all.
-func ensureFieldIndex(ctx context.Context, q db.Querier, field Field) error {
+// according to its type. The strategy is read from the registry the service
+// was built with, never from a process-wide one: a definition validated
+// against one registry must not be indexed by another. The indexes are an
+// optimization: queries stay correct without them, and types that declare
+// IndexNone get no index at all.
+func (s *Service) ensureFieldIndex(ctx context.Context, q db.Querier, field Field) error {
 	if err := dropFieldIndex(ctx, q, field.TableID, field.ID); err != nil {
 		return err
 	}
-	if err := ensureGroupIndex(ctx, q, field); err != nil {
+	spec := s.registry.IndexSpec(field.Type)
+	if err := ensureGroupIndex(ctx, q, field, spec); err != nil {
 		return err
 	}
-	name := indexName(field.TableID, field.ID)
-	quotedName := "\"" + name + "\""
+	statement, indexed := fieldIndexDDL(field, spec)
+	if !indexed {
+		return nil
+	}
+	_, err := q.Exec(ctx, statement)
+	return err
+}
+
+// fieldIndexDDL renders the filter/sort index of one field from its declared
+// strategy. The table and column layout is the data layer's; the decision
+// whether and how to index is the field type declaration's.
+func fieldIndexDDL(field Field, spec fieldtype.IndexSpec) (string, bool) {
+	name := "\"" + indexName(field.TableID, field.ID) + "\""
 	key := quoteLiteral(field.ID)
-	var statement string
-	switch fieldtype.Default().IndexKind(field.Type) {
+	switch spec.Kind {
 	case fieldtype.IndexBTreeNumber:
 		// The query path always scopes a table and skips deleted rows, so the
 		// btree index leads with the table and is partial on the active rows: a
 		// filtered or ordered scan of one table can then use it directly
 		// (ticket 08 reads, ticket 06 owns the index lifecycle).
-		statement = "CREATE INDEX " + quotedName + " ON records (table_id, ((data->>" + key + ")::numeric)) WHERE deleted_at IS NULL"
+		return "CREATE INDEX " + name + " ON records (table_id, ((data->>" + key + ")::numeric)) WHERE deleted_at IS NULL", true
 	case fieldtype.IndexBTreeDate, fieldtype.IndexBTreeText:
-		statement = "CREATE INDEX " + quotedName + " ON records (table_id, (data->>" + key + ")) WHERE deleted_at IS NULL"
+		return "CREATE INDEX " + name + " ON records (table_id, (data->>" + key + ")) WHERE deleted_at IS NULL", true
 	case fieldtype.IndexGIN:
-		statement = "CREATE INDEX " + quotedName + " ON records USING gin ((data->" + key + ") jsonb_path_ops) WHERE deleted_at IS NULL"
+		return "CREATE INDEX " + name + " ON records USING gin ((data->" + key + ") jsonb_path_ops) WHERE deleted_at IS NULL", true
 	default:
-		return nil
+		return "", false
 	}
-	_, err := q.Exec(ctx, statement)
-	return err
 }
 
 // dropFieldIndex removes both expression indexes of a field if they exist: the
@@ -77,26 +89,15 @@ func groupIndexName(tableID, fieldID string) string {
 	return groupIndexPrefix + strings.ToLower(tableID) + "_" + strings.ToLower(fieldID)
 }
 
-// groupIndexed reports whether a field type belongs to the group index set. The
-// list is migration 0012's, on purpose: text is absent because a text cell may
-// hold 100,000 characters, which no btree entry can store, and the multi-value
-// types already carry the GIN index their membership filters use.
-func groupIndexed(t fieldtype.Type) bool {
-	switch t {
-	case fieldtype.SingleSelect, fieldtype.Date, fieldtype.Checkbox, fieldtype.User,
-		fieldtype.Link, fieldtype.DuplexLink:
-		return true
-	default:
-		return false
-	}
-}
-
-// ensureGroupIndex creates the aggregate group index of a field when its type is
-// in the group index set. The DDL is the migration's: a btree on the whole JSON
-// value, led by the table and partial on the active rows, so a grouped scan of
-// one table can read the keys in order instead of sorting them.
-func ensureGroupIndex(ctx context.Context, q db.Querier, field Field) error {
-	if !groupIndexed(field.Type) {
+// ensureGroupIndex creates the aggregate group index of a field when its type
+// declares one. The set is migration 0012's: text declares no group index
+// because a text cell may hold 100,000 characters, which no btree entry can
+// store, and the multi-value types already carry the GIN index their membership
+// filters use. The DDL is the migration's: a btree on the whole JSON value, led
+// by the table and partial on the active rows, so a grouped scan of one table
+// can read the keys in order instead of sorting them.
+func ensureGroupIndex(ctx context.Context, q db.Querier, field Field, spec fieldtype.IndexSpec) error {
+	if !spec.Grouped {
 		return nil
 	}
 	_, err := q.Exec(ctx, "CREATE INDEX IF NOT EXISTS \""+groupIndexName(field.TableID, field.ID)+
