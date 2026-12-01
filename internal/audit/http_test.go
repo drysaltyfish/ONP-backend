@@ -84,6 +84,7 @@ func (h *apiHarness) useServiceVariant(options ...func(*audit.Deps)) {
 	for _, option := range options {
 		option(&deps)
 	}
+	// seam: audit 变体服务器：导出上限/告警队列是 audit.Deps 构造期选项
 	svc := audit.New(deps)
 	h.t.Cleanup(svc.Close)
 	r := chi.NewRouter()
