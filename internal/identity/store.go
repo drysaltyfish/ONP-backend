@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -99,15 +100,16 @@ func (s *Store) ListTenants(ctx context.Context, q querier, limit, offset int) (
 		return nil, 0, err
 	}
 	defer rows.Close()
-	out := make([]Tenant, 0, limit)
-	for rows.Next() {
-		t, err := scanTenant(rows)
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, t)
+	out, err := db.Collect(rows, func(r pgx.Rows) (Tenant, error) {
+		return scanTenant(r)
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	return out, total, rows.Err()
+	if out == nil {
+		out = make([]Tenant, 0, limit)
+	}
+	return out, total, nil
 }
 
 // UpdateTenant writes the mutable tenant fields.
@@ -154,15 +156,9 @@ func (s *Store) UsersByUsername(ctx context.Context, q querier, username string)
 		return nil, err
 	}
 	defer rows.Close()
-	var out []User
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
+	return db.Collect(rows, func(r pgx.Rows) (User, error) {
+		return scanUser(r)
+	})
 }
 
 // ListUsers pages the users of one tenant.
@@ -176,15 +172,16 @@ func (s *Store) ListUsers(ctx context.Context, q querier, tenantID string, limit
 		return nil, 0, err
 	}
 	defer rows.Close()
-	out := make([]User, 0, limit)
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, u)
+	out, err := db.Collect(rows, func(r pgx.Rows) (User, error) {
+		return scanUser(r)
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	return out, total, rows.Err()
+	if out == nil {
+		out = make([]User, 0, limit)
+	}
+	return out, total, nil
 }
 
 // UpdateUser writes email, status, scopes and epoch.
@@ -229,15 +226,9 @@ func (s *Store) UsersByIDs(ctx context.Context, q querier, tenantID string, ids 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []User
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
+	return db.Collect(rows, func(r pgx.Rows) (User, error) {
+		return scanUser(r)
+	})
 }
 
 // --- groups ---
@@ -279,15 +270,16 @@ func (s *Store) ListGroups(ctx context.Context, q querier, tenantID string, limi
 		return nil, 0, err
 	}
 	defer rows.Close()
-	out := make([]Group, 0, limit)
-	for rows.Next() {
-		g, err := scanGroup(rows)
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, g)
+	out, err := db.Collect(rows, func(r pgx.Rows) (Group, error) {
+		return scanGroup(r)
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	return out, total, rows.Err()
+	if out == nil {
+		out = make([]Group, 0, limit)
+	}
+	return out, total, nil
 }
 
 // RenameGroup changes a group name.
@@ -313,15 +305,16 @@ func (s *Store) GroupsForUser(ctx context.Context, q querier, userID string) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	out := []Group{}
-	for rows.Next() {
-		g, err := scanGroup(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, g)
+	out, err := db.Collect(rows, func(r pgx.Rows) (Group, error) {
+		return scanGroup(r)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	if out == nil {
+		out = []Group{}
+	}
+	return out, nil
 }
 
 // GroupMembers lists the users of a group.
@@ -332,15 +325,16 @@ func (s *Store) GroupMembers(ctx context.Context, q querier, groupID string) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	out := []User{}
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, u)
+	out, err := db.Collect(rows, func(r pgx.Rows) (User, error) {
+		return scanUser(r)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	if out == nil {
+		out = []User{}
+	}
+	return out, nil
 }
 
 const prefixedUserColumns = `u.id, COALESCE(u.tenant_id, ''), u.username, u.email, u.status, u.password_hash,
@@ -393,15 +387,9 @@ func (s *Store) GroupsByIDs(ctx context.Context, q querier, tenantID string, ids
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Group
-	for rows.Next() {
-		g, err := scanGroup(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, g)
-	}
-	return out, rows.Err()
+	return db.Collect(rows, func(r pgx.Rows) (Group, error) {
+		return scanGroup(r)
+	})
 }
 
 // --- login attempts ---
