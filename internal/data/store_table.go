@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/jackc/pgx/v5"
 )
 
 const tableColumns = "id, tenant_id, app_id, name, seq, auto_number_seq, record_count, field_count, created_at, updated_at, deleted_at"
@@ -50,15 +51,14 @@ func tablesByApp(ctx context.Context, q db.Querier, tenantID, appID string) ([]T
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Table
-	for rows.Next() {
-		table, err := scanTable(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, table)
+	out, err := db.Collect(rows, func(r pgx.Rows) (Table, error) {
+		return scanTable(r)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+
+	return out, nil
 }
 
 // countActiveTables counts the tables of a tenant, the unit of the
@@ -101,15 +101,16 @@ func expiredTableIDs(ctx context.Context, q db.Querier, cutoff time.Time) ([]str
 		return nil, err
 	}
 	defer rows.Close()
-	var ids []string
-	for rows.Next() {
+	ids, err := db.Collect(rows, func(r pgx.Rows) (string, error) {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
+		err := r.Scan(&id)
+		return id, err
+	})
+	if err != nil {
+		return nil, err
 	}
-	return ids, rows.Err()
+
+	return ids, nil
 }
 
 func deleteTableRow(ctx context.Context, q db.Querier, tableID string) error {
