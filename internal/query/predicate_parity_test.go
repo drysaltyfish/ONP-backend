@@ -88,6 +88,7 @@ func divergence(sqlIDs, procIDs []string) string {
 func parityCases(t *testing.T, registry *fieldtype.Registry, fields []data.Field, sf semanticFixture) []parityCase {
 	t.Helper()
 	out := make([]parityCase, 0, len(fields)*len(fieldtype.OpSet)+8)
+	covered := make(map[string]bool, len(fieldtype.OpSet))
 	for _, field := range fields {
 		ops := registry.Operators(field.Type)
 		if len(ops) == 0 {
@@ -99,10 +100,19 @@ func parityCases(t *testing.T, registry *fieldtype.Registry, fields []data.Field
 			ops = append(append([]string(nil), ops...), fieldtype.OpHasMember)
 		}
 		for _, op := range ops {
+			covered[op] = true
 			out = append(out, parityCase{
-				name:   fmt.Sprintf("%s %s", field.Type, op),
+				name:   fmt.Sprintf("%s %q %s", field.Type, field.Name, op),
 				filter: leaf(field.ID, op, parityOperand(t, registry, field, op, sf)),
 			})
+		}
+	}
+	// The matrix must exercise the whole documented vocabulary: an operator the
+	// registry declares nowhere is a hole in the differential case, not a
+	// feature nobody wants.
+	for _, op := range fieldtype.OpSet {
+		if !covered[op] {
+			t.Fatalf("operator %s is declared by no field type of the differential matrix", op)
 		}
 	}
 	// The documented semantics of docs/queries.md that are not a
@@ -318,5 +328,3 @@ func TestRowPredicateSemanticsPinsTheInProcessAdapter(t *testing.T) {
 		}
 	}
 }
-
-var _ = fmt.Sprintf
