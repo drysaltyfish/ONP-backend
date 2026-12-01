@@ -65,6 +65,17 @@ const (
 	// upload rather than a failed job.
 	KeyImportRows = "limit.import_rows"
 
+	// KeyConvertRows caps how many stored values one synchronous field
+	// definition change may rewrite. Above it the request is refused with 422
+	// limit.convert_rows_exceeded before the first batch, so a type change can
+	// never be the whole-table load it used to be (ticket 14).
+	KeyConvertRows = "limit.convert_rows"
+
+	// KeyConvertBatch is the keyset page size of one field conversion: values
+	// are read, converted and written back one batch at a time, so memory stays
+	// bounded by the batch instead of the table (ticket 14).
+	KeyConvertBatch = "limit.convert_batch"
+
 	// KeyJobsWorkers and KeyJobsTenantConcurrency are the two worker knobs of
 	// the job framework. Their names are owned by that package.
 	KeyJobsWorkers           = jobs.KeyWorkers
@@ -153,6 +164,12 @@ func NewRegistry() *Registry {
 		limit(KeyRetentionHours, 168, 8_760),
 		limit(KeyImportFileBytes, 50*1024*1024, 1024*1024*1024),
 		limit(KeyImportRows, 100_000, 1_000_000),
+		// A field conversion streams its values in keyset batches. The row cap
+		// matches the ticket 14 default and is deliberately far below the record
+		// count limit: a larger conversion belongs to an async job, not one
+		// request (ticket 14).
+		limit(KeyConvertRows, 100_000, maxCount),
+		limit(KeyConvertBatch, 1_000, 10_000),
 		// The mention cap is deliberately far below the generic batch size: one
 		// mention costs an identity read plus a full record read per expanded
 		// principal, so a batch-sized cap would still allow a thousand of them
