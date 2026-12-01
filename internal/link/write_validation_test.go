@@ -38,8 +38,8 @@ type linkFixture struct {
 func newLinkFixture(t *testing.T) (*harness, linkFixture) {
 	t.Helper()
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	admin := h.user(tenant, "admin")
+	tnt := h.tenant()
+	tenant, admin := tnt.TenantID, tnt.UserID
 	appID, sourceTable := h.newApp(tenant, admin, "orders")
 	targetTable := h.createTable(tenant, admin, appID, "customers")
 	ref := h.addLinkField(tenant, admin, sourceTable, "customer", targetTable)
@@ -97,8 +97,8 @@ func TestCreateRecordRejectsUnusableLinkTargets(t *testing.T) {
 		t.Fatalf("delete target record: %d %s", res.status, res.raw)
 	}
 
-	otherTenant := h.tenant("globex")
-	otherAdmin := h.user(otherTenant, "admin")
+	otherTnt := h.tenant()
+	otherTenant, otherAdmin := otherTnt.TenantID, otherTnt.UserID
 	_, otherTenantTable := h.newApp(otherTenant, otherAdmin, "orders")
 	crossTenantRecord := h.titleRecord(otherTenantTable, otherTenant, otherAdmin, "Foreign")
 

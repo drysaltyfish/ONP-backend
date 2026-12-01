@@ -31,12 +31,12 @@ func attributeOf(t *testing.T, res apiResponse) string {
 
 func TestCreateLinkFieldRequiresAValidTargetTable(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	admin := h.user(tenant, "admin")
+	tnt := h.tenant()
+	tenant, admin := tnt.TenantID, tnt.UserID
 	appID, tableID := h.newApp(tenant, admin, "sales")
 	otherAppID, otherTableID := h.newApp(tenant, admin, "hr")
-	otherTenant := h.tenant("globex")
-	otherAdmin := h.user(otherTenant, "admin")
+	otherTnt := h.tenant()
+	otherTenant, otherAdmin := otherTnt.TenantID, otherTnt.UserID
 	_, otherTenantTableID := h.newApp(otherTenant, otherAdmin, "sales")
 
 	deletedTableID := h.createTable(tenant, admin, appID, "archive")
@@ -77,8 +77,8 @@ func TestCreateLinkFieldRequiresAValidTargetTable(t *testing.T) {
 
 func TestCreateLinkFieldAcceptsASameAppTarget(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	admin := h.user(tenant, "admin")
+	tnt := h.tenant()
+	tenant, admin := tnt.TenantID, tnt.UserID
 	appID, tableID := h.newApp(tenant, admin, "sales")
 	targetTableID := h.createTable(tenant, admin, appID, "customers")
 
@@ -106,8 +106,8 @@ func TestCreateLinkFieldAcceptsASameAppTarget(t *testing.T) {
 
 func TestLinkFieldIsOutsideTheTypeConversionWhitelist(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	admin := h.user(tenant, "admin")
+	tnt := h.tenant()
+	tenant, admin := tnt.TenantID, tnt.UserID
 	appID, tableID := h.newApp(tenant, admin, "sales")
 	targetTableID := h.createTable(tenant, admin, appID, "customers")
 
@@ -129,8 +129,8 @@ func TestLinkFieldIsOutsideTheTypeConversionWhitelist(t *testing.T) {
 
 func TestLinkFieldSurvivesItsTargetTableDeletion(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	admin := h.user(tenant, "admin")
+	tnt := h.tenant()
+	tenant, admin := tnt.TenantID, tnt.UserID
 	appID, tableID := h.newApp(tenant, admin, "sales")
 	targetTableID := h.createTable(tenant, admin, appID, "customers")
 	ref := h.addLinkField(tenant, admin, tableID, "customer", targetTableID)
