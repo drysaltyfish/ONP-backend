@@ -82,10 +82,14 @@ func sanitizeFilename(name string) string {
 	return out
 }
 
-// safeSegment reports whether an identifier can be a path segment. The ids are
+// SafeSegment reports whether an identifier can be a path segment. The ids are
 // minted by the service itself, so a rejection is a programming error; the
 // check exists so no code path can ever concatenate caller input into a path.
-func safeSegment(value string) bool {
+//
+// It is exported because the staging root of the imports slice lives beside the
+// artifact root: both slices need the same segment rule, and a second copy is
+// how the two roots would drift apart (ticket 26, item 2).
+func SafeSegment(value string) bool {
 	if value == "" || value == "." || value == ".." {
 		return false
 	}
@@ -97,7 +101,7 @@ func safeSegment(value string) bool {
 // path never contains anything a caller supplied.
 func (s *Service) artifactPath(tenantID, jobID, artifactID string) (string, error) {
 	for _, segment := range []string{tenantID, jobID, artifactID} {
-		if !safeSegment(segment) {
+		if !SafeSegment(segment) {
 			return "", fmt.Errorf("jobs: unsafe artifact path segment %q", segment)
 		}
 	}

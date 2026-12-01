@@ -127,13 +127,12 @@ func newStack(tb testing.TB, opts StackOptions) *Stack {
 	}
 	runtime.Config.Start(ctx)
 
+	// The HTTP surface comes from app.Serve, the same function app.Run uses:
+	// the stack only replaces the authenticator. The X-Test-* headers are a
+	// test-only credential bridge in front of that surface, not a second
+	// middleware chain.
 	auth := testAuthenticator{real: runtime.Authenticator}
-	srv := platformserver.New(platformserver.Deps{
-		Config: config.Config{RequestTimeout: 30 * time.Second, MaxBodyBytes: 1 << 20},
-		Log:    log, Pool: pool, Bus: runtime.Bus, Audit: runtime.Audit, Alert: runtime.Audit,
-		Authenticator: auth, PublicPaths: runtime.PublicPaths(), Mount: runtime.Mount,
-		ExtraMiddleware: []func(http.Handler) http.Handler{runtime.Config.RateLimit()},
-	})
+	srv := app.Serve(runtime, config.Config{RequestTimeout: 30 * time.Second, MaxBodyBytes: 1 << 20}, log, auth)
 	srv.Handler = withTestAuth(srv.Handler)
 	stack := &Stack{
 		Pool: pool, Runtime: runtime, Server: httptest.NewServer(srv.Handler),
@@ -142,7 +141,6 @@ func newStack(tb testing.TB, opts StackOptions) *Stack {
 	}
 	tb.Cleanup(func() {
 		stack.Server.Close()
-		runtime.Audit.Close()
 		runtime.Close()
 		cancel()
 	})

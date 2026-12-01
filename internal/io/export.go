@@ -12,7 +12,6 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
-	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/views"
@@ -79,19 +78,32 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) (httpx.Resul
 
 // handleList pages the export tasks of one table, newest first.
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	if s.jobs == nil {
+		return httpx.Result{}, errInternal("the job framework is not configured")
+	}
 	tableID := httpx.PathParam(r, "table_id")
 	// Resolving the read scope is what makes the list of another tenant's table
-	// a 404 instead of a leak of its task history.
-	if _, err := s.records.ReadScope(r.Context(), tableID); err != nil {
-		return httpx.Result{}, err
-	}
-	page, err := pagination.Offset(r, s.limits, reqctx.TenantID(r.Context()))
+	// a 404 instead of a leak of its task history; the scope also supplies the
+	// tenant the jobs belong to. The caller's active tenant is not it: a
+	// platform administrator has none, so its own tenant would list nothing.
+	scope, err := s.records.ReadScope(r.Context(), tableID)
 	if err != nil {
 		return httpx.Result{}, err
 	}
-	items, total, err := s.listExports(r.Context(), reqctx.TenantID(r.Context()), tableID, page.Limit, page.Offset)
+	page, err := pagination.Offset(r, s.limits, scope.Sub.TenantID)
 	if err != nil {
 		return httpx.Result{}, err
+	}
+	jobsPage, total, err := s.jobs.List(r.Context(), jobs.Filter{
+		TenantID: scope.Sub.TenantID, Kind: jobs.KindExport, TableID: tableID,
+		Limit: page.Limit, Offset: page.Offset,
+	})
+	if err != nil {
+		return httpx.Result{}, err
+	}
+	items := make([]Export, len(jobsPage))
+	for index, job := range jobsPage {
+		items[index] = exportOf(job)
 	}
 	return httpx.Result{Status: http.StatusOK, Body: offsetPage(items, total)}, nil
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/cellform"
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/xuri/excelize/v2"
 )
 
@@ -36,7 +37,7 @@ type xlsxSource struct {
 
 // openXlsxSource opens one staged xlsx workbook, selects the worksheet and
 // binds its header to the given fields. The caller closes the result.
-func openXlsxSource(path, sheet string, fields []data.Field, mapping map[string]string, ignoreUnknown bool) (*xlsxSource, error) {
+func openXlsxSource(path, sheet string, fields []data.Field, mapping map[string]string, ignoreUnknown bool, registry *fieldtype.Registry) (*xlsxSource, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -75,7 +76,7 @@ func openXlsxSource(path, sheet string, fields []data.Field, mapping map[string]
 		src.close()
 		return nil, errFileInvalid("the file has no readable header row")
 	}
-	columns, conflicts, err := resolveMapping(header, fields, mapping, ignoreUnknown)
+	columns, conflicts, err := resolveMapping(header, fields, mapping, ignoreUnknown, registry)
 	if err != nil {
 		src.close()
 		return nil, err
