@@ -2,8 +2,10 @@ package query_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -212,6 +214,34 @@ func TestAggregate100kP95(t *testing.T) {
 	}
 	fx := seedPerfTable(t)
 	req := fx.aggregateRequest()
+	// The seed writes (i % 1000) as the number over 100k rows, so every residue
+	// appears 100 times: the buckets must add up to 100 * sum(0..999) and to the
+	// row count, which is the hand tally the performance run is checked against.
+	res, err := fx.service.Aggregate(fx.ctx, fx.table, req)
+	if err != nil {
+		t.Fatalf("aggregate: %v", err)
+	}
+	totalCount := 0
+	totalSum := 0.0
+	for _, bucket := range res.Buckets {
+		value, ok := bucket.Metrics["count"].(int64)
+		if !ok {
+			t.Fatalf("count = %v, want an integer", bucket.Metrics["count"])
+		}
+		totalCount += int(value)
+		raw, ok := bucket.Metrics["sum:"+fx.number].(json.Number)
+		if !ok {
+			t.Fatalf("sum = %v, want a decimal number", bucket.Metrics["sum:"+fx.number])
+		}
+		parsed, err := strconv.ParseFloat(raw.String(), 64)
+		if err != nil {
+			t.Fatalf("sum %q: %v", raw.String(), err)
+		}
+		totalSum += parsed
+	}
+	if totalCount != benchRows || totalSum != 100*499500 {
+		t.Fatalf("buckets add up to %d rows and %v, want %d and %d", totalCount, totalSum, benchRows, 100*499500)
+	}
 	const iterations = 20
 	durations := make([]time.Duration, 0, iterations)
 	for i := 0; i < iterations; i++ {
