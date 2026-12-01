@@ -650,7 +650,6 @@ func (h *harness) auditPreviousValues(tableID string) []string {
 type client struct {
 	t    testing.TB
 	conn *websocket.Conn
-	werr error
 	mu   sync.Mutex
 	all  []map[string]any
 }
@@ -893,13 +892,6 @@ func (c *client) frames() []map[string]any {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]map[string]any(nil), c.all...)
-}
-
-func (c *client) close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = c.conn.WriteMessage(websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.CloseNormalClosure, "bye"))
 }
 
 func (c *client) closeNow() { _ = c.conn.Close() }

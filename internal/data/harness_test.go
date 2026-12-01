@@ -181,25 +181,6 @@ func (h *harness) user(tenantID, username string, scopes ...string) string {
 	return id
 }
 
-func (h *harness) group(tenantID, name string) string {
-	h.t.Helper()
-	id := testIDs.New()
-	if _, err := h.pool.Exec(context.Background(), "INSERT INTO groups (id, tenant_id, name, created_at) VALUES ($1,$2,$3,$4)",
-		id, tenantID, name, h.clock.Now()); err != nil {
-		h.t.Fatalf("create group: %v", err)
-	}
-	return id
-}
-
-func (h *harness) join(groupID, userID, tenantID string) {
-	h.t.Helper()
-	if _, err := h.pool.Exec(context.Background(),
-		"INSERT INTO group_members (group_id, user_id, tenant_id, joined_at) VALUES ($1,$2,$3,$4)",
-		groupID, userID, tenantID, h.clock.Now()); err != nil {
-		h.t.Fatalf("join group: %v", err)
-	}
-}
-
 // record inserts one record whose data is the given JSON object.
 func (h *harness) record(tableID, tenantID, dataJSON string) string {
 	h.t.Helper()

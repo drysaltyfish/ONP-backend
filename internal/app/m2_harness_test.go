@@ -185,13 +185,6 @@ func (c *m2Client) userID() string {
 	return c.cachedUserID
 }
 
-// tenantID is the tenant of the signed-in client, read from the same endpoint.
-func (c *m2Client) tenantID() string {
-	c.t.Helper()
-	res := c.do(http.MethodGet, "/v1/auth/me", nil).must(http.StatusOK)
-	return res.text("tenant_id")
-}
-
 // m2Client is one authenticated caller of the acceptance run.
 type m2Client struct {
 	t     *testing.T

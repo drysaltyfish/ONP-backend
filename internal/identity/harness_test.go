@@ -146,7 +146,6 @@ type apiResponse struct {
 	status int
 	header http.Header
 	body   map[string]any
-	raw    map[string]json.RawMessage
 }
 
 func (r apiResponse) code() string {
@@ -306,16 +305,6 @@ func (h *harness) tenantFixture(platformToken, name string) (string, string) {
 	admin := name + "-admin"
 	tentantID := h.createTenant(platformToken, name, admin, admin+"@example.com", tenantPassword)
 	return tentantID, h.login(admin, tenantPassword)
-}
-
-func (h *harness) tenantIDOf(name string) string {
-	h.t.Helper()
-	var id string
-	err := h.pool.QueryRow(context.Background(), "SELECT id FROM tenants WHERE name=$1", name).Scan(&id)
-	if err != nil {
-		h.t.Fatalf("tenant %s: %v", name, err)
-	}
-	return id
 }
 
 func (h *harness) userIDOf(username string) string {
