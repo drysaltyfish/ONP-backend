@@ -1,7 +1,7 @@
 # 表格视图（06/M2）
 
-本文说明 `internal/views` 的接口、类型矩阵、配置语义、分组取数与降级规则，对应
-`FEATURES.md` §12「视图」（F-VEW-001～005）与 M2 规格 D2.1–D2.4。
+本文说明 `internal/views` 的接口、类型矩阵、配置语义、表单配置、分组取数与降级规则，对应
+`FEATURES.md` §12「视图」（F-VEW-001～005、F-VEW-008）与 M2 规格 D2.1–D2.4、D2.8。
 
 ## 端点
 
@@ -14,14 +14,16 @@
 | DELETE | `/v1/views/{id}` | `view:manage` | 软删除；保留至少一个活跃视图 |
 | POST | `/v1/views/{id}/duplicate` | `view:manage` | 复制为独立配置 |
 | GET | `/v1/views/{id}/records` | `view:read` + `record:read` | 按视图取数；分组视图额外返回 `groups` |
+| GET | `/v1/views/{id}/form` | `view:read` | 表单配置；无配置返回空字段与默认限制（11 号票） |
+| PATCH | `/v1/views/{id}/form` | `view:manage` | 整体替换 `config.form`；只对 `type=form` 生效（11 号票） |
 | GET | `/v1/views/{id}/sharing` | `view:manage` | 可见性与主体白名单 |
 | PATCH | `/v1/views/{id}/sharing` | `view:manage` | 设置可见性与主体白名单（10 号票） |
 | POST | `/v1/views/{id}/sharing/tokens` | `view:manage` | 创建共享令牌（明文只返回一次） |
 | DELETE | `/v1/views/{id}/sharing/tokens/{token_id}` | `view:manage` | 撤销共享令牌（即时失效） |
 | GET | `/v1/shared/views/{token}/records` | 登录 + `view:read` + 记录/字段权限 | 用令牌按视图取数 |
 
-`/views/{id}/form` 仍**不挂载**（404）：表单配置端点属 11 号票。共享与视图级权限见下文
-「共享与视图级权限」。
+表单配置端点见下文「表单配置（11）」；公开提交端点属 M3，M2 仍 404。共享与视图级权限见
+下文「共享与视图级权限」。
 
 视图动作由应用/表/视图绑定继承。视图判定的资源是
 `policy.Resource{Type: view, ID: <view_id>, TableID: <表>, ViewID: <view_id>}`（D2.6）：
@@ -38,10 +40,12 @@
 | `kanban` | `config.group` 恰 1 个 `single_select`/`multi_select` 字段 | 一列一个选项值 |
 | `calendar` | `config.date_field` 必填且为 `date` | 按日期铺开 |
 | `gantt` | `config.start_field` + `config.end_field` 必填、均为 `date`、且不同 | 起止顺序由前端处理，服务端只校验类型与声明 |
-| `form` | `config.form` 必填（对象），其 `fields` 必须是本表字段 | 表单语义属 11 号票；公开提交属 M3 |
+| `form` | `config.form` 必填（对象）：字段属于本表且可必填规则成立、提交限制合法 | 见「表单配置（11）」；公开提交属 M3 |
 
 类型不在白名单 → 422 `validation.view_type_unsupported`（`details.supported` 列出五种）。
 视图类型在创建时确定，PATCH 不改类型，因此不会出现「切换类型后残留旧小节」。
+`config.form` 是唯一与类型绑定的强制小节：只有 `type=form` 的视图可以携带它，其他类型保存
+即 422（见「表单配置（11）」）。
 
 ## 数据模型
 
@@ -79,8 +83,62 @@
   字段列表去重与列宽区间。
 - 引用**当前调用者不可读**的字段允许保存，取数时按规格返回 403 `field.forbidden`
   （筛选、排序、分组同一码，不通过错误差异探测字段）。
-- 未知小节 422 `validation.invalid`。已知但不属于该类型的小节只被存储、不产生效果
-  （类型不可变，因此不会互相干扰）。
+- 未知小节 422 `validation.invalid`。`group` 与 `date_field`/`start_field`/`end_field` 这类
+  小节在不相干的类型下只被存储、不产生效果（类型不可变，因此不会互相干扰）；`config.form`
+  例外，见「表单配置（11）」。
+- `form`：字段条目、必填规则与提交限制见「表单配置（11）」。只有 `type=form` 的视图可以
+  携带 `config.form`，其他类型保存即 422 `validation.invalid`（`details.fields[0].field` 为
+  `config.form`）。
+
+## 表单配置（11）
+
+表单是视图的一种，`form_id` 即 `view_id`，配置落 `views.config.form`（D2.8）：
+
+```json
+{
+  "title": "报名",
+  "description": "提交后由管理员审核",
+  "fields": [
+    { "field_id": "f1", "required": true, "hint": "你的名字", "hidden": false, "position": 0 },
+    { "field_id": "f2", "required": false, "hidden": true, "position": 1 }
+  ],
+  "submit_limit": {
+    "once_per_identity": true,
+    "total": 10,
+    "opens_at": "2030-01-01T00:00:00Z",
+    "closes_at": "2030-02-01T00:00:00Z"
+  }
+}
+```
+
+- `GET /v1/views/{id}/form`：`view:read` + 可见性（个人视图对非创建者 404，restricted 对非白名单
+  403，与视图详情一致）。**没有 `config.form` 的视图返回 200**：`fields: []`、`submit_limit` 为
+  默认值（`once_per_identity: false`、`total/opens_at/closes_at: null`），不返回 404。
+- `PATCH /v1/views/{id}/form`：`view:manage`。请求体就是整段 `config.form`，因此是**整体替换**
+  （未传的成员回到默认值），不是小节增量；`version` 可选，过期返回 409 `view.version_conflict`，
+  成功 `version + 1` 并写审计 `view.update`——与视图 PATCH 是同一事件，12 号票的 `view_op` 因此
+  把「配置整体」作为载荷。
+- **只有 `type=form` 的视图可以携带 `config.form`**；其他类型 `PATCH` 返回 422，诊断
+  `details.fields[0].field = config.form`。
+- 校验（全部 422 `validation.invalid`）：
+  - `fields[].field_id` 必须指向本表**活跃且未删除**的字段；同一字段只能出现一次；
+  - `required: true` 只允许可必填字段（`fieldtype` 注册表的 `CanBeRequired`：系统维护的
+    `created_time`/`created_by`/`updated_time`/`updated_by`、`auto_number` 与只读 `lookup` 都不允许）；
+  - `title` ≤100、`description` ≤1000、`hint` ≤500 字符；未知成员（`config.form.<name>`）拒绝；
+  - `submit_limit.total` 为正整数；`opens_at`/`closes_at` 为 RFC 3339 且 `opens_at < closes_at`；
+    未知成员（`config.form.submit_limit.<name>`）拒绝；
+  - 条目级违规给两个诊断：`config.form`（小节）与 `config.form.fields[i]`（条目），
+    `details.field` 为出问题的字段 ID。
+- 顺序：`position` 给出时按 `position` 排序，省略时按数组顺序；响应里的 `position` 是最终序号
+  （0 起）。字段条目也可以只发字段 id 字符串（06 号票的简写），存储保持简写，读取时渲染为对象。
+- 降级：字段被删除 → 条目丢弃并写 `warnings`（`view.field_deleted`）；字段类型不再可必填 →
+  报 `view.config_degraded` 并视作非必填。`GET /views/{id}/records` 对同一份配置报告同样的
+  warning（表单小节是一种配置小节）。
+- 字段重排：`config.form` 随新表序重写——配置过的条目保留 `required`/`hint`/`hidden`，未配置的
+  字段按新表序**以 `hidden: true` 补齐**（新增列不会自动出现在表单上），已删除字段的条目丢弃。
+- 公开表单属 M3（F-IOF-004/005）：`GET /v1/public/forms/{form_id}` 与
+  `POST /v1/public/forms/{form_id}/submissions` 在 M2 不挂载、`/v1` 下返回 404，契约保留
+  `x-reason: M3 · F-IOF-004`。`form_id` 与 `view_id` 同值，提交最终写入视图所属表。
 
 ## 视图取数
 
@@ -179,6 +237,8 @@
 | `group` 维度类型不再可枚举 | 该维度丢弃并退化为无分组 | `view.config_degraded` |
 | `date_field`/`start_field`/`end_field` 指向已删字段 | 该小节忽略 | `view.field_deleted` |
 | 类型专属小节字段类型不再是 `date` | 该小节忽略 | `view.config_degraded` |
+| `form.fields` 条目指向已删字段 | 条目丢弃（表单读与记录取数都报告） | `view.field_deleted` |
+| `form.fields` 条目要求必填但类型不再可必填 | 视作非必填 | `view.config_degraded` |
 
 每个字段最多一条 warning（同一字段被多个小节引用只报一次）。修复方式是用 PATCH 覆盖对应小节，
 修复后取数恢复分组且不再产生 warning。
@@ -201,6 +261,8 @@
   新表序，保留每个字段的显隐与列宽，新字段按可见追加，已删除字段的条目丢弃；不递增
   `version`（这是结构变更的机械结果，不是用户编辑，避免在途编辑无故 409）。之后视图
   仍可用 PATCH 独立排序。**重排不改变 `group`**：新增字段不会成为既有分组键（D2.4）。
+  `config.form` 同步重写：条目按新表序排列、保留 `required`/`hint`/`hidden`，未配置的字段以
+  `hidden: true` 补齐，已删除字段的条目丢弃（表单是唯一不默认带出新列的配置小节）。
 - **删除**：软删除；表内只剩一个活跃视图时返回 409 `view.last_view`。
 - **复制**：名称加 `" 副本"`（重名时 `" 副本 2"`、`" 副本 3"`…并按 100 字上限截断），配置
   深拷贝（含类型与类型专属小节），可见性跟随源视图，创建者为调用者。
@@ -220,7 +282,7 @@
 
 | 状态 | code | 场景 |
 |---|---|---|
-| 404 | `resource.not_found` | 跨租户、已删除的视图/表、他人的个人视图、未挂载的表单端点、未知/跨租户令牌 id |
+| 404 | `resource.not_found` | 跨租户、已删除的视图/表、他人的个人视图、未挂载的公开表单端点、未知/跨租户令牌 id |
 | 401 | `auth.token_missing` | 匿名访问 `/shared/views/{token}/records` |
 | 403 | `perm.denied` | 缺少 `view:read`/`view:manage`/`record:read` |
 | 403 | `view.forbidden` | restricted 视图对非白名单主体 |
@@ -229,7 +291,7 @@
 | 422 | `validation.view_type_unsupported` | 类型不在 `grid/kanban/calendar/gantt/form` |
 | 422 | `validation.view_visibility_unsupported` | 创建时传 `restricted`（改用共享端点） |
 | 422 | `validation.permission_scope` | 视图绑定携带行谓词/字段权限或非 `view` 家族权限 |
-| 422 | `validation.invalid` | DSL/排序/字段列表/列宽/行高/未知小节/分组与类型小节违规 |
+| 422 | `validation.invalid` | DSL/排序/字段列表/列宽/行高/未知小节/分组与类型小节/表单配置违规 |
 | 422 | `pagination.cursor_unsupported` | 分组视图携带 `cursor` |
 | 409 | `view.last_view` | 删除最后一个活跃视图 |
 | 409 | `view.version_conflict` | PATCH 携带过期 `version` |
@@ -260,7 +322,7 @@ dataSvc.SetHooks(viewsSvc.Hooks()) // 默认视图 + 重排联动，必须在开
   可能使计数与当页行短暂不一致（行谓词与可读性始终一致）。
 - 记录负载是 JSON 对象，字段顺序由 `config.fields` 表达，响应里不重复发送顺序信息。
 - 视图配置只有 PATCH，没有「重置为默认」；客户端可发送完整小节覆盖。
-- 表单端点、视图配置协同分别为 11/12 号票；共享与视图级权限见「共享与视图级权限」。
+- 视图配置协同为 12 号票；共享与视图级权限见「共享与视图级权限」。
 - restricted 视图的管理操作同样要求可见：非白名单的 `view:manage` 持有者看不到该视图，
   因而也不能改它的共享（只有创建者与白名单主体可以）；个人视图的管理仍只归创建者。
 - 共享令牌没有「列出已签发令牌」的端点：撤销需要创建响应里的 `id`；令牌到期后仍保留行。
