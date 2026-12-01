@@ -239,6 +239,18 @@ func (s *Store) CountPrincipalBindings(ctx context.Context, q db.Querier, tenant
 	return n, err
 }
 
+// AppExists reports whether an application belongs to the tenant and is not
+// soft-deleted. It backs the ownership check of the management write surface:
+// roles.app_id and role_bindings.app_id are plain text columns without a
+// foreign key, so nothing in the schema ties a row to an application of the
+// same tenant.
+func (s *Store) AppExists(ctx context.Context, q db.Querier, tenantID, appID string) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM apps "+
+		"WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL)", appID, tenantID).Scan(&exists)
+	return exists, err
+}
+
 // --- principals ---
 
 // UserExists reports whether a user belongs to the tenant.

@@ -168,7 +168,7 @@ gantt
 | `both`（offset + cursor） | records 列表、records:query、视图取数 `views/{id}/records`、共享视图取数 `shared/views/{token}/records`、admin/audit、admin/alerts | `offset` 或 `cursor` 二选一 + `limit` | offset 页 `items`+`total`；cursor 页 `items`+`next_cursor` |
 | `none` | 其余非列表端点（含 `records:aggregate`、`records:search`、记录级 history、任务详情 `jobs/{id}`、`imports/{id}`、`exports/{id}`、产物下载、`notifications:read`、`admin/audit/exports`、`admin/search:reindex`），以及不分页的小列表（如 `groups/{id}/members`、`tables/{id}/views`） | 无分页参数 | 无 `total`/`next_cursor` |
 
-- `limit` 默认 100、上限 1000（协议上限）；租户配置只能下调上限，不能放宽。
+- `limit` 默认 100、上限 1000（协议上限）；租户配置只能下调上限，不能放宽。默认页大小随租户上限收敛（租户上限低于 100 时默认取该上限），只有请求显式传入的 `limit` 才判上限。
 - 只有 `offset` 的资源收到 `?cursor=` 返回 422 `pagination.cursor_unsupported`：不静默按 offset
   返回第一页，否则客户端会把「第一页」当成「已到末页」。
 - `both` 资源在同一请求里同时给 `offset` 与 `cursor` 仍返回 422 `validation.invalid`（没有优先级）。
