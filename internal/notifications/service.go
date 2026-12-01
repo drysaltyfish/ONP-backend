@@ -3,9 +3,11 @@ package notifications
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -16,6 +18,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// defaultBatchSize is the ceiling a composition without a configuration service
+// applies. It mirrors the registered default of limit.batch_size, which is the
+// value the production graph reads.
+const defaultBatchSize = 1_000
+
 // Deps is the composition input of the notification service.
 type Deps struct {
 	Pool *pgxpool.Pool
@@ -25,6 +32,10 @@ type Deps struct {
 	IDs   idgen.Generator
 	// Audit receives the read events inside the business transaction.
 	Audit ports.AuditSink
+	// Config resolves the batch ceiling of one read request (limit.batch_size).
+	// A composition without it keeps the registered default, so a single-slice
+	// build still bounds the ids one call may name.
+	Config *configsvc.Service
 }
 
 // Service is the notification inbox.
@@ -34,6 +45,8 @@ type Service struct {
 	clock   clock.Clock
 	ids     idgen.Generator
 	auditor ports.Auditor
+	// config is the tenant configuration the read batch ceiling is read from.
+	config *configsvc.Service
 }
 
 // New builds the service with production defaults for anything omitted.
@@ -45,7 +58,7 @@ func New(d Deps) *Service {
 		log = slog.Default()
 	}
 	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
-	return &Service{pool: d.Pool, log: log, clock: clk, ids: ids, auditor: auditor}
+	return &Service{pool: d.Pool, log: log, clock: clk, ids: ids, auditor: auditor, config: d.Config}
 }
 
 // List reads one page of the caller's inbox, newest first. unreadOnly keeps
@@ -73,6 +86,11 @@ func (s *Service) List(ctx context.Context, unreadOnly bool, params PageParams) 
 // idempotent: an already read row keeps its first read_at and writes no second
 // audit entry, so a retried request is harmless. An id the caller does not own
 // — another user, another tenant, a missing one — is the same 404.
+//
+// One request may name at most limit.batch_size ids: the ceiling is the same
+// registered key every other bulk endpoint uses, so the inbox does not invent a
+// second one. An oversized request is a 422 and flips nothing, because the check
+// runs before the transaction opens.
 func (s *Service) MarkRead(ctx context.Context, ids []string) error {
 	tenantID, userID, err := s.subject(ctx)
 	if err != nil {
@@ -81,6 +99,9 @@ func (s *Service) MarkRead(ctx context.Context, ids []string) error {
 	unique, err := normalizeIDs(ids)
 	if err != nil {
 		return err
+	}
+	if batchLimit := s.batchLimit(tenantID); int64(len(unique)) > batchLimit {
+		return errBatchTooLarge(int64(len(unique)), batchLimit)
 	}
 	now := s.now()
 	return db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -97,15 +118,18 @@ func (s *Service) MarkRead(ctx context.Context, ids []string) error {
 		if err != nil {
 			return err
 		}
-		for _, mark := range marks {
-			if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
-				TenantID: tenantID, Action: "notification.read", ResourceType: "notification",
-				ResourceID: mark.ID, After: map[string]any{"kind": mark.Kind},
-			}); err != nil {
-				return err
-			}
+		if len(marks) == 0 {
+			// Nothing was unread: a repeated call is a no-op with no audit entry.
+			return nil
 		}
-		return nil
+		// One row for the batch, not one per notification: the audited fact is
+		// "this caller read this batch of the inbox", and a row per notification
+		// would make the highest-frequency low-value write of the system its
+		// largest audit producer (ticket 19).
+		return s.auditor.Record(ctx, tx, ports.AuditEvent{
+			TenantID: tenantID, Action: "notification.read", ResourceType: "notification",
+			After: map[string]any{"count": len(marks)},
+		})
 	})
 }
 
@@ -167,6 +191,29 @@ func normalizeIDs(ids []string) ([]string, error) {
 		return nil, errIDsRequired()
 	}
 	return out, nil
+}
+
+// batchLimit is the effective limit.batch_size of the tenant: the largest set of
+// ids one read request may name. The key is shared with the record batch
+// endpoints instead of introducing a second inbox-only ceiling.
+func (s *Service) batchLimit(tenantID string) int64 {
+	if s.config == nil {
+		return defaultBatchSize
+	}
+	value := s.config.Limits().Limit(tenantID, configsvc.KeyBatchSize)
+	if value <= 0 {
+		return defaultBatchSize
+	}
+	return value
+}
+
+// errBatchTooLarge reports a read request that names more ids than
+// limit.batch_size. The ceiling is a request shape, so it is the same 422 the
+// record batch endpoints raise for the same key.
+func errBatchTooLarge(current, limit int64) *errs.Error {
+	e := errs.New("limit.batch_size_exceeded", http.StatusUnprocessableEntity, "batch size limit exceeded")
+	e.Details = map[string]any{"resource": configsvc.KeyBatchSize, "current": current, "limit": limit}
+	return e
 }
 
 func (s *Service) now() time.Time { return s.clock.Now().UTC() }
