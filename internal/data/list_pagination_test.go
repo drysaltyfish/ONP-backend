@@ -89,3 +89,28 @@ func TestTablesAndFieldsPageByOffset(t *testing.T) {
 		t.Fatalf("tables offset page = %v", got)
 	}
 }
+
+// TestOffsetListCursorUnsupportedDetailsNamesTheParameter pins ADR-0007 at the
+// HTTP edge: the 422 that refuses an unsupported pagination form names the
+// offending parameter in details.fields.
+func TestOffsetListCursorUnsupportedDetailsNamesTheParameter(t *testing.T) {
+	h := newHarness(t)
+	tenantID := h.tenant("acme")
+	userID := h.user(tenantID, "alice")
+
+	res := h.get("/v1/apps?cursor=abc", tenantID, userID)
+	if res.status != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d %s, want 422", res.status, res.raw)
+	}
+	fields, ok := res.details()["fields"].([]any)
+	if !ok || len(fields) != 1 {
+		t.Fatalf("details.fields = %#v, want one entry", res.details()["fields"])
+	}
+	field, _ := fields[0].(map[string]any)
+	if field["field"] != "cursor" {
+		t.Fatalf("field = %v, want cursor", field["field"])
+	}
+	if reason, _ := field["reason"].(string); reason == "" {
+		t.Fatal("details.fields must carry a reason")
+	}
+}
