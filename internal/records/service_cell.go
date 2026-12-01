@@ -9,10 +9,15 @@ import (
 	"github.com/bitnp/onp-backend/internal/policy"
 )
 
-// ApplyCell is the single cell-write entry ticket 10 reuses. Strict mode
-// rejects a stale base version (the REST update path); lww mode writes while
-// the record exists and reports the value it overwrote. Both modes share the
-// same validation, unique, row-scope, sequence, operation and audit path.
+// ApplyCell is the single cell write. Strict mode rejects a stale base version
+// (the REST update path); lww mode writes while the record exists and reports
+// the value it overwrote (the collaboration channel, ADR-0002).
+//
+// It is the one-cell entry of the write path: validation, unique values, the
+// row scope, the sequence, the operation and the audit entry all run through
+// the same writeRecord as a whole-record write. The idempotency lookup of the
+// client operation is part of that transaction, so a repeated delivery replays
+// the committed write instead of failing on the unique index of the log.
 func (s *Service) ApplyCell(ctx context.Context, req ApplyCellRequest) (ApplyCellResult, error) {
 	mode := req.Mode
 	if mode == "" {
@@ -24,35 +29,43 @@ func (s *Service) ApplyCell(ctx context.Context, req ApplyCellRequest) (ApplyCel
 		})
 	}
 	if req.ActorID != "" && req.ActorID != reqctx.UserID(ctx) {
-		// The collaboration channel authenticates the connection itself and
-		// passes the acting user explicitly; the write path still resolves that
-		// user's grants from the request context.
+		// The collaboration channel authenticates the connection itself and passes
+		// the acting user explicitly; the write path still resolves that user's
+		// grants from the request context.
 		ctx = reqctx.WithUserID(ctx, req.ActorID)
 	}
-	sub, err := s.subject(ctx)
-	if err != nil {
+	if _, err := s.subject(ctx); err != nil {
 		return ApplyCellResult{}, err
-	}
-	if req.ClientOpID != "" {
-		previous, found, err := operationByClientOp(ctx, s.pool, req.TableID, sub.UserID, req.ClientOpID)
-		if err != nil {
-			return ApplyCellResult{}, err
-		}
-		if found {
-			return cellResultOf(previous), nil
-		}
 	}
 	var (
 		out      ApplyCellResult
 		captured *writeSession
 	)
-	err = s.runWrite(ctx, req.TableID, policy.PermRecordUpdate, func(sess *writeSession) error {
+	err := s.runWrite(ctx, req.TableID, policy.PermRecordUpdate, func(sess *writeSession) error {
 		captured = sess
-		result, err := sess.applyCell(ctx, req, mode)
+		result, err := sess.apply(ctx, writeRequest{
+			Mode: ModeLWW, RecordID: req.RecordID,
+			Values:   map[string]any{req.FieldID: req.Value},
+			Expected: &req.BaseVersion,
+			Cell: &cellWrite{
+				FieldID: req.FieldID, ClientOpID: req.ClientOpID,
+				StrictVersion: mode == CellStrict,
+			},
+			Audit: cellAudit(sess, req, mode),
+		})
 		if err != nil {
 			return err
 		}
-		out = result
+		if result.Duplicate != nil {
+			// A repeated delivery allocates neither a version nor a sequence number.
+			out = cellResultOf(*result.Duplicate)
+			return nil
+		}
+		out = ApplyCellResult{
+			TableID: sess.table.ID, RecordID: result.Record.ID, FieldID: req.FieldID,
+			Value: result.Changed[req.FieldID], PreviousValue: result.Previous[req.FieldID],
+			Overwritten: result.Overwritten, BaseVersion: req.BaseVersion, Version: result.Record.Version,
+		}
 		sess.respond(http.StatusOK, out)
 		return nil
 	})
@@ -65,125 +78,33 @@ func (s *Service) ApplyCell(ctx context.Context, req ApplyCellRequest) (ApplyCel
 	return out, nil
 }
 
-// applyCell performs the cell write inside an open session.
-func (sess *writeSession) applyCell(ctx context.Context, req ApplyCellRequest, mode CellMode) (ApplyCellResult, error) {
-	field, known := sess.set.byID[req.FieldID]
-	if !known {
-		return ApplyCellResult{}, errValidation("field does not exist", []map[string]any{
-			fieldDiagnostic(req.FieldID, "field does not exist"),
-		})
+// cellAudit is the record.update entry a cell write appends. The collaboration
+// channel overwrites without a conflict, so the value it replaced has to stay
+// auditable (spec.md §8, ticket 10).
+func cellAudit(sess *writeSession, req ApplyCellRequest, mode CellMode) *writeAudit {
+	return &writeAudit{
+		Action: "record.update",
+		Before: func(res writeResult) any {
+			summary := map[string]any{
+				"table_id": sess.table.ID, "record_id": res.Record.ID,
+				"fields": []string{req.FieldID}, "version": res.OldVersion,
+			}
+			if mode == CellLWW {
+				summary["previous_value"] = res.Previous[req.FieldID]
+			}
+			return summary
+		},
+		After: func(res writeResult) any {
+			summary := map[string]any{
+				"table_id": sess.table.ID, "record_id": res.Record.ID,
+				"fields": []string{req.FieldID}, "version": res.Record.Version,
+			}
+			if mode == CellLWW {
+				summary["value"] = res.Changed[req.FieldID]
+			}
+			return summary
+		},
 	}
-	if field.System || sess.s.registry.IsServerAssigned(field.Type) {
-		return ApplyCellResult{}, errReadOnlyField([]string{req.FieldID})
-	}
-	if _, ok := sess.writable[req.FieldID]; !ok {
-		return ApplyCellResult{}, errFieldForbidden([]string{req.FieldID})
-	}
-	row, rowErr := recordForUpdate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, req.RecordID, false)
-	record, err := db.One("record", row, rowErr)
-	if err != nil {
-		return ApplyCellResult{}, err
-	}
-	if mode == CellStrict && record.Version != req.BaseVersion {
-		return ApplyCellResult{}, errVersionConflict(req.BaseVersion, record.Version, recordSummary(record))
-	}
-	normalized, err := sess.normalizer().normalize(ctx, sess.tx, sess.sub.TenantID,
-		map[string]any{req.FieldID: req.Value})
-	if err != nil {
-		return ApplyCellResult{}, err
-	}
-	if len(normalized.ReadOnly) > 0 {
-		return ApplyCellResult{}, errReadOnlyField(normalized.ReadOnly)
-	}
-	if len(normalized.Forbidden) > 0 {
-		return ApplyCellResult{}, errFieldForbidden(normalized.Forbidden)
-	}
-	if len(normalized.Diagnostics) > 0 {
-		return ApplyCellResult{}, errValidation("record is invalid", normalized.Diagnostics)
-	}
-	value := normalized.Values[req.FieldID]
-	if field.Required && isEmptyValue(value) {
-		return ApplyCellResult{}, errValidation("record is invalid", []map[string]any{
-			fieldDiagnostic(req.FieldID, "field is required"),
-		})
-	}
-	merged := make(map[string]any, len(record.Data)+1)
-	for key, existing := range record.Data {
-		merged[key] = existing
-	}
-	previous, had := merged[req.FieldID]
-	if !had {
-		previous = nil
-	}
-	// Rewriting the current value writes nothing new, so it is validated like an
-	// unchanged update is: not at all. A changed value is checked in the
-	// transaction and rejects the cell write on failure.
-	if !valuesEqual(sess.s.registry, field, previous, value) {
-		if err := sess.validateFieldValues(ctx, map[string]any{req.FieldID: value}); err != nil {
-			return ApplyCellResult{}, err
-		}
-		// A changed relation cell goes through the same edge maintenance as a
-		// record write: the collaboration channel is not a second write path.
-		derived, err := sess.maintainRelations(ctx, record.ID, map[string]any{req.FieldID: value})
-		if err != nil {
-			return ApplyCellResult{}, err
-		}
-		if next, ok := derived[req.FieldID]; ok {
-			value = next
-		}
-	}
-	if value == nil {
-		delete(merged, req.FieldID)
-	} else {
-		merged[req.FieldID] = value
-	}
-	if !sess.matchesRow(merged) {
-		return ApplyCellResult{}, errRowForbidden()
-	}
-	if err := sess.applyUnique(ctx, record.ID, map[string]any{req.FieldID: value}); err != nil {
-		return ApplyCellResult{}, err
-	}
-	oldVersion := record.Version
-	record.Version = oldVersion + 1
-	record.Data = merged
-	record.UpdatedAt = sess.now
-	actor := sess.sub.UserID
-	record.UpdatedBy = &actor
-	sess.injectUpdateValues(record.Data)
-	if err := updateRecordRow(ctx, sess.tx, record); err != nil {
-		return ApplyCellResult{}, err
-	}
-	// The collaboration channel is not a second write path: the rendered text a
-	// CRDT merge writes into records.data reaches the search index here, and the
-	// index never reads text_crdt (spec D5.5).
-	if err := sess.maintainSearchIndex(ctx, record); err != nil {
-		return ApplyCellResult{}, err
-	}
-	overwritten := mode == CellLWW && req.BaseVersion != oldVersion &&
-		!valuesEqual(sess.s.registry, field, previous, value)
-	sess.addOp(Operation{
-		RecordID: record.ID, FieldID: req.FieldID, BaseVersion: oldVersion, ResultVersion: record.Version,
-		Kind: OpCellWrite, Before: previous, After: value,
-		ClientOpID: req.ClientOpID, Overwritten: overwritten,
-	})
-	beforeSummary := map[string]any{
-		"table_id": sess.table.ID, "record_id": record.ID, "fields": []string{req.FieldID}, "version": oldVersion,
-	}
-	afterSummary := map[string]any{
-		"table_id": sess.table.ID, "record_id": record.ID, "fields": []string{req.FieldID}, "version": record.Version,
-	}
-	if mode == CellLWW {
-		// The collaboration channel overwrites without a conflict, so the value
-		// it replaced must stay auditable (spec.md §8, ticket 10).
-		beforeSummary["previous_value"] = previous
-		afterSummary["value"] = value
-	}
-	sess.addAudit("record.update", beforeSummary, afterSummary, record.ID)
-	return ApplyCellResult{
-		TableID: sess.table.ID, RecordID: record.ID, FieldID: req.FieldID,
-		Value: value, PreviousValue: previous, Overwritten: overwritten,
-		BaseVersion: req.BaseVersion, Version: record.Version,
-	}, nil
 }
 
 // FieldValueAtVersion restores the value of one field at one record version

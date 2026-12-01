@@ -57,6 +57,24 @@
 
 审计写入失败会回滚整个业务事务（沿用 05/06 规则）。
 
+### 一个写入函数，四种 mode（M2-08 收敛）
+
+创建、更新、逐单元格写入与恢复是**同一个函数** `writeSession.apply` 的四种 mode。它们共用同一批步骤，
+顺序固定：单元格幂等（事务内）→ 目标记录与版本 → 归一化与必填 → 变更集合 → 数据库字段值 → 关系派生 →
+行谓词 → 唯一值 → 行写入与派生索引 → 每个变更单元格一条 `operations` 与一条审计。mode 只决定五件事：
+
+| mode | 版本检查 | 行谓词求值点 | 落 `operations` | 写审计 | 只算 diff |
+|---|---|---|---|---|---|
+| `ModeStrict`（创建） | 无 | 关系派生之后 | 是 | 是（批量写由调用方汇总） | 否 |
+| `ModeLWW`（更新 / 逐单元格） | 乐观锁；单元格 lww 只报告覆盖 | 关系派生之后 | 是 | 是 | 否 |
+| `ModeReplay`（恢复） | 无（由目标点与历史完整性决定） | 关系派生之后 | 是（`suppressed`） | 是（`history.restore`） | 否 |
+| `ModePreview`（干跑） | 无 | 关系派生之后 | 否 | 否 | 是 |
+
+调用方只需要知道「我是哪种写入」：它不再需要知道这个入口会不会写 `operations`、行谓词在关系派生
+之前还是之后、干跑和真写差在哪。`writeRecord` 返回的结果里带新的 version、真正变了的字段以及它们原来的值，
+干跑报的就是真写会做的那份 diff（批量干跑 `BulkValidate` 因此与真实写入同一判定，含 `limit.record_count`）。
+删除与「撤销删除」是记录生命周期转换，不是单元格写入，留在 `deleteOne` / `restoreOne`。
+
 ## 序号与自动编号
 
 - `tables.seq` 与 `operations.seq` 单调递增，事务内一次分配，不逐条更新同一行。
@@ -223,6 +241,10 @@ type FieldValueCheck interface {
 5. 不可恢复的字段**跳过并进 `warnings`**（`{code, record_id?, field_id, message}`）：
    `field.deleted`（字段已删除）、`field.readonly`（服务端维护字段）、`field.forbidden`（调用者不可写）、
    `field.required`（目标为空但字段必填）、`field.invalid`（历史值对当前字段定义不合法，例如改过类型或收紧上限）。
+6. **历史不完整的记录整条跳过**（`history.incomplete`）：`operations` 只保留 `history.retention_days`（默认 180 天），
+   清理任务按天删除过期行，所以重放前要逐条检查「该记录最早一条仍保留的 `cell_write` 是否还在窗口内」。
+   不完整时该记录**不写任何单元格**并进 `warnings`——「没有保留的写入」不等于「目标值为空」，否则一次合法请求
+   就会把 180 天没被写过的记录清空。目标点在窗口内只说明请求合法，不说明每条记录都答得出来。
 
 **保留窗口**：目标早于 `history.retention_days` 或早于最早保留的 `seq` → 422
 `validation.history_unavailable`，`details` 复用 04 的 `earliest_restorable_at`/`earliest_restorable_seq`/
@@ -268,3 +290,6 @@ type FieldValueCheck interface {
 - 批量审计按记录逐条写入（1000 条批量 = 1000 行审计），与“任何已提交写入都必须同时有操作与审计”一致。
 - 恢复记录不重新校验 `limit.record_count`（工单未要求；06 的恢复路径会校验）。
 - 广播标记在提交后的独立语句里完成；若该语句失败只记日志，操作停留在 `pending`，由管理端发现。
+- 干跑（`ModePreview`，`BulkValidate` / `POST .../records:validate`）不派生关系值、也不分配自动编号：行谓词在干跑里
+  读提交值、在真写里读派生值；谓词读自动编号时干跑按「尚未分配」处理。
+- 删除与撤销删除（`deleteOne` / `restoreOne`）不是单元格写入，不经过 `writeRecord` 的四种 mode。
