@@ -36,6 +36,12 @@ const (
 	KeyRateTenant        = "limit.rate_tenant"
 	KeyRateUser          = "limit.rate_user"
 
+	// KeyMentionsPerComment caps how many principals one comment may name. A
+	// group mention is charged one slot per member it expands to, so the cap
+	// bounds the identity and record reads a single @ can trigger instead of
+	// the size of the submitted array alone (ticket 19).
+	KeyMentionsPerComment = "limit.mentions_per_comment"
+
 	KeyMessageBytes         = "collab.message_bytes"
 	KeyInboundPerSecond     = "collab.inbound_per_second"
 	KeyQueueMessages        = "collab.queue_messages"
@@ -147,6 +153,11 @@ func NewRegistry() *Registry {
 		limit(KeyRetentionHours, 168, 8_760),
 		limit(KeyImportFileBytes, 50*1024*1024, 1024*1024*1024),
 		limit(KeyImportRows, 100_000, 1_000_000),
+		// The mention cap is deliberately far below the generic batch size: one
+		// mention costs an identity read plus a full record read per expanded
+		// principal, so a batch-sized cap would still allow a thousand of them
+		// (ticket 19).
+		limit(KeyMentionsPerComment, 50, 1_000),
 		count(KeyJobsWorkers, jobs.DefaultWorkers, 1, 64, false),
 		count(KeyJobsTenantConcurrency, jobs.DefaultTenantConcurrency, 1, 64, false),
 		{Key: KeyAuditRetentionDays, Type: TypeInt, Default: int64(180), Min: 1, Max: 3_650},
