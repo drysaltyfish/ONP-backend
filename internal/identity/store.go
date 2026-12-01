@@ -549,13 +549,4 @@ func derefString(v *string) string {
 	return *v
 }
 
-// uniqueConstraint returns the PostgreSQL constraint name of a 23505 error.
-func uniqueConstraint(err error) (string, bool) {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return pgErr.ConstraintName, true
-	}
-	return "", false
-}
-
 func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }

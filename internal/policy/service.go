@@ -186,7 +186,7 @@ func (s *Service) SeedSystemRoles(ctx context.Context, tx pgx.Tx, tenantID, appI
 			UpdatedAt:   now,
 		}
 		if err := s.store.CreateRole(ctx, tx, role); err != nil {
-			if constraint, ok := uniqueConstraint(err); ok && constraint == "roles_app_name_key" {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
 				return nil, errRoleNameConflict()
 			}
 			return nil, errs.Internal(err)
@@ -294,7 +294,7 @@ func (s *Service) CreateRole(ctx context.Context, appID string, in RoleInput) (R
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := s.store.CreateRole(ctx, tx, role); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "roles_app_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
 			return Role{}, errRoleNameConflict()
 		}
 		return Role{}, errs.Internal(err)
@@ -401,7 +401,7 @@ func (s *Service) UpdateRole(ctx context.Context, appID, roleID string, patch Ro
 	}
 	role.UpdatedAt = s.clock.Now()
 	if err := s.store.UpdateRole(ctx, tx, role); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "roles_app_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "roles_app_name_key" {
 			return Role{}, errRoleNameConflict()
 		}
 		return Role{}, errs.Internal(err)

@@ -54,7 +54,7 @@ func (s *Service) CreateApp(ctx context.Context, in AppInput) (App, error) {
 		return App{}, err
 	}
 	if err := insertApp(ctx, tx, app); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "apps_tenant_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "apps_tenant_name_key" {
 			return App{}, errAppNameConflict()
 		}
 		return App{}, errs.Internal(err)
@@ -240,7 +240,7 @@ func (s *Service) UpdateApp(ctx context.Context, appID string, patch AppPatch) (
 	}
 	locked.UpdatedAt = s.now()
 	if err := updateApp(ctx, tx, locked); err != nil {
-		if constraint, ok := uniqueConstraint(err); ok && constraint == "apps_tenant_name_key" {
+		if constraint, ok := db.UniqueViolation(err); ok && constraint == "apps_tenant_name_key" {
 			return App{}, errAppNameConflict()
 		}
 		return App{}, errs.Internal(err)
