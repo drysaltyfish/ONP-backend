@@ -108,9 +108,9 @@ type Deps struct {
 	// directory. Empty falls back to jobs.ArtifactDir(Dir).
 	Dir string
 	// Registry is the field type registry. It is required: the header mapping
-	// and the cell encoding read the same declarations the write path
-	// normalizes with (ticket 06). The encoder files of ticket 05 are still
-	// reading the process registry; this field is their phase 2 input.
+	// (which types the server maintains) and the write path normalize with the
+	// same declarations, so an export/import can never disagree with the record
+	// service about a field type (ticket 06).
 	Registry *fieldtype.Registry
 }
 
