@@ -1,13 +1,20 @@
 // Package collab owns the realtime collaboration channel: the WebSocket
 // handshake, the in-process per-table subscriber hub with ordered broadcast,
-// the cell-write arbitration that reuses records.ApplyCell (last-write-wins and
-// paragraph-level text merge), presence/cursor transients, and the catch-up
-// ("resume") and snapshot downgrade paths.
+// the cell-write arbitration that reuses records.ApplyCell (last-write-wins,
+// character-level CRDT text, and the paragraph merge it degrades to),
+// presence/cursor transients, and the catch-up ("resume") and snapshot
+// downgrade paths.
 //
-// It deliberately contains no SQL write path: every write goes through
-// records.ApplyCell, every read through the record read scope and the query
-// snapshot entry. See .scratch/m1-core/issues/10-realtime-collaboration.md,
-// spec.md §8 and docs/api/collab-protocol.md.
+// It deliberately contains no second record write path: every record write goes
+// through records.ApplyCell, every read through the record read scope and the
+// query snapshot entry. The one thing it owns itself is the CRDT fact store of
+// text cells (text_crdt and text_crdt_updates), because those tables are the
+// source of truth the rendered value of records.data is derived from, and
+// nothing outside this package may write them (spec D5.3, D5.5).
+//
+// See .scratch/m1-core/issues/10-realtime-collaboration.md, spec.md §8,
+// .scratch/m2-presentation/issues/05-crdt-text.md, docs/crdt.md and
+// docs/api/collab-protocol.md.
 package collab
 
 import (
@@ -29,6 +36,11 @@ const (
 	FramePresence         = "presence"
 	FrameCursor           = "cursor"
 	FrameResume           = "resume"
+	// FrameTextState asks for the part of one text document this peer is missing
+	// (spec D5.1). The answer is FrameTextUpdate or FrameTextSnapshot.
+	FrameTextState    = "text_state"
+	FrameTextUpdate   = "text_update"
+	FrameTextSnapshot = "text_snapshot"
 )
 
 // Error codes carried by an error frame. They mirror the REST codes of the
