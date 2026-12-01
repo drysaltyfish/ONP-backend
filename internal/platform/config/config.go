@@ -22,6 +22,10 @@ type Config struct {
 	BootstrapEmail    string
 	BootstrapPassword string
 	MaxBodyBytes      int64
+	// ArtifactDir is the root of the job artifact store. It is the only
+	// environment value a background worker needs, and it defaults to the
+	// documented ./data/artifacts.
+	ArtifactDir string
 }
 
 // Load reads and validates environment configuration.
@@ -37,6 +41,7 @@ func Load() (Config, error) {
 		BootstrapEmail:    os.Getenv("BOOTSTRAP_ADMIN_EMAIL"),
 		BootstrapPassword: os.Getenv("BOOTSTRAP_ADMIN_PASSWORD"),
 		MaxBodyBytes:      1 << 20,
+		ArtifactDir:       env("ARTIFACT_DIR", "./data/artifacts"),
 	}
 	if v := os.Getenv("REQUEST_TIMEOUT_SECONDS"); v != "" {
 		n, err := strconv.Atoi(v)

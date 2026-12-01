@@ -172,6 +172,14 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "view.create", ResourceType: "view", Fields: []string{"table_id", "name", "type"}},
 		ActionSpec{Name: "view.update", ResourceType: "view", Fields: []string{"table_id", "name"}},
 		ActionSpec{Name: "view.delete", ResourceType: "view", Fields: []string{"table_id", "name"}},
+		// The job framework writes its events from background workers and the
+		// maintenance sweep, which have no request context, so every job action
+		// accepts a tenantless event.
+		ActionSpec{Name: "job.submit", ResourceType: "job", AllowSystem: true, Fields: []string{"type", "max_attempts", "retry_of", "attempt"}},
+		ActionSpec{Name: "job.succeed", ResourceType: "job", AllowSystem: true, Fields: []string{"type", "status", "attempt", "error"}},
+		ActionSpec{Name: "job.fail", ResourceType: "job", AllowSystem: true, Fields: []string{"type", "status", "attempt", "error"}},
+		ActionSpec{Name: "job.cancel", ResourceType: "job", AllowSystem: true, Fields: []string{"type", "status", "attempt", "reason"}},
+		ActionSpec{Name: "artifact.expire", ResourceType: "artifact", AllowSystem: true, Fields: []string{"job_id", "byte_size"}},
 		ActionSpec{Name: "audit.export", ResourceType: "audit", AllowSystem: true, Fields: []string{"filters", "rows", "bytes"}},
 		ActionSpec{Name: "audit.purge", ResourceType: "audit", AllowSystem: true, Fields: []string{"retention_days", "deleted", "batches"}},
 	)
