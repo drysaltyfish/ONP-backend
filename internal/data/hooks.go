@@ -125,8 +125,12 @@ func (s *Service) attachPeerField(ctx context.Context, tx pgx.Tx, tenantID strin
 	if peer == nil {
 		return source, nil
 	}
-	row, rowErr := tableByID(ctx, tx, tenantID, peer.TableID, false)
-	target, err := db.One("table", row, rowErr)
+	// The peer field is a schema change on the target table, so it takes the same
+	// first step as every other schema change: lock that table. Without it, two
+	// concurrent mirrors read the same max(position) and allocate the same
+	// position (fields has no unique constraint on it), which silently makes the
+	// display order non-deterministic.
+	target, err := s.LockTable(ctx, tx, tenantID, peer.TableID)
 	if err != nil {
 		return Field{}, err
 	}
