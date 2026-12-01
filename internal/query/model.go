@@ -117,9 +117,17 @@ func (s *Service) decorate(ctx context.Context, table data.Table, fields []data.
 // Request is one read request. Fields is the strict caller selection: an
 // unsupported or unreadable field is a 403. Mask is the lenient visible-field
 // restriction views (09) pass: it can only narrow what the caller may read.
+// GroupOrder is the group dimension list of a grouped view read (ticket 06): it
+// is derived on the server from a validated view configuration and never comes
+// from a request body.
 type Request struct {
 	Filter map[string]any
 	Sort   []SortKey
+	// GroupOrder orders the rows by the stored value of each group dimension
+	// first, using the expression the aggregate buckets are ordered by, so a
+	// flat page and its group summary walk the keys in the same order. It is
+	// offset-only: a grouped read refuses a cursor.
+	GroupOrder []string
 	// Limit is the requested page size; zero means the default of 100.
 	Limit  int
 	Offset *int

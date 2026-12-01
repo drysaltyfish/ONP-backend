@@ -82,9 +82,10 @@ func TestDefaultViewIsCreatedWithEveryTable(t *testing.T) {
 	}
 }
 
-// TestUnsupportedViewShapesAreRejected pins the 422 semantics of M1: only grid
-// views with public or personal visibility are accepted, and an unsupported
-// configuration section is refused instead of being stored silently.
+// TestUnsupportedViewShapesAreRejected pins the 422 semantics that remain after
+// M2 widened the type whitelist: a type outside it and the restricted
+// visibility are refused, an unknown configuration section is refused instead
+// of being stored silently, and the form and sharing endpoints stay unmounted.
 func TestUnsupportedViewShapesAreRejected(t *testing.T) {
 	h := newHarness(t)
 	tnt := h.tenant()
@@ -96,13 +97,9 @@ func TestUnsupportedViewShapesAreRejected(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		{"kanban", map[string]any{"name": "看板", "type": "kanban"}, "validation.view_type_unsupported"},
-		{"calendar", map[string]any{"name": "日历", "type": "calendar"}, "validation.view_type_unsupported"},
-		{"gantt", map[string]any{"name": "甘特", "type": "gantt"}, "validation.view_type_unsupported"},
-		{"form", map[string]any{"name": "表单", "type": "form"}, "validation.view_type_unsupported"},
+		{"gallery", map[string]any{"name": "画册", "type": "gallery"}, "validation.view_type_unsupported"},
 		{"restricted", map[string]any{"name": "受限", "type": "grid", "visibility": "restricted"}, "validation.view_visibility_unsupported"},
-		{"group", map[string]any{"name": "分组", "type": "grid", "config": map[string]any{"group": []any{"a"}}}, "validation.view_config_unsupported"},
-		{"form-config", map[string]any{"name": "表单配置", "type": "grid", "config": map[string]any{"form": map[string]any{"enabled": true}}}, "validation.view_config_unsupported"},
+		{"unknown-section", map[string]any{"name": "未知小节", "type": "grid", "config": map[string]any{"colours": true}}, "validation.invalid"},
 	}
 	for _, c := range cases {
 		res := h.createView(tableID, tenant, owner, c.body)

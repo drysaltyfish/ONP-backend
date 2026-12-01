@@ -24,11 +24,14 @@ func quoteLiteral(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
-// ensureFieldIndex drops and recreates the expression index of a field
-// according to its type. The index is an optimization: queries stay correct
-// without it, and types with IndexNone get no index at all.
+// ensureFieldIndex drops and recreates the expression indexes of a field
+// according to its type. The indexes are an optimization: queries stay correct
+// without them, and types with IndexNone get no index at all.
 func ensureFieldIndex(ctx context.Context, q db.Querier, field Field) error {
 	if err := dropFieldIndex(ctx, q, field.TableID, field.ID); err != nil {
+		return err
+	}
+	if err := ensureGroupIndex(ctx, q, field); err != nil {
 		return err
 	}
 	name := indexName(field.TableID, field.ID)
@@ -53,9 +56,51 @@ func ensureFieldIndex(ctx context.Context, q db.Querier, field Field) error {
 	return err
 }
 
-// dropFieldIndex removes the expression index of a field if it exists.
+// dropFieldIndex removes both expression indexes of a field if they exist: the
+// per-type index of the filter/sort path and the aggregate group index.
 func dropFieldIndex(ctx context.Context, q db.Querier, tableID, fieldID string) error {
-	_, err := q.Exec(ctx, "DROP INDEX IF EXISTS \""+indexName(tableID, fieldID)+"\"")
+	if _, err := q.Exec(ctx, "DROP INDEX IF EXISTS \""+indexName(tableID, fieldID)+"\""); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, "DROP INDEX IF EXISTS \""+groupIndexName(tableID, fieldID)+"\"")
+	return err
+}
+
+// groupIndexPrefix prefixes the aggregate group index of a field. Migration 0012
+// creates the same index for the fields that existed then; this lifecycle keeps
+// the set complete for the fields added, converted or restored afterwards, so a
+// grouped view read (ticket 06) and an aggregate group dimension (ticket 03)
+// always find the same index.
+const groupIndexPrefix = "gidx_"
+
+func groupIndexName(tableID, fieldID string) string {
+	return groupIndexPrefix + strings.ToLower(tableID) + "_" + strings.ToLower(fieldID)
+}
+
+// groupIndexed reports whether a field type belongs to the group index set. The
+// list is migration 0012's, on purpose: text is absent because a text cell may
+// hold 100,000 characters, which no btree entry can store, and the multi-value
+// types already carry the GIN index their membership filters use.
+func groupIndexed(t fieldtype.Type) bool {
+	switch t {
+	case fieldtype.SingleSelect, fieldtype.Date, fieldtype.Checkbox, fieldtype.User,
+		fieldtype.Link, fieldtype.DuplexLink:
+		return true
+	default:
+		return false
+	}
+}
+
+// ensureGroupIndex creates the aggregate group index of a field when its type is
+// in the group index set. The DDL is the migration's: a btree on the whole JSON
+// value, led by the table and partial on the active rows, so a grouped scan of
+// one table can read the keys in order instead of sorting them.
+func ensureGroupIndex(ctx context.Context, q db.Querier, field Field) error {
+	if !groupIndexed(field.Type) {
+		return nil
+	}
+	_, err := q.Exec(ctx, "CREATE INDEX IF NOT EXISTS \""+groupIndexName(field.TableID, field.ID)+
+		"\" ON records (table_id, (data->"+quoteLiteral(field.ID)+")) WHERE deleted_at IS NULL")
 	return err
 }
 
