@@ -96,9 +96,8 @@ cmd/onp/main.go
 | `internal/notifications` | 通知收件箱与已读 | 只投递给对目标有读权限的主体 |
 | `internal/io` | CSV/JSON/xlsx 导入导出、干跑报告、任务适配 | 导入整次单事务；导出走视图 mask 与行谓词 |
 | `internal/search` | 分词、索引、模型自检与重建 | 索引只从渲染文本派生；模型不一致 409 |
-| `internal/link` | 关联字段、双向关联镜像、查找引用、边修复 | 边表是事实源；jsonb 关联值是派生 |
+| `internal/link` | 关联字段（单向/双向）、双向镜像、查找引用、边表修复 | 边表是关系事实源；jsonb 关联值是它的派生快照；lookup 只一跳、只读 |
 | `internal/audit` | 审计写入、告警聚合与持久化 | 审计与业务同事务；action 注册表 + `AllowSystem` |
-| `internal/link` | 关联字段（单向/双向）、查找引用、边表修复 | 边表是关系事实源；lookup 只一跳、只读 |
 | `internal/fieldtype` | 字段类型、校验、转换 | 类型白名单；精确小数（UseNumber） |
 | `internal/platform/jobs` | 任务状态机、租约、worker 池、产物存储与过期 | 任务状态不代替业务事实；产物路径只由服务端 ID 组成 |
 | `internal/platform/*` | httpx、db、errs、pagination、events、idempotency、config、server 等 | 每个能力只有一个入口，见 [docs/agents/](docs/agents/) |
