@@ -2,10 +2,6 @@ package query
 
 import (
 	"strings"
-	"time"
-
-	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/fieldtype"
 )
 
 // quoteField renders one field ID as a quoted JSON path literal. Field IDs are
@@ -26,18 +22,4 @@ func emptySQL(quoted string) string {
 		" OR (" + path + ") = 'null'::jsonb" +
 		" OR (jsonb_typeof(" + path + ") = 'string' AND (" + text + ") = '')" +
 		" OR (jsonb_typeof(" + path + ") = 'array' AND jsonb_array_length(" + path + ") = 0))"
-}
-
-// fieldTypeIsDateTime reports whether a date field stores a date-time.
-func fieldTypeIsDateTime(field data.Field) bool {
-	if field.Type == fieldtype.CreatedTime || field.Type == fieldtype.UpdatedTime {
-		return true
-	}
-	format, _ := field.Property["format"].(string)
-	return format == "datetime"
-}
-
-// timeParseDate validates a date-only value.
-func timeParseDate(value string) (time.Time, error) {
-	return time.Parse(fieldtype.DateLayout, value)
 }

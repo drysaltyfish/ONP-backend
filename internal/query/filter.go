@@ -51,15 +51,6 @@ func newCatalog(fields []data.Field, registry *fieldtype.Registry) *catalog {
 	return c
 }
 
-// ids lists the field IDs of the catalogue in table order.
-func (c *catalog) ids() []string {
-	out := make([]string, 0, len(c.list))
-	for _, field := range c.list {
-		out = append(out, field.ID)
-	}
-	return out
-}
-
 // restrict replaces the readable set with the effective readable fields of the
 // caller's authorization description.
 func (c *catalog) restrict(readable []string) {

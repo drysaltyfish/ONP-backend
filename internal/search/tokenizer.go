@@ -129,14 +129,6 @@ func (t *Tokenizer) Model() string {
 	return t.model
 }
 
-// dictionaryHash is the short hash of the business dictionary in use.
-func (t *Tokenizer) dictionaryHash() string {
-	if t == nil {
-		return ""
-	}
-	return t.dict
-}
-
 // Tokens segments one cell value into the index token space. Tokens are
 // de-duplicated, keep their first-seen order and never carry punctuation: the
 // storage form is these tokens joined with spaces (spec D7.2).

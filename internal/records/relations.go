@@ -51,14 +51,3 @@ func (sess *writeSession) maintainRelations(ctx context.Context, recordID string
 	}
 	return sess.relations.Apply(ctx, sess.tx, sess.table, recordID, sess.now, values)
 }
-
-// applyDerived replaces the values of the derived relation fields in target.
-func applyDerived(target, derived map[string]any) {
-	for fieldID, value := range derived {
-		if value == nil {
-			delete(target, fieldID)
-			continue
-		}
-		target[fieldID] = value
-	}
-}
