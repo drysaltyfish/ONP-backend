@@ -144,7 +144,8 @@ func TestTokenBucketBurstIsTwiceTheRate(t *testing.T) {
 		t.Fatalf("burst is larger than twice the rate")
 	}
 	now = now.Add(time.Second)
-	if !bucket.allow() || !bucket.allow() {
+	first, second := bucket.allow(), bucket.allow()
+	if !first || !second {
 		t.Fatalf("bucket did not refill")
 	}
 	if bucket.allow() {

@@ -269,12 +269,6 @@ func (r apiResponse) code() string {
 	return code
 }
 
-func (r apiResponse) details() map[string]any {
-	envelope, _ := r.body["error"].(map[string]any)
-	details, _ := envelope["details"].(map[string]any)
-	return details
-}
-
 func (r apiResponse) items() []any {
 	value, _ := r.body["items"].([]any)
 	return value

@@ -101,14 +101,6 @@ func maxFieldPosition(ctx context.Context, q db.Querier, tableID string) (int, e
 	return position, err
 }
 
-// countUserFields counts the active client-writable fields, the unit of the
-// limit.field_count key.
-func countUserFields(ctx context.Context, q db.Querier, tableID string) (int64, error) {
-	var total int64
-	err := q.QueryRow(ctx, "SELECT count(*) FROM fields WHERE table_id=$1 AND deleted_at IS NULL AND NOT system", tableID).Scan(&total)
-	return total, err
-}
-
 func deleteFieldRow(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) error {
 	_, err := q.Exec(ctx, "DELETE FROM fields WHERE id=$1 AND table_id=$2 AND tenant_id=$3", fieldID, tableID, tenantID)
 	return err
@@ -119,14 +111,6 @@ func updateFieldPositions(ctx context.Context, q db.Querier, tableID string, ids
 		FROM (SELECT id, row_number() OVER () AS ord FROM unnest($2::text[]) AS id) AS ordered
 		WHERE fields.id = ordered.id AND fields.table_id=$1`, tableID, ids)
 	return err
-}
-
-// fieldExists reports whether the field belongs to the table and is active.
-func fieldExists(ctx context.Context, q db.Querier, tenantID, tableID, fieldID string) (bool, error) {
-	var exists bool
-	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM fields WHERE id=$1 AND table_id=$2 AND tenant_id=$3 AND deleted_at IS NULL)",
-		fieldID, tableID, tenantID).Scan(&exists)
-	return exists, err
 }
 
 // --- deleted field archive ---
@@ -190,9 +174,4 @@ func deleteExpiredFieldArchives(ctx context.Context, q db.Querier, cutoff time.T
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
-}
-
-func deleteFieldArchiveForField(ctx context.Context, q db.Querier, tableID, fieldID string) error {
-	_, err := q.Exec(ctx, "DELETE FROM deleted_fields WHERE table_id=$1 AND field_id=$2", tableID, fieldID)
-	return err
 }

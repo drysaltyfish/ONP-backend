@@ -43,11 +43,11 @@ func TestBulkTxErrorNamesTheTransientFailures(t *testing.T) {
 // already understands out of the transient mapping.
 func TestBulkTxErrorKeepsTypedAndCancelledErrors(t *testing.T) {
 	typed := errs.Conflict("record.version_conflict", "the record version does not match")
-	if got := bulkTxError(context.Background(), typed); got != typed {
+	if got := bulkTxError(context.Background(), typed); !errors.Is(got, typed) {
 		t.Fatalf("a typed error was rewritten: %v", got)
 	}
 	plain := errors.New("connection reset")
-	if got := bulkTxError(context.Background(), plain); got != plain {
+	if got := bulkTxError(context.Background(), plain); !errors.Is(got, plain) {
 		t.Fatalf("an untyped error was rewritten: %v", got)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

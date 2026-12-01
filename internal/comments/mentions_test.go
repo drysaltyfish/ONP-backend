@@ -336,7 +336,3 @@ func (h *harness) listNotifications(tenantID, userID, query string) apiResponse 
 	}
 	return h.do(http.MethodGet, path, tenantID, userID, nil)
 }
-
-func (h *harness) markNotificationsRead(tenantID, userID string, body map[string]any) apiResponse {
-	return h.do(http.MethodPost, "/v1/notifications:read", tenantID, userID, body)
-}

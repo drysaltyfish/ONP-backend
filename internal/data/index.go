@@ -104,11 +104,3 @@ func ensureGroupIndex(ctx context.Context, q db.Querier, field Field, spec field
 		"\" ON records (table_id, (data->"+quoteLiteral(field.ID)+")) WHERE deleted_at IS NULL")
 	return err
 }
-
-// indexExists reports whether the expression index of a field exists.
-func indexExists(ctx context.Context, q db.Querier, tableID, fieldID string) (bool, error) {
-	var exists bool
-	err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname=$1)",
-		indexName(tableID, fieldID)).Scan(&exists)
-	return exists, err
-}

@@ -190,11 +190,6 @@ func (h *harness) addField(tenantID, userID, tableID string, in data.FieldInput)
 	return field
 }
 
-func (h *harness) tryAddField(tenantID, userID, tableID string, in data.FieldInput) (data.Field, error) {
-	h.t.Helper()
-	return h.Runtime.Data.CreateField(h.ctx(tenantID, userID), tableID, in)
-}
-
 // addLinkField creates a link field pointing at targetTableID.
 func (h *harness) addLinkField(tenantID, userID, tableID, name, targetTableID string) data.Field {
 	h.t.Helper()

@@ -103,33 +103,6 @@ func tableResource(table Table) policy.Resource {
 	}
 }
 
-func (s *Service) authorize(ctx context.Context, res policy.Resource, perm policy.Permission) (policy.Subject, error) {
-	return s.policy.Authorize(ctx, res, perm)
-}
-
-// authorizeAny allows the operation when any of the permissions is granted,
-// which is how the ticket expresses "table:create or table:manage".
-func (s *Service) authorizeAny(ctx context.Context, res policy.Resource, perms ...policy.Permission) (policy.Subject, error) {
-	sub, err := s.policy.SubjectFrom(ctx)
-	if err != nil {
-		return policy.Subject{}, err
-	}
-	var denial policy.Decision
-	for _, perm := range perms {
-		decision, err := s.policy.Decide(ctx, sub, res, perm)
-		if err != nil {
-			return policy.Subject{}, err
-		}
-		if decision.Allowed {
-			return sub, nil
-		}
-		if denial.Code == "" {
-			denial = decision
-		}
-	}
-	return policy.Subject{}, policy.ErrorFor(denial)
-}
-
 // --- validation helpers ---
 
 func normalizeName(raw string) (string, error) {
