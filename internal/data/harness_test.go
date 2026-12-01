@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -48,10 +49,21 @@ type harness struct {
 	events []string
 }
 
-func newHarness(t testing.TB) *harness {
+func newHarness(t testing.TB) *harness { return newHarnessWith(t, testutil.StackOptions{}) }
+
+// newHarnessWithLog is the same stack with a log sink the test can read. The
+// logger is a construct-time seam of the shared Stack (app.Build hands one
+// logger to every slice), so a test that asserts on production log records does
+// not rebuild a slice on its own — data_test keeps zero constructor sites.
+func newHarnessWithLog(t testing.TB, log *slog.Logger) *harness {
+	return newHarnessWith(t, testutil.StackOptions{Log: log})
+}
+
+func newHarnessWith(t testing.TB, options testutil.StackOptions) *harness {
 	t.Helper()
 	clk := &clock.Fixed{T: time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)}
-	stack := testutil.NewStackWith(t, testutil.StackOptions{Clock: clk})
+	options.Clock = clk
+	stack := testutil.NewStackWith(t, options)
 	h := &harness{
 		t: t, pool: stack.Pool, clock: clk,
 		svc: stack.Runtime.Data, policy: stack.Runtime.Policy,

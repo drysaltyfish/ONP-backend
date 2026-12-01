@@ -294,15 +294,6 @@ func (h *harness) decide(ctx context.Context, sub policy.Subject, res policy.Res
 	return d
 }
 
-func (h *harness) checkField(ctx context.Context, sub policy.Subject, res policy.Resource, fieldID string, mode policy.FieldMode) policy.Decision {
-	h.t.Helper()
-	d, err := h.Runtime.Policy.CheckField(ctx, sub, res, fieldID, mode)
-	if err != nil {
-		h.t.Fatalf("check field %s: %v", fieldID, err)
-	}
-	return d
-}
-
 func (h *harness) describe(ctx context.Context, sub policy.Subject, res policy.Resource, fields []string) policy.Description {
 	h.t.Helper()
 	d, err := h.Runtime.Policy.Describe(ctx, sub, res, fields)

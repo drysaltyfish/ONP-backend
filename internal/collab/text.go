@@ -6,6 +6,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/crdt"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -267,7 +268,7 @@ func (s *Service) applyText(ctx context.Context, req textRequest) (textResult, e
 	tenantID := reqctx.TenantID(ctx)
 	doc, err := s.loadTextDoc(ctx, tenantID, key, current)
 	if err != nil {
-		return textResult{}, errs.Internal(err)
+		return textResult{}, db.Classify(err)
 	}
 	defer doc.doc.Destroy()
 	if doc.reason == TextSnapshotMissing {

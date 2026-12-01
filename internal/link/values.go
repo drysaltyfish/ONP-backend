@@ -209,7 +209,7 @@ func (c *valueCheck) alive(ctx context.Context, q db.Querier, target string) (bo
 		c.active[target] = false
 		return false, nil
 	}
-	if _, err := db.One("table", tableDeleted, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return false, err
 	}
 	alive := tableDeleted == nil && appDeleted == nil
@@ -224,19 +224,19 @@ func (c *valueCheck) targetRows(ctx context.Context, q db.Querier, target string
 	rows, err := q.Query(ctx,
 		"SELECT id, data FROM records WHERE table_id=$1 AND tenant_id=$2 AND deleted_at IS NULL AND id = ANY($3)",
 		target, c.tenantID, ids)
-	if _, err := db.One("record", storedCell{}, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	cells, err := db.Collect(rows, scanStoredCell)
-	if _, err := db.One("record", cells, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return nil, err
 	}
 	out := make(map[string]map[string]any, len(ids))
 	for _, cell := range cells {
 		var cellData map[string]any
 		if err := json.Unmarshal(cell.raw, &cellData); err != nil {
-			return nil, errs.Internal(err)
+			return nil, errs.Codec(err)
 		}
 		out[cell.id] = cellData
 	}

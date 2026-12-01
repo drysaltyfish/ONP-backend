@@ -56,26 +56,16 @@ func seedConversionRows(t *testing.T, h *harness, tenantID, tableID, fieldID str
 // Before ticket 14 the implementation read the whole field into memory and the
 // heap assertion failed; the progress records did not exist at all.
 func TestTypeConversionStreamsBatchesWithinMemoryBudget(t *testing.T) {
-	h := newHarness(t)
+	// The log sink is a Stack construct-time seam, so the production service
+	// graph is the one under test; data_test rebuilds no slice for the assertion.
+	logs := &bytes.Buffer{}
+	h := newHarnessWithLog(t, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	tenantID := h.tenant("acme")
 	alice := h.user(tenantID, "alice")
 	_, tableID, _ := h.appTree(tenantID, alice, "Alpha")
 	created := h.createField(tableID, tenantID, alice, map[string]any{"name": "备注", "type": "text"})
 	fieldID := created.str("id")
 	seedConversionRows(t, h, tenantID, tableID, fieldID, streamingConversionRows)
-
-	// The conversion service is rebuilt on the assembled graph only to capture
-	// its progress log; the conversion implementation is the production one.
-	logs := &bytes.Buffer{}
-	// seam: 用例要一份带独立 logger 的 data 服务来断言分批进度，Stack 只给完整图
-	svc, err := data.New(data.Deps{
-		Pool: h.pool, Clock: h.clock, Policy: h.policy, Config: h.config,
-		Registry: h.svc.Registry(), Hooks: h.hooks,
-		Log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
-	})
-	if err != nil {
-		t.Fatalf("data service: %v", err)
-	}
 
 	// Aggressive collection makes a whole-table load stand out from the
 	// per-batch garbage; the budget itself is generous.
@@ -109,7 +99,7 @@ func TestTypeConversionStreamsBatchesWithinMemoryBudget(t *testing.T) {
 	}()
 	converted, err := func() (fieldtype.Type, error) {
 		target := fieldtype.SingleSelect
-		field, err := svc.UpdateField(h.as(tenantID, alice), tableID, fieldID, data.FieldPatch{Type: &target})
+		field, err := h.svc.UpdateField(h.as(tenantID, alice), tableID, fieldID, data.FieldPatch{Type: &target})
 		return field.Type, err
 	}()
 	close(stop)

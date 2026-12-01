@@ -405,7 +405,7 @@ func (sess *writeSession) replayRecord(ctx context.Context, recordID string, poi
 		return Record{}, nil, nil, err
 	}
 	if !sess.matchesRow(record.Data) {
-		return Record{}, nil, nil, errRowForbidden()
+		return Record{}, nil, nil, policy.RowForbidden()
 	}
 	replay, err := replayStates(ctx, sess.q, sess.table.ID, point, []string{recordID})
 	if err != nil {

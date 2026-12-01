@@ -266,7 +266,7 @@ func (s *Service) Rollback(ctx context.Context, actor Actor, scope, tenantID str
 		return nil, 0, err
 	}
 	if row.scope != scope || row.tenantID != tenantID {
-		return nil, 0, errNotFound("config version")
+		return nil, 0, errs.NotFound("config version")
 	}
 	target := make(map[string]any, len(row.snapshot))
 	for key, raw := range row.snapshot {
@@ -544,7 +544,7 @@ func (s *Service) featureKnown(name string) bool {
 
 func (s *Service) authorizeTenant(actor Actor, tenantID string) error {
 	if tenantID == "" {
-		return errNotFound("tenant")
+		return errs.NotFound("tenant")
 	}
 	if actor.IsPlatformAdmin() {
 		return nil
@@ -576,7 +576,7 @@ func (s *Service) tenantExists(ctx context.Context, tenantID string) error {
 		return err
 	}
 	if !exists {
-		return errNotFound("tenant")
+		return errs.NotFound("tenant")
 	}
 	return nil
 }

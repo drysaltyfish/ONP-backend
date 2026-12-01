@@ -209,9 +209,13 @@ func TestDescribeWithScopedRole(t *testing.T) {
 		t.Fatalf("effective table actions = %v", desc.Actions)
 	}
 
-	mustAllow(t, h.checkField(ctx, sub, res, fields["f1"], policy.FieldRead))
-	mustDeny(t, h.checkField(ctx, sub, res, fields["f2"], policy.FieldRead), policy.CodeFieldForbidden)
-	mustDeny(t, h.checkField(ctx, sub, res, fields["f2"], policy.FieldWrite), policy.CodeFieldForbidden)
+	fieldSets := h.describe(ctx, sub, res, []string{fields["f1"], fields["f2"]})
+	if !equalStrings(fieldSets.ReadableFields, []string{fields["f1"]}) {
+		t.Fatalf("readable = %v, want only the first field", fieldSets.ReadableFields)
+	}
+	if !equalStrings(fieldSets.WritableFields, []string{fields["f1"]}) {
+		t.Fatalf("writable = %v, want only the first field", fieldSets.WritableFields)
+	}
 }
 
 // A role without any grant leaves the visitor with an empty description: no

@@ -129,12 +129,11 @@ func listAudit(ctx context.Context, pool *pgxpool.Pool, codec pagination.Codec, 
 	}
 
 	// The count is a read of one row, so it classifies through db.One like every
-	// other single-row read: a database failure becomes internal.error here
-	// instead of reaching the caller as a raw driver error. A count query always
-	// returns one row, so the 404 branch of db.One is unreachable.
+	// A count is a value-free read: a database failure becomes internal.error
+	// here instead of reaching the caller as a raw driver error (ticket 10).
 	var total int
 	rowErr := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs "+where, args...).Scan(&total)
-	if _, err := db.One("audit", total, rowErr); err != nil {
+	if err := db.Classify(rowErr); err != nil {
 		return pagination.Page[Entry]{}, err
 	}
 	items, err := queryAudit(ctx, pool, where, args, limit, form.OffsetValue())
