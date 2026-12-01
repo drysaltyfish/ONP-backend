@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bitnp/onp-backend/internal/cellform"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -25,6 +26,21 @@ type column struct {
 	// Header is the file's header cell, exactly as it appears after the BOM.
 	Header string
 	Field  data.Field
+	// Cell is the position of this header in the file. It is not the position of
+	// the column in this list: a header the mapping skips (an unknown column, a
+	// server-maintained one, a repeated one) keeps the cells after it in their
+	// own column instead of shifting them left.
+	Cell int
+}
+
+// headerWarning is one conflict of the header row a derived mapping resolved
+// without refusing the file: the first column keeps the field and the dry run
+// reports what the mapping skipped.
+type headerWarning struct {
+	// Header is the file's header cell the conflict is about.
+	Header string
+	// Reason is the human-readable explanation for the report.
+	Reason string
 }
 
 // rowCell is one cell of a data row as the file states it. A CSV cell is text
@@ -51,6 +67,9 @@ type rowSource interface {
 	values(cells []rowCell) (map[string]any, *cellError)
 	// resolvedMapping is the header to field id binding of this source.
 	resolvedMapping() map[string]string
+	// warnings lists the header conflicts the mapping resolved without
+	// refusing the file; the dry run reports them.
+	warnings() []headerWarning
 	// count reads the remaining rows and stops as soon as limit is exceeded.
 	count(limit int64) (int64, error)
 	// close releases the staged file and whatever the reader opened.
@@ -77,6 +96,8 @@ type csvSource struct {
 	file    *os.File
 	reader  *csv.Reader
 	columns []column
+	// conflicts holds the header conflicts the mapping resolved.
+	conflicts []headerWarning
 	// width is the number of cells of the header row. Every data row must have
 	// exactly that many cells.
 	width int
@@ -118,12 +139,15 @@ func openCSVSource(path string, fields []data.Field, mapping map[string]string, 
 		file.Close()
 		return nil, errFileInvalid("the file has no readable header row")
 	}
-	columns, err := resolveMapping(header, fields, mapping, ignoreUnknown)
+	columns, conflicts, err := resolveMapping(header, fields, mapping, ignoreUnknown)
 	if err != nil {
 		file.Close()
 		return nil, err
 	}
-	return &csvSource{file: file, reader: reader, columns: columns, width: len(header)}, nil
+	return &csvSource{
+		file: file, reader: reader, columns: columns, conflicts: conflicts,
+		width: len(header),
+	}, nil
 }
 
 // close releases the staged file.
@@ -153,7 +177,7 @@ func (s *csvSource) next() ([]rowCell, bool, error) {
 // values converts one raw row into the field-id keyed values the write path
 // normalizes.
 func (s *csvSource) values(cells []rowCell) (map[string]any, *cellError) {
-	return rowValues(s.columns, cells, cellOptions{})
+	return rowValues(s.columns, cells, cellOptions{format: cellform.FormatCSV})
 }
 
 // resolvedMapping is the header to field id binding of this source. The job
@@ -161,6 +185,9 @@ func (s *csvSource) values(cells []rowCell) (map[string]any, *cellError) {
 func (s *csvSource) resolvedMapping() map[string]string {
 	return mappingOf(s.columns)
 }
+
+// warnings lists the header conflicts the mapping resolved.
+func (s *csvSource) warnings() []headerWarning { return s.conflicts }
 
 // at is the one-based ordinal of the last data row read.
 func (s *csvSource) at() int { return s.row }
@@ -201,6 +228,10 @@ func (s *csvSource) parseError(err error) error {
 type cellOptions struct {
 	// date1904 reports that the workbook uses the 1904 date system.
 	date1904 bool
+	// format is the wire format the file was written in. A CSV cell is text and
+	// an xlsx cell may be native, which is the one difference the cell module
+	// cannot see from the value alone.
+	format cellform.Format
 }
 
 // rowValues converts one raw row into the field-id keyed values the write path
@@ -208,11 +239,11 @@ type cellOptions struct {
 // member: it never clears anything and never satisfies a required field.
 func rowValues(columns []column, cells []rowCell, opts cellOptions) (map[string]any, *cellError) {
 	row := make(map[string]any, len(columns))
-	for index, col := range columns {
-		if index >= len(cells) {
+	for _, col := range columns {
+		if col.Cell >= len(cells) {
 			break
 		}
-		value, err := cellValue(col.Field, cells[index], opts)
+		value, err := cellValue(col.Field, cells[col.Cell], opts)
 		if err != nil {
 			return nil, &cellError{Column: col.Header, Reason: err.Error()}
 		}
@@ -234,63 +265,43 @@ func mappingOf(columns []column) map[string]string {
 }
 
 // cellValue converts one cell into the value the field type normalizes.
+//
+// The cell module decides what the file states (a text, a list, a checkbox); the
+// two facts only a workbook has stay here, because they are constraints of the
+// file format and not of the cell shape: a numeric cell is the stored decimal of
+// the number, and a date is a serial number of the workbook's date system.
 func cellValue(field data.Field, cell rowCell, opts cellOptions) (any, error) {
 	text := cell.Text
 	if text == "" {
 		return nil, nil
 	}
-	registry := fieldtype.Default()
-	switch registry.Kind(field.Type) {
-	case fieldtype.KindBool:
-		// strconv.ParseBool covers what a spreadsheet stores for a checkbox both
-		// raw (1/0) and formatted (true/false).
-		value, err := strconv.ParseBool(strings.TrimSpace(text))
-		if err != nil {
-			return nil, errors.New("must be true or false")
+	if cell.Number {
+		if date, ok := serialDate(field, text, opts); ok {
+			return cellform.FromWire(field, date, opts.format)
 		}
-		return value, nil
-	case fieldtype.KindDate:
-		return dateCellValue(field, cell, opts)
-	case fieldtype.KindDecimal, fieldtype.KindInteger:
-		// A number cell is handed over as the stored number, so a serial or an
-		// exponent never has to be guessed from a text cell.
-		if cell.Number {
-			if canonical, ok := canonicalNumberText(text); ok {
-				return canonical, nil
-			}
+		if canonical, ok := cellform.CanonicalNumber(text); ok {
+			return cellform.FromWire(field, json.Number(canonical), opts.format)
 		}
-		return text, nil
-	case fieldtype.KindOptionIDs, fieldtype.KindUserIDs, fieldtype.KindLinkIDs:
-		// A multi-value cell is a JSON array literal, which is what an export of
-		// the same field writes: ["opt_a","opt_b"].
-		var list []any
-		if err := json.Unmarshal([]byte(text), &list); err != nil {
-			return nil, errors.New("must be a JSON array of ids")
-		}
-		return list, nil
-	default:
-		return text, nil
 	}
+	return cellform.FromWire(field, strings.TrimSpace(text), opts.format)
 }
 
-// dateCellValue converts one date cell. A workbook stores a date as a serial
-// number, so a numeric cell becomes the canonical date or date-time the field
-// normalizes; a text cell is passed through and the field validator decides.
-func dateCellValue(field data.Field, cell rowCell, opts cellOptions) (any, error) {
-	text := strings.TrimSpace(cell.Text)
-	if cell.Number {
-		if serial, err := strconv.ParseFloat(text, 64); err == nil && serial >= 1 && serial < maxExcelSerial {
-			at, err := excelize.ExcelDateToTime(serial, opts.date1904)
-			if err != nil {
-				return nil, errors.New("must be a date in YYYY-MM-DD form")
-			}
-			if isDateTimeField(field) {
-				return at.UTC().Format(fieldtype.TimestampLayout), nil
-			}
-			return at.UTC().Format(fieldtype.DateLayout), nil
-		}
+// serialDate reads one workbook date cell: the serial number the sheet stores
+// becomes the instant it names, so a date is never guessed from a text cell that
+// happens to look like one.
+func serialDate(field data.Field, text string, opts cellOptions) (cellform.DateTime, bool) {
+	if !cellform.IsDateField(field.Type) {
+		return cellform.DateTime{}, false
 	}
-	return text, nil
+	serial, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	if err != nil || serial < 1 || serial >= maxExcelSerial {
+		return cellform.DateTime{}, false
+	}
+	at, err := excelize.ExcelDateToTime(serial, opts.date1904)
+	if err != nil {
+		return cellform.DateTime{}, false
+	}
+	return cellform.DateTime{At: at.UTC(), DateOnly: !isDateTimeField(field)}, true
 }
 
 // isDateTimeField reports whether a date field stores a date-time rather than a
@@ -309,7 +320,8 @@ func isDateTimeField(field data.Field) bool {
 //
 // The result is the column order of the file; the write path only ever sees
 // field ids, so a header can never reach the database.
-func resolveMapping(header []string, fields []data.Field, mapping map[string]string, ignoreUnknown bool) ([]column, error) {
+func resolveMapping(header []string, fields []data.Field, mapping map[string]string, ignoreUnknown bool) ([]column, []headerWarning, error) {
+	var conflicts []headerWarning
 	byID := make(map[string]data.Field, len(fields))
 	byName := make(map[string]data.Field, len(fields))
 	for _, field := range fields {
@@ -331,13 +343,18 @@ func resolveMapping(header []string, fields []data.Field, mapping map[string]str
 			}
 		}
 		if len(orphan) > 0 {
-			return nil, errMappingInvalid("the mapping names a header the file does not have", sortedDiagnostics(orphan))
+			return nil, nil, errMappingInvalid("the mapping names a header the file does not have", sortedDiagnostics(orphan))
 		}
 	}
 	var columns []column
 	used := make(map[string]string, len(fields))
+	// byHeader remembers which header text was already bound to a field, so a
+	// header the file repeats is told apart from two headers a mapping points at
+	// the same field: the first is a conflict of the file, the second a mistake
+	// of the caller.
+	byHeader := make(map[string]string, len(header))
 	var problems []map[string]any
-	for _, name := range header {
+	for position, name := range header {
 		trimmed := strings.TrimSpace(name)
 		target, mapped := mapping[name]
 		if !mapped {
@@ -376,17 +393,29 @@ func resolveMapping(header []string, fields []data.Field, mapping map[string]str
 			continue
 		}
 		if other, duplicate := used[field.ID]; duplicate {
+			// The file repeats a header text: the first column keeps the field
+			// and the dry run reports the rest, instead of silently binding the
+			// last one. Two different headers that a mapping points at the same
+			// field is a mistake of the caller, not a conflict of the file.
+			if _, repeated := byHeader[trimmed]; repeated {
+				conflicts = append(conflicts, headerWarning{
+					Header: trimmed,
+					Reason: "the header repeats column " + other + "; the first column is used",
+				})
+				continue
+			}
 			problems = append(problems, errs.FieldError(trimmed, "the field is already mapped from header "+other+": "+field.Name))
 			continue
 		}
 		used[field.ID] = trimmed
-		columns = append(columns, column{Header: trimmed, Field: field})
+		byHeader[trimmed] = field.ID
+		columns = append(columns, column{Header: trimmed, Field: field, Cell: position})
 	}
 	if len(problems) > 0 {
-		return nil, errMappingInvalid("the header row cannot be mapped to fields", sortedDiagnostics(problems))
+		return nil, nil, errMappingInvalid("the header row cannot be mapped to fields", sortedDiagnostics(problems))
 	}
 	if len(columns) == 0 {
-		return nil, errMappingInvalid("no column of the file maps to a field", nil)
+		return nil, nil, errMappingInvalid("no column of the file maps to a field", nil)
 	}
 	// A required field without a column can never be satisfied, so the file is
 	// refused once instead of failing on every row.
@@ -400,9 +429,9 @@ func resolveMapping(header []string, fields []data.Field, mapping map[string]str
 		}
 	}
 	if len(missing) > 0 {
-		return nil, errMappingInvalid("a required field has no column in the file", sortedDiagnostics(missing))
+		return nil, nil, errMappingInvalid("a required field has no column in the file", sortedDiagnostics(missing))
 	}
-	return columns, nil
+	return columns, conflicts, nil
 }
 
 // isServerAssigned reports whether a field is written by the server rather than
