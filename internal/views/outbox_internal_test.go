@@ -23,11 +23,11 @@ func (s *recordingSink) PublishViewEvent(_ context.Context, ev ViewEvent) error 
 func TestViewOutboxIsBoundedAndKeepsOrder(t *testing.T) {
 	var outbox viewOutbox
 	for i := 0; i < viewOutboxDepth; i++ {
-		if !outbox.push(ViewEvent{ViewID: fmt.Sprintf("v%03d", i)}) {
+		if !outbox.push(nil, ViewEvent{ViewID: fmt.Sprintf("v%03d", i)}) {
 			t.Fatalf("push %d was refused below the bound", i)
 		}
 	}
-	if outbox.push(ViewEvent{ViewID: "overflow"}) {
+	if outbox.push(nil, ViewEvent{ViewID: "overflow"}) {
 		t.Fatalf("the outbox accepted a change beyond its %d bounds", viewOutboxDepth)
 	}
 	stats := outbox.stats()
@@ -35,12 +35,12 @@ func TestViewOutboxIsBoundedAndKeepsOrder(t *testing.T) {
 		t.Fatalf("stats = %+v, want one drop and depth %d", stats, viewOutboxDepth)
 	}
 	for i := 0; i < viewOutboxDepth; i++ {
-		ev, ok := outbox.pop()
+		job, ok := outbox.pop()
 		if !ok {
 			t.Fatalf("pop %d: the outbox ran out of changes", i)
 		}
-		if want := fmt.Sprintf("v%03d", i); ev.ViewID != want {
-			t.Fatalf("pop %d = %q, want %q (commit order)", i, ev.ViewID, want)
+		if want := fmt.Sprintf("v%03d", i); job.ev.ViewID != want {
+			t.Fatalf("pop %d = %q, want %q (commit order)", i, job.ev.ViewID, want)
 		}
 	}
 	if _, ok := outbox.pop(); ok {

@@ -112,13 +112,21 @@ type ViewOutboxStats struct {
 	MaxLag    time.Duration
 }
 
+// viewJob is one committed change together with the channel it was committed
+// against. The sink is captured on the request thread, so the drainer never
+// reads the service field another goroutine may be installing.
+type viewJob struct {
+	sink EventSink
+	ev   ViewEvent
+}
+
 // viewOutbox is the bounded pending set of committed view changes and the
 // handoff to its drainer: the request thread only enqueues, one goroutine
 // publishes in commit order. The set is bounded and the drainer is started on
 // demand, so the service needs no lifecycle of its own.
 type viewOutbox struct {
 	mu        sync.Mutex
-	pending   []ViewEvent
+	pending   []viewJob
 	running   bool
 	enqueued  int64
 	delivered int64
@@ -130,14 +138,14 @@ type viewOutbox struct {
 }
 
 // push appends one committed change without blocking.
-func (o *viewOutbox) push(ev ViewEvent) bool {
+func (o *viewOutbox) push(sink EventSink, ev ViewEvent) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(o.pending) >= viewOutboxDepth {
 		o.dropped++
 		return false
 	}
-	o.pending = append(o.pending, ev)
+	o.pending = append(o.pending, viewJob{sink: sink, ev: ev})
 	o.enqueued++
 	o.depth = len(o.pending)
 	if o.depth > o.maxDepth {
@@ -147,17 +155,17 @@ func (o *viewOutbox) push(ev ViewEvent) bool {
 }
 
 // pop removes the oldest pending change.
-func (o *viewOutbox) pop() (ViewEvent, bool) {
+func (o *viewOutbox) pop() (viewJob, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(o.pending) == 0 {
 		o.depth = 0
-		return ViewEvent{}, false
+		return viewJob{}, false
 	}
-	ev := o.pending[0]
+	job := o.pending[0]
 	o.pending = o.pending[1:]
 	o.depth = len(o.pending)
-	return ev, true
+	return job, true
 }
 
 // claim starts the drainer unless one is already running.
@@ -223,7 +231,7 @@ func (s *Service) publishView(ctx context.Context, ev ViewEvent) {
 	if s.sink == nil {
 		return
 	}
-	if !s.outbox.push(ev) {
+	if !s.outbox.push(s.sink, ev) {
 		s.log.WarnContext(ctx, "view change queue is full; the frame is dropped",
 			"view_id", ev.ViewID, "kind", string(ev.Kind), "depth", viewOutboxDepth)
 		return
@@ -236,8 +244,8 @@ func (s *Service) publishView(ctx context.Context, ev ViewEvent) {
 // drainViewEvents publishes the queued changes in commit order.
 func (s *Service) drainViewEvents() {
 	for {
-		if ev, ok := s.outbox.pop(); ok {
-			s.deliverView(ev)
+		if job, ok := s.outbox.pop(); ok {
+			s.deliverView(job.sink, job.ev)
 			continue
 		}
 		if s.outbox.retire() {
@@ -248,10 +256,10 @@ func (s *Service) drainViewEvents() {
 
 // deliverView publishes one committed change off the request thread and records
 // its age.
-func (s *Service) deliverView(ev ViewEvent) {
+func (s *Service) deliverView(sink EventSink, ev ViewEvent) {
 	ctx, cancel := context.WithTimeout(context.Background(), viewPublishTimeout)
 	defer cancel()
-	if err := s.sink.PublishViewEvent(ctx, ev); err != nil {
+	if err := sink.PublishViewEvent(ctx, ev); err != nil {
 		s.log.WarnContext(ctx, "failed to publish view change",
 			"view_id", ev.ViewID, "kind", string(ev.Kind), "error", err)
 	}
