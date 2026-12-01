@@ -1163,8 +1163,7 @@ paths:
     post:
       tags: [records]
       summary: 聚合统计
-      x-milestone: false
-      x-reason: M2 · F-REC-008
+      x-milestone: true
       x-pagination: none
       requestBody:
         required: true
@@ -1185,7 +1184,8 @@ paths:
                       type: object
                       properties:
                         key: { type: object, additionalProperties: true }
-                        values: { type: object, additionalProperties: true }
+                        metrics: { type: object, additionalProperties: true }
+                  truncated: { type: boolean }
   /tables/{table_id}/records:search:
     parameters:
       - $ref: '#/components/parameters/TableId'
@@ -3751,9 +3751,10 @@ components:
           type: array
           items:
             type: object
-            required: [field, fn]
+            required: [fn]
             properties:
               field: { type: string }
+              field_id: { type: string }
               fn: { type: string, enum: [count, sum, avg, min, max] }
     BatchWriteResult:
       type: object
