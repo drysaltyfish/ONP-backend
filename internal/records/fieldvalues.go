@@ -41,10 +41,14 @@ func (s *Service) prepareFieldValues(ctx context.Context, table data.Table, fiel
 	return s.fieldValues.Prepare(ctx, table, fields)
 }
 
-// validateFieldValues runs the prepared check inside the write transaction.
+// validateFieldValues runs the prepared check inside the write transaction. It
+// goes through the session's querier like every other read of the shared write
+// path: the transaction for a write, the pool for a preview. Handing a preview
+// the (absent) transaction panicked the link check with a nil querier, which is
+// why the dry run of a record with a link value answered 500.
 func (sess *writeSession) validateFieldValues(ctx context.Context, values map[string]any) error {
 	if sess.fieldCheck == nil || len(values) == 0 {
 		return nil
 	}
-	return sess.fieldCheck.Validate(ctx, sess.tx, sess.table.TenantID, sess.table.ID, values)
+	return sess.fieldCheck.Validate(ctx, sess.q, sess.table.TenantID, sess.table.ID, values)
 }
