@@ -13,6 +13,10 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
+// fixtureRegistry is the declaration set of these fixtures: text, date and
+// number fields only.
+func fixtureRegistry() *fieldtype.Registry { return fieldtype.M1() }
+
 // xlsxFixture writes one workbook to a temporary file and returns its path. The
 // fixtures of these tests are small by construction: the volume cases go
 // through the export pipeline, not through a hand-built import file.
@@ -59,14 +63,14 @@ func TestOpenXlsxSourceSelectsTheSheet(t *testing.T) {
 	})
 	fields := []data.Field{{ID: "f-name", Name: "名称", Type: fieldtype.Text}}
 
-	if _, err := openXlsxSource(path, "", fields, nil, false); xlsxFixtureError(t, err) != "validation.sheet_required" {
+	if _, err := openXlsxSource(path, "", fields, nil, false, fixtureRegistry()); xlsxFixtureError(t, err) != "validation.sheet_required" {
 		t.Fatalf("an ambiguous workbook = %v, want validation.sheet_required", err)
 	}
-	if _, err := openXlsxSource(path, "不存在", fields, nil, false); xlsxFixtureError(t, err) != "validation.invalid" {
+	if _, err := openXlsxSource(path, "不存在", fields, nil, false, fixtureRegistry()); xlsxFixtureError(t, err) != "validation.invalid" {
 		t.Fatalf("an unknown sheet = %v, want validation.invalid", err)
 	}
 
-	src, err := openXlsxSource(path, "数据二", fields, nil, false)
+	src, err := openXlsxSource(path, "数据二", fields, nil, false, fixtureRegistry())
 	if err != nil {
 		t.Fatalf("open the named sheet: %v", err)
 	}
@@ -114,7 +118,7 @@ func TestXlsxSourceConvertsNativeCells(t *testing.T) {
 		{ID: "f-qty", Name: "数量", Type: fieldtype.Number},
 		{ID: "f-note", Name: "备注", Type: fieldtype.Text},
 	}
-	src, err := openXlsxSource(path, "数据", fields, nil, false)
+	src, err := openXlsxSource(path, "数据", fields, nil, false, fixtureRegistry())
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -171,7 +175,7 @@ func TestXlsxSourceRefusesARowWiderThanTheHeader(t *testing.T) {
 		book.SetCellValue("数据", "C2", "多出来的一列")
 	})
 	fields := []data.Field{{ID: "f-name", Name: "名称", Type: fieldtype.Text}}
-	src, err := openXlsxSource(path, "数据", fields, nil, false)
+	src, err := openXlsxSource(path, "数据", fields, nil, false, fixtureRegistry())
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -190,7 +194,7 @@ func TestXlsxSourceRefusesAFileThatIsNotAWorkbook(t *testing.T) {
 		t.Fatalf("write file: %v", err)
 	}
 	fields := []data.Field{{ID: "f-name", Name: "名称", Type: fieldtype.Text}}
-	if _, err := openXlsxSource(path, "", fields, nil, false); xlsxFixtureError(t, err) != "validation.invalid" {
+	if _, err := openXlsxSource(path, "", fields, nil, false, fixtureRegistry()); xlsxFixtureError(t, err) != "validation.invalid" {
 		t.Fatalf("a text file labelled xlsx = %v, want validation.invalid", err)
 	}
 }
