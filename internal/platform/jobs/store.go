@@ -133,34 +133,29 @@ func countRunning(ctx context.Context, q db.Querier, tenantID string) (int, erro
 }
 
 // extendLease renews the lease of a job the worker still owns. It reports
-// false when the row is no longer running under that worker: the lease sweep
-// already recovered it, so the worker must stop and discard its result.
-func extendLease(ctx context.Context, q db.Querier, id, workerID string, until time.Time) (bool, error) {
-	tag, err := q.Exec(ctx, `UPDATE jobs SET lease_until=$3 WHERE id=$1 AND worker_id=$2 AND status='running'`, id, workerID, until)
+// false when the row is no longer running under that worker, or when the lease
+// already lapsed: a lapsed lease may have been recovered by the sweep, so the
+// worker that let it lapse must stop and discard its result.
+func extendLease(ctx context.Context, q db.Querier, id, workerID string, until, now time.Time) (bool, error) {
+	tag, err := q.Exec(ctx, `UPDATE jobs SET lease_until=$3 WHERE `+ownedRunning+` AND lease_until > $4`,
+		id, workerID, until, now)
 	if err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
 }
 
-// setProgress records the progress of a job the worker still owns.
-func setProgress(ctx context.Context, q db.Querier, id, workerID string, percent int, phase string) error {
+// setProgress records the progress of a job the worker still owns. It reports
+// false once the row stopped being this worker's.
+func setProgress(ctx context.Context, q db.Querier, id, workerID string, percent int, phase string) (bool, error) {
 	if percent < 0 {
 		percent = 0
 	}
 	if percent > 100 {
 		percent = 100
 	}
-	_, err := q.Exec(ctx, `UPDATE jobs SET progress=$3, phase=$4 WHERE id=$1 AND worker_id=$2 AND status='running'`,
+	tag, err := q.Exec(ctx, `UPDATE jobs SET progress=$3, phase=$4 WHERE `+ownedRunning,
 		id, workerID, percent, phase)
-	return err
-}
-
-// requestCancel marks a running job as cancel-requested. The status stays
-// running: the handler must roll its own work back before the worker records
-// the cancellation, otherwise a cancelled import could leave committed rows.
-func requestCancel(ctx context.Context, q db.Querier, id string) (bool, error) {
-	tag, err := q.Exec(ctx, `UPDATE jobs SET phase='cancelling' WHERE id=$1 AND status='running'`, id)
 	if err != nil {
 		return false, err
 	}
@@ -168,14 +163,15 @@ func requestCancel(ctx context.Context, q db.Querier, id string) (bool, error) {
 }
 
 // finishJob moves a running job to a terminal status. The UPDATE carries the
-// expected source status, so a worker that lost its lease cannot overwrite the
-// state the sweep already installed.
-func finishJob(ctx context.Context, q db.Querier, id string, from, to Status, set finishSet) (Job, bool, error) {
+// owner predicate, so a worker whose lease was recovered cannot overwrite the
+// state of the newer attempt; the sweep has its own statement below.
+func finishJob(ctx context.Context, q db.Querier, id, workerID string, outcome Outcome) (Job, bool, error) {
 	row := q.QueryRow(ctx, `UPDATE jobs SET status=$3, progress=$4, phase=$5, error=$6, result=$7,
 		finished_at=$8, worker_id=NULL, lease_until=NULL
-		WHERE id=$1 AND status=$2
+		WHERE `+ownedRunning+`
 		RETURNING `+jobColumns,
-		id, string(from), string(to), set.Progress, set.Phase, jsonError(set.Error), jsonOptional(set.Result), set.FinishedAt)
+		id, workerID, string(outcome.Status), outcome.Progress, outcome.Phase, jsonError(outcome.Error),
+		jsonOptional(outcome.Result), outcome.FinishedAt)
 	job, err := scanJob(row)
 	if err != nil {
 		if noMatchingRow(err) {
@@ -187,11 +183,33 @@ func finishJob(ctx context.Context, q db.Querier, id string, from, to Status, se
 }
 
 // requeueJob returns a running job to pending after its lease expired. The
-// attempt counter is not touched: the next claim increments it.
-func requeueJob(ctx context.Context, q db.Querier, id string, from Status) (Job, bool, error) {
+// attempt counter is not touched: the next claim increments it. The UPDATE
+// carries the sweep predicate, so a lease renewed after the sweep read it is
+// left alone.
+func requeueJob(ctx context.Context, q db.Querier, id string, now time.Time) (Job, bool, error) {
 	row := q.QueryRow(ctx, `UPDATE jobs SET status='pending', worker_id=NULL, lease_until=NULL, phase='', progress=0
-		WHERE id=$1 AND status=$2
-		RETURNING `+jobColumns, id, string(from))
+		WHERE `+recoverableRunning+`
+		RETURNING `+jobColumns, id, now)
+	job, err := scanJob(row)
+	if err != nil {
+		if noMatchingRow(err) {
+			return Job{}, false, nil
+		}
+		return Job{}, false, err
+	}
+	return job, true, nil
+}
+
+// finishExpiredJob closes a running job whose lease lapsed: the sweep failed it
+// because it has no attempt left. Like requeueJob it carries the sweep
+// predicate, so a renewal that raced the sweep wins.
+func finishExpiredJob(ctx context.Context, q db.Querier, id string, now time.Time, outcome Outcome) (Job, bool, error) {
+	row := q.QueryRow(ctx, `UPDATE jobs SET status=$3, progress=$4, phase=$5, error=$6, result=$7,
+		finished_at=$8, worker_id=NULL, lease_until=NULL
+		WHERE `+recoverableRunning+`
+		RETURNING `+jobColumns,
+		id, now, string(outcome.Status), outcome.Progress, outcome.Phase, jsonError(outcome.Error),
+		jsonOptional(outcome.Result), outcome.FinishedAt)
 	job, err := scanJob(row)
 	if err != nil {
 		if noMatchingRow(err) {
@@ -217,11 +235,14 @@ func cancelPending(ctx context.Context, q db.Querier, id string, now time.Time) 
 	return job, true, nil
 }
 
-// expirePending moves an abandoned pending job to expired.
+// expirePending moves an abandoned pending job to expired and records why.
 func expirePending(ctx context.Context, q db.Querier, id string, now time.Time) (Job, bool, error) {
-	row := q.QueryRow(ctx, `UPDATE jobs SET status='expired', phase='expired', finished_at=$2, worker_id=NULL, lease_until=NULL
+	row := q.QueryRow(ctx, `UPDATE jobs SET status='expired', phase='expired', error=$3,
+		finished_at=$2, worker_id=NULL, lease_until=NULL
 		WHERE id=$1 AND status='pending'
-		RETURNING `+jobColumns, id, now)
+		RETURNING `+jobColumns, id, now, jsonError(&JobError{
+		Code: "job.expired", Message: "the job expired before it ran",
+	}))
 	job, err := scanJob(row)
 	if err != nil {
 		if noMatchingRow(err) {
@@ -271,6 +292,18 @@ func listPurgeableJobs(ctx context.Context, q db.Querier, before time.Time, limi
 		err := rows.Scan(&id)
 		return id, err
 	})
+}
+
+// markCancelling publishes the cancel request of a running job this worker owns.
+// It is not a terminal state: the status stays running until the handler returned
+// and rolled its own work back. The owner predicate keeps the phase off a row a
+// newer attempt already owns.
+func markCancelling(ctx context.Context, q db.Querier, id, workerID string) (bool, error) {
+	tag, err := q.Exec(ctx, `UPDATE jobs SET phase='cancelling' WHERE `+ownedRunning, id, workerID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // deleteJob removes one terminal job; its artifacts cascade.
@@ -355,15 +388,6 @@ func markArtifactDeleted(ctx context.Context, q db.Querier, id string, now time.
 	return artifact, true, nil
 }
 
-// finishSet is the terminal column set of a finished job.
-type finishSet struct {
-	Progress   int
-	Phase      string
-	Error      *JobError
-	Result     map[string]any
-	FinishedAt time.Time
-}
-
 // readJob scans one job row through the single database classifier.
 func readJob(row pgx.Row) (Job, error) {
 	job, err := scanJob(row)
@@ -441,6 +465,11 @@ func scanArtifactRows(rows pgx.Rows) (Artifact, error) { return scanArtifact(row
 // bypass db.One on purpose, because "nothing matched" is a state-machine
 // answer (the writer no longer owns the row), not a 404.
 func noMatchingRow(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
+
+// errStateChanged reports that a job row moved between the decision a write was
+// based on and the write itself. It never reaches a caller: the cancel path
+// re-reads the row and decides again on the state that is there now.
+var errStateChanged = errors.New("jobs: the job state changed")
 
 // jsonObject encodes a JSON object column. A nil map becomes an empty object:
 // params and the other object columns are NOT NULL, and an absent input is "no

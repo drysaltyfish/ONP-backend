@@ -251,8 +251,9 @@ row,column,code,reason
 
 - `import.submit` 记文件名、SHA-256、字节数、行数、是否干跑；
 - `import.succeed` 记结果（干跑还记 `error_count` 与报告产物 id）；
-- `import.fail` 只记错误码，不记消息（消息可能引用单元格值）；
-- `import.cancel` 记回滚的行数。
+- `import.fail` 只记错误码，不记消息（消息可能引用单元格值）；attempt 的**每条**失败路径都写它，
+  包括干跑失败、参数不完整、暂存文件不可用等早退；
+- `import.cancel` 记回滚的行数（取消时已写入又在回滚中撤销的行，不是文件总行数）。
 
 批量写入**不写**逐条 `record.create`：一次导入 5 万行会写 5 万条审计，而记录级历史已经在
 `operations` 里（可按记录、按表查，见 [records.md](records.md)）。导入的成功审计与写入在
@@ -260,10 +261,14 @@ row,column,code,reason
 
 ## 16. 导入运维
 
-- 上传先落到 `<ARTIFACT_DIR>/staging/<tenant>/<upload_id>.csv`，任务结束后（成功/失败/取消）立即删除；
-  每次上传开始时顺带清理 24 小时前的残留（进程崩溃或任务在排队时被取消的情形）。
-- 磁盘：`staging/` 只应有进行中的导入；长期有文件说明清理失败，日志里有 warn。
-- 想重跑一次失败导入：`POST /v1/jobs/{job_id}/retry`（新任务、沿用同一份参数），不要改库。
+- 上传先落到 `<ARTIFACT_DIR>/staging/<tenant>/<upload_id>.csv`；这份字节由任务终态驱动删除：
+  成功/取消立即删除，**失败保留 24 小时**（`stagingTTL`）让 `retry` 重跑同一份文件，租约丢失的
+  attempt 不碰它。每次上传开始时顺带清理 24 小时前的残留（进程崩溃或任务在排队时被取消的情形）。
+  细节见 [jobs.md](jobs.md) §6。
+- 磁盘：`staging/` 只应有进行中的导入或等待重试的失败导入；长期有文件说明清理失败，日志里有 warning。
+- 想重跑一次失败导入：`POST /v1/jobs/{job_id}/retry`（新任务、沿用同一份参数），不要改库；
+  暂存文件已不在（失败超过 24 小时）时返回 `409 job.not_retryable`（`details.reason = staged_file_missing`），
+  需要重新上传。
 
 ## 17. xlsx 导出（工单 16）
 

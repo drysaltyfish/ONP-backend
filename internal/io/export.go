@@ -140,11 +140,10 @@ func (s *Service) resolve(ctx context.Context, plan exportPlan) (resolved, error
 // an export is the produced artifact, which only this handler knows.
 func (s *Service) runExport(ctx context.Context, run *jobs.Run) (map[string]any, error) {
 	job := run.Job
-	// The worker has no request context: the tenant and the actor of the job are
-	// the ones the submit request carried, and every read below re-evaluates
-	// their permissions instead of trusting the job row.
-	ctx = reqctx.WithTenantID(ctx, job.TenantID)
-	ctx = reqctx.WithUserID(ctx, job.CreatedBy)
+	// The worker has no request: the identity of the job is the one the submit
+	// request carried, and every read below re-evaluates its permissions instead
+	// of trusting the job row.
+	ctx = run.Context(ctx)
 	plan, err := planFromParams(job.Params)
 	if err != nil {
 		return nil, err

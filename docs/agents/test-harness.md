@@ -57,7 +57,7 @@
 | support | 共享 harness 文件（`*harness*_test.go`）里顶层的非测试声明：不是 Test/Benchmark/Example/Fuzz 的函数 + 类型声明。测试函数体、表驱动数据、fixture/golden、benchmark 用例不计入。 | 目标 ≤60 KiB；当前 ratchet 基线 **153,600 B**，只降不升 |
 | harness files | 共享 harness 文件的全部字节（旧的 120KB 口径） | 只报告，不设门槛 |
 | test assets | 全部 `*_test.go` 字节 | 只报告，不设硬上限 |
-| construction seams | 测试代码里 `audit.New` … `identity.New` 的调用点 | 每处必须带 `// seam: <理由>`（调用行或上一行）；未标注即「重复装配模式」，CI 直接失败；数量基线 **32**，只降不升 |
+| construction seams | 测试代码里 `audit.New` … `identity.New` 的调用点 | 每处必须带 `// seam: <理由>`（调用行或上一行）；未标注即「重复装配模式」，CI 直接失败；数量基线 **30**，只降不升 |
 
 ratchet 初始化时的实测值（M1）：support=101,356 B、harness files=121,700 B、test assets=901,899 B、seams=28（0 处未标注）。
 
@@ -68,16 +68,16 @@ M2 的十八张工单把 harness 从「M1 的 fixtures」扩成「M1 + 视图/�
 | 指标 | 实测 | 重冻结后的基线 | 说明 |
 |---|---|---|---|
 | support | 153,015 B | 153,600 B（向上取整到 1 KiB） | 各包分布见 `harnessmetrics -report`；`internal/app` 的 13,441 B 是端到端验收 harness（`m2_harness_test.go`） |
-| construction seams | 32（0 处未标注） | 32 | 授权 51 未用满：M2 大量用例走 `testutil.NewStack`，没有新增变体实例 |
+| construction seams | 30（0 处未标注） | 30 | 授权 51 未用满：M2 大量用例走 `testutil.NewStack`，没有新增变体实例。票 04 把 jobs 的两个回收实例换成同一个 worker 池（见豁免清单）后下调 |
 
 重冻结的落地是 `scripts/harnessmetrics/main.go` 的两个常量；再下调时同样要在同一个 commit 里说明删掉了哪段 harness 或哪个 seam。
 
-### 豁免清单（32 处）
+### 豁免清单（30 处）
 
 `go run ./scripts/harnessmetrics -report` 逐行打印「文件:行 — 理由」；理由就写在代码里的 `// seam:` 注释中，改理由要同时改注释。当前分组：
 
 - **变体实例（audit / configsvc / records / policy）**：`AlertQueueSize`、`ExportMaxRows`、`Retention`/`PurgeBatch`、`Publisher`、`Usage`、`CacheTTL`、Nop publisher 等构造期依赖 `app.Build` 不暴露；另外双实例用于验证热更新与跨实例缓存失效。位置见 `internal/{audit,configsvc,policy,records}/*_test.go` 的 `// seam:` 行。
-- **任务基座（M2）**：`internal/platform/jobs` 需要「没有 handler 的框架实例」（未注册类型必须失败）与两个独立 `Service` 实例（一个模拟崩溃的进程、一个模拟重启后的进程）来测租约回收；`app.Build` 只装配一个。
+- **任务基座（M2）**：`internal/platform/jobs` 需要「没有 handler 的框架实例」（未注册类型必须失败）——`app.Build` 为每个类型都注册了 handler。租约回收不再需要第二个 `Service` 实例：所有权是行上的事实（`worker_id` 与 `lease_until`），一个池里的两个 worker 就等价于两个进程，用例直接驱动真 `Lease`。
 - **benchmark 注入**：`*testing.B` 没有 Stack 入口（`configsvc/benchmark_test.go`、`policy/harness_test.go` 的 benchmark）。
 - **identity 豁免（spec 保留）**：固定时钟、`FastPasswordHasher`、可失败审计 sink，见 `identity/harness_test.go`。
 - **collab 豁免（spec D13/R5 保留）**：固定时钟、固定 signer、告警捕获与限额覆盖；WebSocket 连接生命周期不套 `Stack`，其服务装配同样是自定义链，见 `collab/harness_test.go`。`view_collab_test.go` 的一条变体实例是视图配置协同（D2.9）：`view_op` 广播与可见性过滤需要真实的 views 服务，Stack 不暴露 collab 接缝。
