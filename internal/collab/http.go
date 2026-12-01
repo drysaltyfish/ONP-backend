@@ -45,7 +45,7 @@ func (s *Service) handleHandshake(w http.ResponseWriter, r *http.Request) {
 	}
 	status, err := s.store.tenantStatus(r.Context(), principal.TenantID)
 	if err != nil {
-		errs.Write(w, r, errs.Internal(err))
+		errs.Write(w, r, err)
 		return
 	}
 	if status != "" && status != "active" {
