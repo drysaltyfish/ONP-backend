@@ -15,14 +15,20 @@ const DefaultCacheTTL = 5 * time.Second
 // changes a decision: a miss simply reloads the grants.
 const defaultCacheCapacity = 20000
 
-// cacheKey is the specification's key tuple: tenant, user, resource type and
-// id. The epoch makes invalidation atomic: entries written for an older epoch
-// can never be read again.
+// cacheKey is the loader's full filter tuple: tenant, user, resource type and
+// id, plus the app, table and view the grants are loaded for. The last three
+// are part of Store.Grants' WHERE clause, so a key that omitted them would
+// answer a question it was never computed for (the entry of one app or table
+// served for another). The epoch makes invalidation atomic: entries written for
+// an older epoch can never be read again.
 type cacheKey struct {
 	TenantID     string
 	UserID       string
 	ResourceType ResourceType
 	ResourceID   string
+	AppID        string
+	TableID      string
+	ViewID       string
 	Epoch        int64
 }
 
@@ -64,13 +70,16 @@ func newDecisionCache(ttl time.Duration, now func() time.Time) *decisionCache {
 	}
 }
 
-// get returns the cached grants of one subject/resource pair.
-func (c *decisionCache) get(tenantID, userID string, rt ResourceType, resourceID string) ([]Grant, bool) {
+// get returns the cached grants of one subject on one resource. The resource
+// carries the app, table and view the grants were loaded for, which is what
+// separates two entries that share a type and id.
+func (c *decisionCache) get(tenantID, userID string, res Resource) ([]Grant, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := cacheKey{
 		TenantID: tenantID, UserID: userID,
-		ResourceType: rt, ResourceID: resourceID,
+		ResourceType: res.Type, ResourceID: res.ID,
+		AppID: res.AppID, TableID: res.TableID, ViewID: res.ViewID,
 		Epoch: c.epochs[tenantID],
 	}
 	element, ok := c.items[key]
@@ -100,7 +109,7 @@ func (c *decisionCache) epoch(tenantID string) int64 {
 // put stores the grants of one subject/resource pair under the epoch observed
 // before the load started. If the epoch moved while the query was in flight,
 // the grants are dropped: storing them would resurrect a stale decision.
-func (c *decisionCache) put(tenantID, userID string, rt ResourceType, resourceID string, epoch int64, grants []Grant) {
+func (c *decisionCache) put(tenantID, userID string, res Resource, epoch int64, grants []Grant) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.epochs[tenantID] != epoch {
@@ -108,7 +117,8 @@ func (c *decisionCache) put(tenantID, userID string, rt ResourceType, resourceID
 	}
 	key := cacheKey{
 		TenantID: tenantID, UserID: userID,
-		ResourceType: rt, ResourceID: resourceID,
+		ResourceType: res.Type, ResourceID: res.ID,
+		AppID: res.AppID, TableID: res.TableID, ViewID: res.ViewID,
 		Epoch: epoch,
 	}
 	if element, ok := c.items[key]; ok {
