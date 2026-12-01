@@ -1383,6 +1383,17 @@ paths:
                     items: { $ref: '#/components/schemas/Record' }
                   total: { type: integer }
                   next_cursor: { type: string }
+                  groups:
+                    type: array
+                    description: '分组视图的分组摘要；非分组视图不返回'
+                    items:
+                      type: object
+                      properties:
+                        field_id: { type: string }
+                        value: { nullable: true }
+                        key: { type: object, additionalProperties: true }
+                        count: { type: integer }
+                  groups_truncated: { type: boolean }
                   warnings:
                     type: array
                     description: '已删除字段被忽略时的降级说明；权限裁剪不产生 warning'
@@ -1398,7 +1409,11 @@ paths:
       description: >-
         视图筛选与行级谓词以 AND 叠加：视图只能收窄权限、不能放大。字段为“视图可见
         字段 ∩ 权限可读”，隐藏字段不返回且不写入 fields_omitted。视图配置引用了
-        当前调用者不可读的字段返回 403 field.forbidden。
+        当前调用者不可读的字段返回 403 field.forbidden。分组视图的 items 顺序为
+        “分组键（配置顺序）→ 视图排序 → 记录 ID”；分组只支持 offset，cursor 返回
+        422 pagination.cursor_unsupported，分组页不返回 next_cursor；分组维度不可读
+        返回 403 field.forbidden。类型白名单为 grid/kanban/calendar/gantt/form，
+        逐类型校验失败返回 422 validation.invalid 且 details.fields[].field 指向 config.<section>。
   /views/{view_id}/form:
     parameters:
       - $ref: '#/components/parameters/ViewId'
@@ -3855,7 +3870,12 @@ components:
           items: { $ref: '#/components/schemas/SortKey' }
         group:
           type: array
+          maxItems: 2
+          description: '分组维度（字段 ID），最多 2 个；必须为本表活跃的可枚举字段'
           items: { type: string }
+        date_field: { type: string, description: '日历视图的日期字段（date）' }
+        start_field: { type: string, description: '甘特视图开始日期字段（date）' }
+        end_field: { type: string, description: '甘特视图结束日期字段（date，须与 start_field 不同）' }
         fields:
           type: array
           description: '字段显隐与顺序'
