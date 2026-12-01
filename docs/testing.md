@@ -24,21 +24,55 @@
 - 测试 helper 负责：缓存已下载的二进制、随机端口、每个测试包独立实例与数据库、结束后关闭并清理数据目录；测试失败时保留日志便于复现。
 - 集成测试仍需自建唯一租户数据并在结束清理；不得依赖实例间共享状态。
 
+## 并发前提与等待预算
+
+`go test ./...` 的包并发度默认等于 `GOMAXPROCS`（`-p` 不显式指定时）。因此同一台机器上最多有 `GOMAXPROCS` 个测试二进制同时运行，而每个二进制都会启动自己的 embedded-postgres，每个 harness 再建一个库并跑一遍迁移。协同类用例断言的是**协议顺序**，不是吞吐，但帧的到达时间由这份负载决定，所以「等帧多久算失败」必须跟并发前提对齐。
+
+实测（16 核 Windows，基线 `b521874`，`-count=1`，默认并发度）：
+
+| 采样 | 结果 |
+|---|---|
+| `go test ./internal/collab`（单包） | `ok 73.079s`（带 `-v` 时 110.7–116.9s） |
+| `go test ./...` 里的 `internal/collab` | `ok 196.0s`–`281.8s`（单包的 2.7–3.9 倍，随同机负载浮动） |
+| `go test ./...` 全量 | 30 个有测试的包 + 3 个无测试文件，墙钟 273–357s |
+| `internal/app` 的协同帧（同负载） | 一次性 60s 窗口被打穿，用例 65.38s 失败 |
+| 门禁报告里的历史红灯 | `internal/collab` 200.524s，两个等帧用例 `read tcp … i/o timeout` |
+| 最坏尾延迟（同机另有实验在跑） | 单个 `op_applied` > 80s（同一帧空闲时约 1.1s） |
+
+约定：
+
+1. **等帧预算按 `GOMAXPROCS` 缩放**：`base × GOMAXPROCS`，`base = 10s`（16 核上 160s）。实现在 `internal/collab/handshake_test.go` 的 `waitBudget`（`var wait`）与 `internal/app/m2_harness_test.go` 的 `m2FrameBudget` —— **同一个数字、同一个解释**；测试文件不能被别的包 import，所以是两个文件里的一份规则，不是两份规则。断言不变，被放大的只有「失败前等多久」。`base` 取 10s 是因为尾延迟可以到空闲时的 ~70 倍（实测单个 `op_applied` > 80s），不是 2–3 倍。
+2. **socket 读预算必须每次读前重新 arm**：`Dial` 时设一次 `SetReadDeadline` 等于给整条连接一个累计窗口，后续步骤（op 写入、REST 读取、重连）会把预算吃光——`internal/app` 的协同验收就是这么红的。等帧就一次读一次 arm。
+3. **覆盖开关**：`ONP_COLLAB_WAIT_TIMEOUT=2m` 可显式覆盖该预算，用于更慢的机器或手工调整 `-p`；覆盖值非法（不是正数 `time.Duration`）会直接 panic，不会静默退回缩放值。
+4. **不靠 `-p 1` 掩护**：默认测试门禁不指定 `-p`（见下节），`-p 1` 只出现在 race 门禁；也不通过放宽或删除断言换绿色。
+5. **包内不必显式串行化**：`internal/collab` 没有 `t.Parallel`，同一包的用例本来顺序执行；竞争来自跨进程，只能在预算侧吸收。新增重资源用例时沿用上面的预算，不要另写固定超时。
+
 ## 本地运行
 
-```bash
-make spec          # 校验 OpenAPI
-make fmt-check     # gofmt -l 必须为空（CI 同款）
-make mod-check     # go mod tidy -diff 必须为空（CI 同款）
-make test          # 全部测试（进程内 embedded-postgres）
-make test-race     # 竞态检测，需要 gcc
-```
+验收以 **recipe 原文**为准：`make` 不一定装在开发机上（M2 收口那台 Windows 采样机就没有），而 CI 有 make。两列是同一个动作的两种入口，参数与顺序完全一致：
 
-Windows 下 `make test-race` 需要先把 gcc 放进 PATH，例如 MSYS2 装在 D:/Programs/msys2 时：
+| 目的 | recipe 原文（Makefile 里就是这一行） | 有 make 时 |
+|---|---|---|
+| 校验 OpenAPI | `python scripts/validate_openapi.py` | `make spec` |
+| 格式门禁 | `gofmt -l .`（必须无输出） | `make fmt-check` |
+| 依赖门禁 | `go mod tidy -diff`（必须无输出） | `make mod-check` |
+| harness 度量 | `go run ./scripts/harnessmetrics` | `make harness` |
+| 约定检查 | `python scripts/check_conventions.py` | `make conventions` |
+| 历史线性化 | `bash scripts/flatten-history.sh --check` | `make history` |
+| 默认测试门禁 | `go test -timeout 30m ./...` | `make test`（也是 `make milestone-check` 的一步） |
+| race 测试门禁 | `go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...` | `make test-race`（CI 的 `Test` 步骤执行的就是它） |
+
+**本地与 CI 跑的是同一条命令。** CI 的 `Test` 步骤不复制 `go test` 参数，而是直接执行 `make test-race`；没有 make 的机器照上表第二列跑同一行 —— 参数只在 Makefile 定义一次，不会漂移。
+
+- `-p`：默认门禁**不指定**，也就是默认并发度 `-p = GOMAXPROCS`——这道门禁本身就是「默认并发度下真绿」；`-p 1` 只出现在 race 门禁，默认门禁没有被它掩护。
+- `-timeout 30m`：两边一致；`go test` 默认的 10 分钟在并发负载下对最慢的包不够宽。
+- `-race`：只在 race 门禁开，CI 的 `Test` 步骤就是它。
+
+Windows 下 race 门禁需要先把 gcc 放进 PATH，例如 MSYS2 装在 D:/Programs/msys2 时：
 
 ```bash
 export PATH="/d/Programs/msys2/ucrt64/bin:$PATH"
-CGO_ENABLED=1 go test -race ./internal/...
+go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...
 ```
 
 ## 覆盖率门禁
