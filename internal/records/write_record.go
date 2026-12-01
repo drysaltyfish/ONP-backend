@@ -8,6 +8,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 )
 
 // Mode is what a caller of the record write path chooses. The four record
@@ -549,7 +550,7 @@ func (sess *writeSession) restoreOne(ctx context.Context, recordID string) (Reco
 		return record, false, nil
 	}
 	if record.DeletedAt.Before(sess.s.restoreDeadline()) {
-		return Record{}, false, errNotFound("record")
+		return Record{}, false, errs.NotFound("record")
 	}
 	if !sess.matchesRow(record.Data) {
 		return Record{}, false, errRowForbidden()

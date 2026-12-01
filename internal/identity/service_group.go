@@ -67,7 +67,7 @@ func (s *Service) GetGroup(ctx context.Context, actor Actor, groupID string) (Gr
 		return Group{}, err
 	}
 	if group.TenantID != actor.TenantID {
-		return Group{}, errNotFound("group")
+		return Group{}, errs.NotFound("group")
 	}
 	return group, nil
 }
@@ -88,7 +88,7 @@ func (s *Service) RenameGroup(ctx context.Context, actor Actor, groupID, name st
 			return err
 		}
 		if updated.TenantID != actor.TenantID {
-			return errNotFound("group")
+			return errs.NotFound("group")
 		}
 		before := map[string]any{"name": updated.Name}
 		updated.Name = strings.TrimSpace(name)
@@ -135,7 +135,7 @@ func (s *Service) DeleteGroup(ctx context.Context, actor Actor, groupID string) 
 			return err
 		}
 		if group.TenantID != actor.TenantID {
-			return errNotFound("group")
+			return errs.NotFound("group")
 		}
 		if s.groupGuard != nil {
 			if err := s.groupGuard(ctx, actor.TenantID, group.ID); err != nil {
@@ -197,7 +197,7 @@ func (s *Service) AddGroupMembers(ctx context.Context, actor Actor, groupID stri
 			return err
 		}
 		if group.TenantID != actor.TenantID {
-			return errNotFound("group")
+			return errs.NotFound("group")
 		}
 		users, err := s.store.UsersByIDs(ctx, tx, actor.TenantID, ids)
 		if err != nil {
@@ -262,7 +262,7 @@ func (s *Service) RemoveGroupMembers(ctx context.Context, actor Actor, groupID s
 			return err
 		}
 		if group.TenantID != actor.TenantID {
-			return errNotFound("group")
+			return errs.NotFound("group")
 		}
 		removed, err := s.store.RemoveGroupMembers(ctx, tx, group.ID, ids)
 		if err != nil {

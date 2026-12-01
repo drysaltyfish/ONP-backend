@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
@@ -71,7 +72,7 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) (httpx.Resul
 		return httpx.Result{}, err
 	}
 	if job.Type != jobs.KindExport {
-		return httpx.Result{}, errNotFound("export")
+		return httpx.Result{}, errs.NotFound("export")
 	}
 	return httpx.Result{Status: http.StatusOK, Body: exportOf(job)}, nil
 }
@@ -122,7 +123,7 @@ func (s *Service) resolve(ctx context.Context, plan exportPlan) (resolved, error
 			return resolved{}, err
 		}
 		if view.TableID != plan.TableID {
-			return resolved{}, errNotFound("view")
+			return resolved{}, errs.NotFound("view")
 		}
 		// The columns of a view export are the visible field set of the view
 		// read: the export projection takes its mask from views.EffectiveRead

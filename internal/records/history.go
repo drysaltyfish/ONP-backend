@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/db"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/jackc/pgx/v5"
 )
@@ -75,7 +76,7 @@ func (s *Service) RecordHistory(ctx context.Context, recordID string, query Hist
 		return RecordHistory{}, err
 	}
 	if !matchesPredicate(s.registry, newFieldSet(scope.Fields).byID, record.Data, scope.Desc.RowPredicate) {
-		return RecordHistory{}, errNotFound("record")
+		return RecordHistory{}, errs.NotFound("record")
 	}
 	filter := historyFilter{tableID: scope.Table.ID, recordID: recordID, actorID: query.ActorID,
 		from: historyFrom(query.From, s.historyCutoff(scope.Table.TenantID)), to: query.To}
