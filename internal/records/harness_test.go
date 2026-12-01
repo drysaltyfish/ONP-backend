@@ -27,7 +27,7 @@ import (
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-var testIDs = idgen.NewULID()
+var testIDs = idgen.Or(nil)
 
 // recordingPublisher captures the broadcast payloads and can be made to fail.
 // It replaces the collaboration fan-out through the published SetPublisher

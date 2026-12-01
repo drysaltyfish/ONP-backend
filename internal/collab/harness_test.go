@@ -38,7 +38,7 @@ import (
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-var testIDs = idgen.NewULID()
+var testIDs = idgen.Or(nil)
 
 var jwtSecret = []byte("collab-test-secret-0123456789abcdef")
 
@@ -94,7 +94,7 @@ type harness struct {
 	t        testing.TB
 	pool     *pgxpool.Pool
 	clk      *clock.Fixed
-	ids      *idgen.ULID
+	ids      idgen.Generator
 	log      *slog.Logger
 	audit    *audit.Service
 	policy   *policy.Service
@@ -116,7 +116,7 @@ func newHarness(t testing.TB) *harness {
 	t.Helper()
 	pool := testutil.Pool(t)
 	clk := &clock.Fixed{T: time.Now().UTC().Truncate(time.Second).Add(-time.Hour)}
-	ids := idgen.NewULID()
+	ids := idgen.Or(nil)
 	logBuf := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelError}))
 	auditSvc := audit.New(audit.Deps{Pool: pool, Log: log, Clock: clk, IDs: ids})

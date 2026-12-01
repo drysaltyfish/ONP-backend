@@ -22,7 +22,7 @@ import (
 
 // RequestID accepts a caller-provided ID or generates a ULID.
 func RequestID(next http.Handler) http.Handler {
-	gen := idgen.NewULID()
+	gen := idgen.Or(nil)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.Header.Get("X-Request-Id"))
 		if id == "" || len(id) > 64 {
