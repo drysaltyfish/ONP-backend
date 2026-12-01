@@ -82,7 +82,7 @@ func (s *Service) Submit(ctx context.Context, tableID string, r *http.Request) (
 	if err := checkImportFormat(staged.Format); err != nil {
 		return jobs.Job{}, err
 	}
-	src, err := openSource(staged.Path, staged.Format, staged.Sheet, scope.Fields, staged.Mapping, staged.IgnoreUnknown)
+	src, err := openSource(staged.Path, staged.Format, staged.Sheet, scope.Fields, staged.Mapping, staged.IgnoreUnknown, s.registry)
 	if err != nil {
 		return jobs.Job{}, err
 	}
@@ -568,7 +568,7 @@ func (s *Service) dryRun(ctx context.Context, run *jobs.Run, params importParams
 	if err != nil {
 		return nil, err
 	}
-	src, err := openSource(params.Path, params.Format, params.Sheet, scope.Fields, params.Mapping, params.IgnoreUnknown)
+	src, err := openSource(params.Path, params.Format, params.Sheet, scope.Fields, params.Mapping, params.IgnoreUnknown, s.registry)
 	if err != nil {
 		return nil, err
 	}
@@ -647,7 +647,7 @@ func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParam
 	if err != nil {
 		return nil, err
 	}
-	src, err := openSource(params.Path, params.Format, params.Sheet, scope.Fields, params.Mapping, params.IgnoreUnknown)
+	src, err := openSource(params.Path, params.Format, params.Sheet, scope.Fields, params.Mapping, params.IgnoreUnknown, s.registry)
 	if err != nil {
 		return nil, err
 	}
