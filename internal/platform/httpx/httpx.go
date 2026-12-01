@@ -17,6 +17,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
+	"github.com/go-chi/chi/v5"
 )
 
 // RequestID accepts a caller-provided ID or generates a ULID.
@@ -196,6 +197,13 @@ func NotFound(w http.ResponseWriter, r *http.Request) {
 // MethodNotAllowed is the canonical 405.
 func MethodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	errs.Write(w, r, errs.New("method.not_allowed", http.StatusMethodNotAllowed, "method not allowed"))
+}
+
+// PathParam returns the named chi route parameter of the request, or "" when
+// the route does not declare it. Handlers use it instead of importing the
+// router to read path values.
+func PathParam(r *http.Request, name string) string {
+	return chi.URLParam(r, name)
 }
 
 // ClientIP extracts a best-effort client IP.
