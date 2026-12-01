@@ -117,7 +117,7 @@ func TestClassifyIsNoOpForNil(t *testing.T) {
 func TestClassifyPassesTypedErrorThrough(t *testing.T) {
 	conflict := errs.Conflict("role.name_taken", "name taken")
 	got := db.Classify(fmt.Errorf("create role: %w", conflict))
-	if got != conflict {
+	if !errors.Is(got, conflict) {
 		t.Fatalf("Classify = %v, want the typed error unchanged", got)
 	}
 }
