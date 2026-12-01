@@ -379,10 +379,10 @@ func rewriteFieldOrder(fields []data.Field, cfg Config) Config {
 	return cfg
 }
 
-// readPlan is one stored configuration resolved against the active fields of
+// ReadPlan is one stored configuration resolved against the active fields of
 // its table: the filter, sort and field mask the query pipeline takes, the
 // group dimensions it orders by, and the degradations of the read.
-type readPlan struct {
+type ReadPlan struct {
 	Filter map[string]any
 	Sort   []query.SortKey
 	Mask   []string
@@ -393,8 +393,11 @@ type readPlan struct {
 	Warnings []Warning
 }
 
-// effectiveRead turns a stored configuration into the read request of the
-// query pipeline and the degradations it reported. The mask is the visible
+// EffectiveRead turns a stored configuration into the read request of the
+// query pipeline and the degradations it reported. It is the single
+// field-trimming and configuration-degradation entry point of spec D8.1: the
+// view record read, the export projection and the view detail response all take
+// their columns and their warnings from this one plan. The mask is the visible
 // field set: a field the configuration never listed stays visible (a field
 // added after the view was created must not disappear from every view), a
 // hidden field is left out, and a field that no longer exists is reported as a
@@ -402,7 +405,7 @@ type readPlan struct {
 // is dropped as a whole: pruning a leaf out of an or/not group would change the
 // meaning of the stored filter, and the row predicate is applied on top anyway,
 // so dropping it can only widen the caller's own result, never its permissions.
-func effectiveRead(fields []data.Field, viewType Type, cfg Config) readPlan {
+func EffectiveRead(fields []data.Field, viewType Type, cfg Config) ReadPlan {
 	active := make(map[string]data.Field, len(fields))
 	for _, field := range fields {
 		active[field.ID] = field
@@ -507,7 +510,7 @@ func effectiveRead(fields []data.Field, viewType Type, cfg Config) readPlan {
 	for _, warning := range formWarnings(cfg.Form, fields) {
 		warn(warning.Field, warning.Code, warning.Message)
 	}
-	return readPlan{Filter: filter, Sort: sort, Mask: mask, Group: group, Warnings: warnings}
+	return ReadPlan{Filter: filter, Sort: sort, Mask: mask, Group: group, Warnings: warnings}
 }
 
 // normalizeConfig repairs a stored configuration read from the database: a

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/records"
@@ -24,12 +25,6 @@ import (
 type ReadSeam interface {
 	ReadScope(ctx context.Context, tableID string) (records.ReadScope, error)
 	GetRecordInScope(ctx context.Context, scope records.ReadScope, recordID string) (records.Record, error)
-}
-
-// LimitProvider returns the effective page size cap of a tenant. It can only
-// lower the protocol maximum of 1000.
-type LimitProvider interface {
-	PageLimit(tenantID string) int
 }
 
 // ResultDecorator expands stored cell values into the read shape their field
@@ -49,8 +44,8 @@ type Deps struct {
 	Pool    *pgxpool.Pool
 	Log     *slog.Logger
 	Records ReadSeam
-	// Config supplies limit.page_size.
-	Config LimitProvider
+	// Config supplies limit.page_size. A nil service keeps the protocol cap.
+	Config *configsvc.Service
 	// Registry is the field type registry; it defaults to fieldtype.Default.
 	Registry *fieldtype.Registry
 	// CursorSecret signs the opaque cursors. Startup fails without it.
@@ -65,7 +60,7 @@ type Service struct {
 	pool      *pgxpool.Pool
 	log       *slog.Logger
 	records   ReadSeam
-	config    LimitProvider
+	config    *configsvc.Service
 	registry  *fieldtype.Registry
 	secret    []byte
 	decorator ResultDecorator
@@ -189,10 +184,11 @@ func (s *Service) catalog(scope records.ReadScope) *catalog {
 
 // pageLimit is the effective page cap of the tenant.
 func (s *Service) pageLimit(tenantID string) int {
-	if s.config == nil {
+	provider := configsvc.PageLimitProvider(s.config)
+	if provider == nil {
 		return protocolMax
 	}
-	value := s.config.PageLimit(tenantID)
+	value := provider.PageLimit(tenantID)
 	if value <= 0 || value > protocolMax {
 		return protocolMax
 	}

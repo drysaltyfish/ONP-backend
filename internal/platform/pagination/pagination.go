@@ -150,9 +150,19 @@ func resolveLimit(q url.Values, provider LimitProvider, tenantID string) (int, e
 		limit = n
 	}
 	if limit > effective {
-		return 0, errs.New("limit.page_size_exceeded", http.StatusUnprocessableEntity, "limit exceeds effective page size")
+		return 0, PageSizeExceeded(limit, effective)
 	}
 	return limit, nil
+}
+
+// PageSizeExceeded is the 422 of a requested page size above the effective cap.
+// It is exported so the resources that resolve their own page size (record
+// history, search) reuse it instead of hand-writing the code and its details.
+func PageSizeExceeded(current, limit int) *errs.Error {
+	e := errs.New("limit.page_size_exceeded", http.StatusUnprocessableEntity,
+		"limit exceeds effective page size")
+	e.Details = map[string]any{"resource": "limit.page_size", "current": current, "limit": limit}
+	return e
 }
 
 // resolveOffset returns 0 when the parameter is absent, meaning first page.

@@ -23,6 +23,18 @@ type UsageProvider interface {
 	Usage(ctx context.Context, tenantID string) (Usage, error)
 }
 
+// PageLimitProvider resolves the page-size seam of a slice for the pagination
+// entry points. A slice composed without a configuration service passes nil;
+// the pagination resolver then keeps the protocol cap as the effective page
+// size. Every slice that pages resolves its provider here, so the nil case is
+// written once (spec §6, record history and the view read share it).
+func PageLimitProvider(svc *Service) pagination.LimitProvider {
+	if svc == nil {
+		return nil
+	}
+	return svc.Limits()
+}
+
 // Limits evaluates the limit.* configuration keys. Every limit is read from
 // the same snapshot as configuration; there is no second store.
 type Limits struct {

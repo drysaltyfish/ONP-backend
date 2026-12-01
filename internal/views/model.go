@@ -127,6 +127,11 @@ type View struct {
 	Version    int        `json:"version"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+	// Warnings reports the configuration degradations of the read: a member that
+	// names a field the table no longer has, or a field that can no longer serve
+	// the member it backs (spec D2.9). It is response metadata resolved on read
+	// from the stored configuration, never a stored column.
+	Warnings []Warning `json:"warnings,omitempty"`
 
 	TenantID  string     `json:"-"`
 	DeletedAt *time.Time `json:"-"`

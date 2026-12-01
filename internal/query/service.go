@@ -144,7 +144,7 @@ func (s *Service) pageParams(tenantID string, req Request) (int, *int, error) {
 	}
 	effective := s.pageLimit(tenantID)
 	if limit > effective {
-		return 0, nil, errPageSizeExceeded(limit, effective)
+		return 0, nil, pagination.PageSizeExceeded(limit, effective)
 	}
 	if req.Offset != nil && *req.Offset < 0 {
 		return 0, nil, errs.Fields("offset must be a non-negative integer",
@@ -246,12 +246,6 @@ func project(cat *catalog, record records.Record, selection, mask map[string]str
 	sort.Strings(omitted)
 	out.FieldsOmitted = omitted
 	return out
-}
-
-func errPageSizeExceeded(current, limit int) *errs.Error {
-	e := errs.New("limit.page_size_exceeded", 422, "limit exceeds the effective page size")
-	e.Details = map[string]any{"resource": "limit.page_size", "current": current, "limit": limit}
-	return e
 }
 
 func errInvalidFieldID(fieldID string) *errs.Error {

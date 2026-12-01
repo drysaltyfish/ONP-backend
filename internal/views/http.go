@@ -3,6 +3,7 @@ package views
 import (
 	"net/http"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -104,7 +105,7 @@ func (s *Service) handleDuplicate(w http.ResponseWriter, r *http.Request) (httpx
 }
 
 func (s *Service) handleRecords(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	both, err := pagination.ForBoth(r, s.limitProvider(), reqctx.TenantID(r.Context()))
+	both, err := pagination.ForBoth(r, configsvc.PageLimitProvider(s.config), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
@@ -120,12 +121,4 @@ func (s *Service) handleRecords(w http.ResponseWriter, r *http.Request) (httpx.R
 		GroupsTruncated: page.GroupsTruncated,
 		Warnings:        page.Warnings,
 	}}, nil
-}
-
-// limitProvider adapts the configured page cap to the pagination entry points.
-func (s *Service) limitProvider() pagination.LimitProvider {
-	if s.config == nil {
-		return nil
-	}
-	return s.config.Limits()
 }
