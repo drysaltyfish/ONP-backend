@@ -93,7 +93,7 @@ erDiagram
 | 里程碑 | 主题 | 完成判据（可演示） | 主要能力域 |
 |---|---|---|---|
 | **M1** | 数据内核与实时协同 | 两个客户端同时编辑同一张表实时可见；越权用户读不到该隐藏的行与字段；审计可还原一次改动 | 身份、数据模型、记录与查询、协同、权限（基座）、视图（最小）、平台（审计/限额） |
-| **M2** | 呈现与协作 | 一份数据多视图呈现且筛选互不干扰；评论与历史可追溯到人；Excel 可导入导出 | 视图（全类型）、协作（评论/历史）、数据进出、关联与查找引用、搜索 |
+| **M2** | 呈现与协作 | 一份数据多视图呈现且筛选互不干扰；评论与历史可追溯到人；Excel 可导入导出 | 视图（全类型）、协作（评论/历史）、数据进出、关联与查找引用、搜索、聚合、视图级权限 |
 | **M3** | 数据进出与公式 | 匿名表单安全落库；公式改动自动重算；外部系统可订阅事件 | 表单收集、公式引擎、事件与出站、配额与运维、备份恢复 |
 | **M4** | 流程与洞察 | 「新增记录 → 通知 → 汇总」全自动闭环 | 工作流、仪表盘、通知 |
 | **M5** | 智能与组装 | 未配置 AI 时功能整体关闭且不影响其他能力；页面可组装成应用 | AI、页面、插件扩展点 |
@@ -157,15 +157,18 @@ gantt
 
 | `x-pagination` | 资源 | 请求 | 响应 |
 |---|---|---|---|
-| `offset` | apps、tables、fields、users、groups、tenants、roles、role-bindings | `?offset=&limit=` | `items` + `total` |
-| `both`（offset + cursor） | records 列表、records:query、视图取数 `views/{id}/records`、admin/audit、admin/alerts | `offset` 或 `cursor` 二选一 + `limit` | offset 页 `items`+`total`；cursor 页 `items`+`next_cursor` |
-| `none` | 其余非列表端点，以及不分页的小列表（如 `groups/{id}/members`、`tables/{id}/views`） | 无分页参数 | 无 `total`/`next_cursor` |
+| `offset` | apps、tables、fields、users、groups、tenants、roles、role-bindings、导入与导出任务列表（`tables/{id}/imports`、`tables/{id}/exports`）、notifications、comments、表级 history（`tables/{id}/history`） | `?offset=&limit=` | `items` + `total` |
+| `both`（offset + cursor） | records 列表、records:query、视图取数 `views/{id}/records`、共享视图取数 `shared/views/{token}/records`、admin/audit、admin/alerts | `offset` 或 `cursor` 二选一 + `limit` | offset 页 `items`+`total`；cursor 页 `items`+`next_cursor` |
+| `none` | 其余非列表端点（含 `records:aggregate`、`records:search`、记录级 history、任务详情 `jobs/{id}`、`imports/{id}`、`exports/{id}`、产物下载、`notifications:read`、`admin/audit/exports`、`admin/search:reindex`），以及不分页的小列表（如 `groups/{id}/members`、`tables/{id}/views`） | 无分页参数 | 无 `total`/`next_cursor` |
 
 - `limit` 默认 100、上限 1000（协议上限）；租户配置只能下调上限，不能放宽。
 - 只有 `offset` 的资源收到 `?cursor=` 返回 422 `pagination.cursor_unsupported`：不静默按 offset
   返回第一页，否则客户端会把「第一页」当成「已到末页」。
 - `both` 资源在同一请求里同时给 `offset` 与 `cursor` 仍返回 422 `validation.invalid`（没有优先级）。
 - cursor 页不返回 `total`：翻页不回退成全表 count。需要总数的客户端用 offset 形态。
+- 分组视图取数虽然标 `both`，但只接受 offset：带 `cursor` 返回 422 `pagination.cursor_unsupported`，
+  分组页也不返回 `next_cursor`（键集游标不携带分组维度）。
+- 搜索与聚合标 `none`：两者都不分页；搜索的 `limit` 默认 20、上限 100，命中超出时置 `truncated`。
 - 游标由 HMAC-SHA256 签名（密钥来自 `CURSOR_SECRET`），篡改、跨表、跨排序一律 422。
 - `keyset`（纯游标）目前没有资源，枚举值保留给后续新增的列表声明。
 
@@ -198,11 +201,17 @@ gantt
 | 单选/多选选项数 | 2,000 |
 | 单次批量写入 | 1,000 条 |
 | 单页返回 | 1,000 条 |
+| 单次导入文件 | 50 MiB（`limit.import_file_bytes`） |
+| 单次导入数据行 | 100,000 行（`limit.import_rows`） |
+| 单次表级恢复记录 | 10,000 条 |
+| 搜索返回 | 100 条（默认 20，不翻页） |
 | 单租户请求速率 | 100 req/s（用户级 20 req/s） |
 | 单租户协同连接 | 500 |
 | 单条协同消息 | 64 KB |
+| 任务 worker | 2 个（单租户并发 1） |
 | 每记录评论数 | 1,000 |
 | 审计保留 | 180 天 |
+| 产物保留 | 7 天（过期下载 410） |
 | 单请求超时 | 30 s |
 
 ### 6.2 性能目标（p95，单实例基准）
@@ -357,9 +366,9 @@ gantt
 
 ### F-MDL-010 双向关联与查找引用
 - 里程碑：M2
-- 行为：双向关联在两侧维护反向索引；查找引用按关联路径取对端字段值（只读、不落库）。
-- 验收：Given A 表关联 B 表，When 在 B 侧写入关联，Then A 侧立即可见且一致性可在 1 次事务内保证；Given 引用链超过 2 跳，Then 拒绝并提示 `validation.link_depth_exceeded`。
-- API：`POST /v1/tables/{table_id}/fields`（`type=duplex_link` / `lookup`）｜数据：`fields`、`record_links`｜权限：`table:manage`
+- 行为：双向关联以 `record_links` 为唯一事实源，两侧字段互为镜像（写一侧即派生另一侧，删除正向字段联动删除反向字段）；`records.data` 里的关联值是派生快照，每日修复任务保证与边表一致。`lookup` 经本表一个关联字段单跳读对端字段值，只读、不落库，不做 rollup/二次展开。
+- 验收：Given A 表关联 B 表，When 在 B 侧写入关联，Then A 侧立即可见，且边表与两侧镜像在同一事务内写完；Given `lookup` 引用另一个 `lookup` 或指向对端表的 `lookup` 字段（需要第二跳），Then 422 `validation.link_depth_exceeded`；Given 删除正向关联字段，Then 反向字段联动删除；Given 写 `lookup` 单元格，Then 422 `field.readonly`。
+- API：`POST /v1/tables/{table_id}/fields`（`type=duplex_link` / `lookup`）｜数据：`fields`、`record_links`（`records.data` 为派生快照）｜权限：`table:manage`
 
 ### F-MDL-011 公式字段
 - 里程碑：M3
@@ -421,15 +430,15 @@ gantt
 
 ### F-REC-008 聚合统计
 - 里程碑：M2
-- 行为：`count/sum/avg/min/max` + `group_by`（最多 2 个维度），返回桶与基数；受行级权限约束。
-- 验收：Given 用户仅可见部分行，Then 聚合只统计其可见行；Given 分组维度超限，Then 422。
-- API：`POST /v1/tables/{table_id}/records:aggregate`｜数据：`records`｜权限：`record:read`
+- 行为：`count/sum/avg/min/max` + `group_by`（最多 2 个维度）返回桶与指标；`count` 允许任意存储字段，其余指标只允许数字字段；分组维度白名单为文本、单选、多选、日期、复选框、人员、关联，`lookup`/公式字段与数字字段作维度一律 422 `validation.aggregate_not_supported`；桶上限 1,000（超出返回前 1,000 个桶并置 `truncated`，同时记 warning，不静默截断）；指标值按精确 numeric 计算后以规范十进制数字返回；受行级权限与字段可读性约束，`x-pagination: none`。
+- 验收：Given 用户仅可见部分行，Then 聚合只统计其可见行；Given 分组维度超过 2 个或类型不可枚举，Then 422 `validation.aggregate_not_supported`；Given 桶数超过 1,000，Then 返回前 1,000 个并置 `truncated: true`。
+- API：`POST /v1/tables/{table_id}/records:aggregate`（`x-pagination: none`）｜数据：`records`｜权限：`record:read`
 
 ### F-REC-009 全表搜索
 - 里程碑：M2
-- 行为：对指定字段做全文/前缀匹配，支持高亮片段；依赖 PG 全文索引（`tsvector` 生成列）。
-- 验收：Given 搜索词命中 3 条，Then 返回 3 条并按相关度排序；Given 未建索引字段，Then 明确提示性能降级而非静默慢查。
-- API：`GET /v1/tables/{table_id}/records:search?q=`｜数据：`records`、`search_index`｜权限：`record:read`
+- 行为：对调用者可读的文本类字段（`text`/`phone`/`url`）做分词搜索并返回高亮片段：分词器是 gse（进程启动构建一次，可用业务词典），索引是 `record_search` 上的 `to_tsvector('simple', tokens)` 表达式 GIN，查询用 `plainto_tsquery('simple')` 做全词 AND 匹配；索引在写事务内维护（创建、更新、单元格写入、软删、恢复、字段删除与恢复同步），失败整体回滚。命中按记录 ID 升序、不按相关度打分，`limit` 默认 20、上限 100，`x-pagination: none`（`truncated` 表示命中超出 `limit`）。索引的词空间由配置键 `search.model` 记录，与运行模型不一致时返回 409 `search.reindex_required`；`POST /v1/admin/search:reindex` 触发按租户全量重建（202 + Job），启动自检为不一致的活跃租户入队。
+- 验收：Given 搜索词命中 3 条，Then 返回 3 条与高亮片段，不可读字段既不参与匹配也不出现在返回里；Given 命中数超过 `limit`，Then 置 `truncated: true` 且不提供翻页；Given `search.model` 与运行模型不一致，Then 409 `search.reindex_required` 而不返回半成品结果；Given 触发 reindex，Then 任务进度可查，完成后 `search.model` 写回并恢复可搜。
+- API：`GET /v1/tables/{table_id}/records:search?q=&fields=&limit=`、`POST /v1/admin/search:reindex`｜数据：`records`、`record_search`、`configs`（`search.model`）｜权限：`record:read` / `platform_admin`
 
 ### F-REC-010 字段级校验规则
 - 里程碑：M1
@@ -479,9 +488,9 @@ gantt
 
 ### F-COL-007 文本合并
 - 里程碑：M1 段落级 → M2 字符级
-- 行为：文本/长文本字段不整体覆盖，按行块合并（M1），后续升级为字符级 CRDT 合并；合并结果显示为一次操作。
-- 验收：Given 两人同时在不同段落追加，Then 两段都保留；Given 同一字符位同时输入，Then 收敛为确定结果且不静默丢失输入（M2 验收）。
-- API：WebSocket `text_merge`（内部）｜数据：`records`、`text_crdt`（M2）｜权限：字段写权限
+- 行为：文本字段不再整体覆盖，改为字符级 CRDT 合并：一个 `(record, field)` 一个 ygo 文档（Yjs V1/V2 线格式兼容），并发插入/删除任意位置都收敛，不静默丢输入；客户端断线后带 `state_vector` 发 `text_state` 只补增量，落后过多或服务端重建时回 `text_snapshot`（语义是替换本地文档）。字符事实源是 `text_crdt`（压缩快照 + 状态向量 + `through_seq`）与 `text_crdt_updates`（快照后的增量，200 条或 512 KiB 触发压缩），`records.data` 的文本是渲染快照：渲染结果仍以普通 `cell_write` 写回，字段权限、行谓词、校验、版本与表序号照旧；`merge3` 只保留给只带 `value` 的旧客户端与降级兜底。
+- 验收：Given 两人同时在不同位置输入，Then 两端收敛且不丢字；Given 同一字符位同时输入，Then 收敛为确定结果且不静默丢失输入；Given 客户端带 `state_vector` 重连，Then 只收到该向量之后的增量（`update` 为空表示已最新）；Given 文档无法重建（缺基线、状态损坏或与 `records.data` 分歧），Then 以 `records.data` 为基线重建并给出 `degraded_reason` 与告警，文本不丢。
+- API：WebSocket `op{text_update}`、`text_state` → `text_update` / `text_snapshot`｜数据：`records.data`（派生）、`text_crdt`、`text_crdt_updates`｜权限：字段读写权限（只能写不能读的调用方拒绝，避免回传全文）
 
 ### F-COL-008 背压与连接限额
 - 里程碑：M1
@@ -495,8 +504,8 @@ gantt
 
 ### F-VEW-001 创建视图
 - 里程碑：M1（表格视图）、M2（看板/日历/甘特/表单）
-- 行为：为数据表创建视图，指定类型与初始配置；画册视图因依赖附件标记未排期。
-- 验收：Given 视图类型不在已支持清单，Then 422 `validation.view_type_unsupported`；Given 达上限，Then 409 `limit.view_count_exceeded`。
+- 行为：为数据表创建视图，类型为 `grid`/`kanban`/`calendar`/`gantt`/`form` 五种之一，逐类型校验配置——`grid` 无额外要求（`group` 仍可配，≤2 个可枚举字段）；`kanban` 的 `config.group` 恰 1 个单选/多选字段；`calendar` 的 `config.date_field` 必填且为日期字段；`gantt` 的 `config.start_field` 与 `config.end_field` 必填、均为日期字段且不同（起止顺序由前端处理）；`form` 的 `config.form` 必填（字段属于本表、必填规则成立、提交限制合法）。类型只决定配置校验与前端渲染，不新增取数端点；类型创建后不可修改（切换需复制或新建）。画册视图因依赖附件标记未排期。
+- 验收：Given 视图类型不在五种之内，Then 422 `validation.view_type_unsupported`（`details.supported` 列出五种）；Given 类型专属小节缺失或字段类型不符（如 `kanban` 无 `group`、`calendar` 的 `date_field` 不是日期），Then 422 `validation.invalid` 且 `details.fields[0].field` 指向该小节；Given 非 `form` 类型携带 `config.form`，Then 422 `validation.invalid`；Given 达上限，Then 409 `limit.view_count_exceeded`。
 - API：`POST /v1/tables/{table_id}/views`｜数据：`views`｜权限：`view:manage`
 
 ### F-VEW-002 视图查询与生命周期
@@ -507,8 +516,8 @@ gantt
 
 ### F-VEW-003 筛选、排序与分组配置
 - 里程碑：M1（筛选/排序）、M2（分组）
-- 行为：视图保存自己的筛选 DSL、排序键与分组键；与记录查询共用同一 DSL 编译器；配置变更立即生效。
-- 验收：Given 两视图不同筛选，Then 取数互不影响；Given 分组字段被删除，Then 视图降级为无分组并提示修复。
+- 行为：视图保存自己的筛选 DSL、排序键与分组键；与记录查询共用同一 DSL 编译器与校验器；分组是最多 2 个可枚举字段（与聚合 `group_by` 同一白名单，保存时即校验，不留下「存得下、读不出」的配置）；配置变更立即生效。分组不是 M2 的拒绝项，取数侧按分组键优先排序并额外返回分组摘要。
+- 验收：Given 两视图不同筛选，Then 取数互不影响；Given 分组字段被删除，Then 视图降级为无分组并提示修复；Given 分组超过 2 个字段或字段类型不可枚举，Then 422 `validation.invalid`（`details.fields[0].field=config.group`）；Given 分组视图取数带 `cursor`，Then 422 `pagination.cursor_unsupported`。
 - API：`PATCH /v1/views/{view_id}`（`filter/sort/group`）｜数据：`views.config`｜权限：`view:manage`
 
 ### F-VEW-004 字段显隐与展示配置
@@ -519,27 +528,27 @@ gantt
 
 ### F-VEW-005 视图取数
 - 里程碑：M1
-- 行为：按视图配置（筛选 + 排序 + 分组 + 字段）返回数据；支持 offset 与 cursor；自动叠加行级谓词。
-- 验收：Given 视图筛选与权限谓词同时存在，Then 二者取交集且不可绕过；Given 视图引用已删除字段，Then 自动忽略并在响应 `warnings` 中说明。
-- API：`GET /v1/views/{view_id}/records`｜数据：`views`、`records`｜权限：`record:read`
+- 行为：按视图配置（筛选 + 排序 + 分组 + 字段）返回数据，自动叠加行级谓词与字段裁剪；分组视图额外返回 `groups[]` 摘要（一维 `{field_id, value, count}`，二维再带 `key` 标识叶子分组）与 `groups_truncated`：摘要由与聚合同一次编译产出（同一筛选、同一行谓词、同一桶上限 1,000），`items` 的顺序是分组键优先、再视图排序、最后记录 ID 收尾，因此两者分组键首次出现顺序严格一致。分组视图**只支持 offset**，带 `cursor` 返回 422 `pagination.cursor_unsupported` 且分组页不返回 `next_cursor`；非分组视图支持 offset 与 cursor。
+- 验收：Given 视图筛选与权限谓词同时存在，Then 二者取交集且不可绕过；Given 视图引用已删除字段，Then 自动忽略并在响应 `warnings` 中说明；Given 分组视图取数，Then `groups` 与 `items` 的分组顺序一致，超过 1,000 个分组时 `groups_truncated: true` 而 `items` 不受影响；Given 分组视图带 `cursor`，Then 422 `pagination.cursor_unsupported`；Given 分组字段对调用者不可读，Then 403 `field.forbidden`。
+- API：`GET /v1/views/{view_id}/records`｜数据：`views`、`records`｜权限：`view:read` + `record:read`
 
 ### F-VEW-006 视图可见性与共享
 - 里程碑：M2
-- 行为：视图可设为公共/个人/指定主体可见；共享链接需令牌，不提供匿名读。
-- 验收：Given 视图设为仅指定组可见，Then 其他成员 403 `view.forbidden`；Given 撤销共享，Then 已发出的链接立即失效。
-- API：`PATCH /v1/views/{view_id}/sharing`｜数据：`views.visibility`｜权限：`view:manage`
+- 行为：视图可见性为 `public`/`personal`/`restricted`（创建时只接受前两种，`restricted` 由共享端点设置且必须至少一个主体），`restricted` 的主体白名单（user/group）落 `view_subjects`，主体必须属于本租户（不存在与跨租户同一答案，不泄露存在性）；共享令牌只存 SHA-256（明文只在 201 响应出现一次），落 `view_share_tokens`，缺省 30 天过期、可撤销、撤销即失效。共享链接**需登录**，令牌只解锁视图的可见性与配置，不放宽记录与字段权限。共享变更写审计 `view.share.update` 并广播 `authz.changed`，不递增 `views.version`。
+- 验收：Given 视图设为仅指定组可见，Then 其他成员 403 `view.forbidden` 且列表中不可见；Given 匿名访问 `/v1/shared/views/{token}/records`，Then 401；Given 令牌被撤销、过期或跨租户，Then 403 `view.share_token_invalid`；Given 令牌有效但调用者无 `record:read` 或命中行谓词之外，Then 仍按记录权限拒绝，令牌不放宽。
+- API：`GET|PATCH /v1/views/{view_id}/sharing`、`POST /v1/views/{view_id}/sharing/tokens`、`DELETE /v1/views/{view_id}/sharing/tokens/{token_id}`、`GET /v1/shared/views/{token}/records`｜数据：`views.visibility`、`view_subjects`、`view_share_tokens`｜权限：`view:manage`（共享管理）/ `view:read` + `record:read`（令牌取数）
 
 ### F-VEW-007 视图配置协同
 - 里程碑：M2
-- 行为：同一视图的配置变更进入协同通道（与记录同源 `seq`），冲突以版本号裁决并提示“已有人修改该视图”。
-- 验收：Given 两人同时改筛选，Then 后者收到冲突提示并可选择覆盖或放弃；Given 覆盖，Then 审计记录前后配置差异。
-- API：WebSocket `view_op`｜数据：`views`、`operations`｜权限：`view:manage`
+- 行为：视图配置走**独立版本空间**：`PATCH /v1/views/{view_id}`、`PATCH /v1/views/{view_id}/form`、`DELETE /v1/views/{view_id}` 提交后广播 `view_op{view_id, table_id, version, config, actor_id, at}` 或 `view_deleted{view_id, table_id, version, actor_id, at}`；载荷是**整份**配置（含表单、分组、字段列表），不是增量。版本由 `views.version` 唯一裁决：PATCH 的 `version` 不匹配返回 409 `view.version_conflict` 且不广播，不存在静默覆盖。视图事件**不占表 `seq`**：不写 `operations`、不推进表序号、不进入记录 `resume` 游标；只投递给提交时可见性快照内对该视图有 `view:read` 的订阅者。补齐语义是**快照一致**：服务端不重放视图事件，客户端重连后拉 `GET /v1/views/{view_id}` 覆盖本地；视图帧可丢弃，丢弃不影响记录实时性。
+- 验收：Given 两人同时改同一视图，Then 后到者 409 `view.version_conflict` 且不广播、配置不被静默覆盖；Given 断线后重连，Then 以拉取视图详情为准（快照一致），记录 `seq` 不因视图事件推进；Given 订阅者失去该视图可见性，Then 收不到视图帧；Given 成功更新，Then 审计 `view.update` 记录前后配置差异。
+- API：WebSocket `view_op` / `view_deleted`｜数据：`views`（`version`、`config`）｜权限：`view:manage`（写入）/ `view:read`（投递）
 
 ### F-VEW-008 表单视图配置
 - 里程碑：M2
-- 行为：表单视图定义字段顺序、必填、说明与提交限制；表单是视图的一种，`form_id` 即 `view_id`。
-- 验收：Given 表单设为限填一次，Then 同一身份重复提交 409 `form.already_submitted`；Given 表单字段被删除，Then 保存配置时校验失败并指出。
-- API：`GET|PATCH /v1/views/{view_id}/form`｜数据：`views.config.form`｜权限：`view:manage`
+- 行为：表单视图定义字段顺序、必填、说明与提交限制（`once_per_identity`、`total`、`opens_at`/`closes_at`）；表单是视图的一种，`form_id` 即 `view_id`，配置落 `views.config.form`。M2 **只做配置读写**：`GET|PATCH /v1/views/{view_id}/form`，PATCH 是整段替换、`version` 可选；没有 `config.form` 的视图返回 200 与默认限制，不返回 404。公开表单的读取与提交端点（`GET /v1/public/forms/{form_id}`、`POST /v1/public/forms/{form_id}/submissions`）属 M3（F-IOF-004/005），M2 不挂载、返回 404。
+- 验收：Given 非 `form` 类型视图携带 `config.form`，Then 422 `validation.invalid`（`details.fields[0].field=config.form`）；Given 字段被删除或类型不再可必填，Then 配置降级并写 `warnings`（`view.field_deleted` / `view.config_degraded`），保存时校验失败并指出；Given M2 访问公开表单端点，Then 404（限填一次等提交期语义由 M3 的提交端点执行，`409 form.already_submitted` 属 M3）。
+- API：`GET|PATCH /v1/views/{view_id}/form`｜数据：`views.config.form`｜权限：`view:read` / `view:manage`
 
 ---
 
@@ -577,9 +586,9 @@ gantt
 
 ### F-PRM-006 视图级权限
 - 里程碑：M2
-- 行为：视图可见性与可编辑性受角色约束；不可见视图不出现在列表且直接访问 403。
-- 验收：Given 视图对角色隐藏，Then 列表不含且直连 403；Given 视图可读不可改，Then PATCH 403 而 GET 正常。
-- API：随视图接口生效｜数据：`views.visibility`、`roles`｜权限：系统
+- 行为：视图动作 `view:read`/`view:manage` 按**应用 → 数据表 → 视图**三级绑定继承（`manage` 蕴含 `read`）；视图绑定的资源是 `{type: view, id: view_id, table_id}`，只覆盖它指名的那一个视图，创建与列表没有具体视图（资源不带视图 ID），因此视图绑定不能授予「建视图」。视图绑定只能声明 `view` 家族，携带行谓词或字段权限是 422 `validation.permission_scope`。判定顺序固定为**可见性 → 视图动作 → 记录与字段权限**：个人视图对非创建者 404、`restricted` 视图对非白名单主体 403 `view.forbidden`、随后才判 `view:read`/`view:manage`，最后 `GET /views/{id}/records` 仍要求 `record:read` 并施加行谓词与字段裁剪。共享令牌只解锁视图的可见性与配置，不放宽记录权限。
+- 验收：Given 视图对角色隐藏，Then 列表不含且直连 403 `view.forbidden`；Given 视图可读不可改，Then PATCH 403 而 GET 正常；Given 视图绑定携带行谓词或字段权限，Then 422 `validation.permission_scope`；Given 撤销视图绑定，Then 下一个请求即 403 `perm.denied`（无缓存窗口）；Given 持有共享令牌但无 `record:read`，Then 403 `perm.denied`。
+- API：随视图接口生效（`POST /v1/apps/{app_id}/role-bindings` 的 `resource_type=view`）｜数据：`views.visibility`、`view_subjects`、`role_bindings`｜权限：系统
 
 ### F-PRM-007 管理面作用域
 - 里程碑：M1
@@ -599,33 +608,33 @@ gantt
 
 ### F-CLB-001 发表评论
 - 里程碑：M2
-- 行为：对记录或单元格发表评论，支持回复成串；评论不改变记录版本，不进入协同 `seq`。
-- 验收：Given 记录被删除，Then 其评论保留在历史中且不可新增；Given 每记录评论达上限，Then 409 `limit.comment_count_exceeded`。
-- API：`POST /v1/records/{record_id}/comments`｜数据：`comments`｜权限：`record:read` + `comment:create`
+- 行为：对记录或单元格发表评论，支持一层线程回复（回复回复时 `root_id` 仍是线程根）；评论是讨论而非数据写入——不改变记录 `version`、不写 `operations`、不推进表 `seq`。评论动作挂在**表**资源上，动作族为 `comment:create`（发表/回复）与 `comment:manage`（改删任意评论、解决任意线程）；单条记录活跃评论上限 1,000。
+- 验收：Given 记录被删除，Then 其评论保留且不可新增；Given 每记录活跃评论达 1,000，Then 409 `limit.comment_count_exceeded`（`details.current`/`details.limit`），且不落评论行与审计行；Given 调用者只有 `comment:create`（阅读者），Then 可发表但不能改删他人评论；Given 评论写入成功，Then 审计 `comment.create` 与评论同事务提交。
+- API：`POST /v1/records/{record_id}/comments`｜数据：`comments`｜权限：`record:read` + `table:comment:create`
 
 ### F-CLB-002 评论查询与状态
 - 里程碑：M2
-- 行为：按记录/表列出评论，支持已解决标记与软删除；被 @ 的用户出现在其待办中。
-- 验收：Given 评论被删除，Then 默认不返回但审计可查；Given 标记已解决，Then 列表过滤生效。
-- API：`GET /v1/records/{record_id}/comments`、`PATCH|DELETE /v1/comments/{comment_id}`｜数据：`comments`｜权限：`comment:manage`
+- 行为：按记录列出评论（offset 分页，线程根先于回复），支持已解决标记与软删除；改删需「作者本人**或** `comment:manage`」——`comment:create` 不包含改删他人评论的能力。记录对调用者不可见时一律 404 `comment.not_found`，不用 403 泄露评论仍存在。被 @ 的用户出现在其通知收件箱。
+- 验收：Given 评论被删除，Then 默认不返回但审计可查；Given 标记已解决，Then 列表过滤生效；Given 非作者且无 `comment:manage` 改删，Then 403 `perm.denied`；Given 列表带 `cursor`，Then 422 `pagination.cursor_unsupported`（只支持 offset）。
+- API：`GET /v1/records/{record_id}/comments`、`PATCH|DELETE /v1/comments/{comment_id}`｜数据：`comments`｜权限：`record:read` + `table:comment:manage`（改删）/ 作者本人
 
 ### F-CLB-003 @提及
 - 里程碑：M2
-- 行为：评论正文中以结构化提及引用用户或组，触发站内通知；被提及者必须对记录有读权限，否则降级为普通文本。
-- 验收：Given 提及无权限用户，Then 不产生通知且正文保留文本；Given 被提及者有权限，Then 收到一条待办通知。
-- API：随评论写入｜数据：`mentions`、`notifications`｜权限：`comment:create`
+- 行为：评论正文中以结构化提及（用户 ID / 组 ID）引用主体并触发站内通知：被提及主体必须对记录有读权限，否则 `notified=false`、不产生通知而正文与 `mentions[]` 原样保留；组按成员逐人判权，只通知有权限者；作者提及自己不产生通知；提及与通知在评论事务内一起提交或一起回滚。M2 交付**最小通知端点**：`GET /v1/notifications`（只返回本人、offset 分页、`unread_only` 时其 `total` 即未读数）与 `POST /v1/notifications:read`（幂等标记已读）；订阅、Webhook 与汇总仍属 M4（F-CLB-006）。
+- 验收：Given 提及无权限用户，Then 不产生通知且正文保留文本；Given 被提及者有权限，Then 收到一条未读通知并可标记已读（审计 `notification.read`）；Given 组提及，Then 只通知组内有权限的成员；Given 访问他人或跨租户通知，Then 404 `resource.not_found`。
+- API：随评论写入；`GET /v1/notifications`、`POST /v1/notifications:read`｜数据：`mentions`、`notifications`｜权限：`record:read` + `table:comment:create`（提及）/ 本人（收件箱）
 
 ### F-CLB-004 变更历史
 - 里程碑：M2
-- 行为：按记录/表查看字段级变更流水（谁、何时、旧值→新值），来源于协同 `operations`，支持时间范围与操作人过滤。
-- 验收：Given 一次批量更新 100 条，Then 历史逐条可查且可定位到同一 `request_id`；Given 无读权限字段，Then 历史中该字段值被裁剪。
+- 行为：按记录/表查看字段级变更流水（谁、何时、旧值→新值），事实源是协同 `operations`（一次写入的多条操作共享 `request_id`，不折叠），按 `created_at DESC, seq DESC` 分页，支持时间范围与操作人过滤；记录级 `x-pagination: none`（`limit` 默认 100、上限 1,000），表级 offset。保留窗口是**策略**而非仅清理计划：早于 `history.retention_days`（默认 180，租户可覆盖）的操作即使尚未被清理也不返回，`from` 早于窗口时夹到窗口下界。字段裁剪与记录读同源：不可读字段的条目整体省略，旧值与新值都不下发。
+- 验收：Given 一次批量更新 100 条，Then 历史逐条可查且可定位到同一 `request_id`；Given 无读权限字段，Then 该条目整体省略且响应带 `fields_omitted`；Given 目标时刻早于保留窗口，Then 422 `validation.history_unavailable` 并给出 `earliest_restorable_at`/`earliest_restorable_seq`；Given 表级历史带 `cursor`，Then 422 `pagination.cursor_unsupported`。
 - API：`GET /v1/records/{record_id}/history`、`GET /v1/tables/{table_id}/history`｜数据：`operations`｜权限：`record:read`
 
 ### F-CLB-005 历史恢复
 - 里程碑：M2
-- 行为：把记录或整表恢复到指定时间点/操作序号；恢复本身是一次新写入并留审计，不物理回滚日志。
-- 验收：Given 恢复到 T 时刻，Then 记录值等于 T 时刻状态且 `version` 继续递增；Given 期间字段被删除，Then 恢复跳过该字段并给出警告。
-- API：`POST /v1/records/{record_id}/restore`、`POST /v1/tables/{table_id}/history:restore`｜数据：`operations`、`records`｜权限：`record:update` / `table:manage`
+- 行为：把记录或整表恢复到指定时间点/操作序号（`to_seq` 与 `to_time` 二选一，都给或都不给 422）。记录级恢复**同步**、单事务，返回新记录与 `warnings`；表级恢复**异步**（202 + `table_restore` 任务），worker 在单事务内重放，进度按已重放记录数推进。回放取每个字段在目标点之前（含）最后一条 `cell_write` 的 `after`，只对与当前值不同的字段生成新写入，`version` 继续递增一次；恢复本身是一次新写入并写审计 `history.restore`，不物理回滚日志。不可恢复的字段跳过并进 `warnings`（`field.deleted`/`field.readonly`/`field.forbidden`/`field.required`/`field.invalid`）；表级恢复影响超过 10,000 条记录返回 422 `limit.restore_records_exceeded`，计数在排队前完成，被拒不产生任务。恢复产生的操作以 `broadcast_status=suppressed` 落库，提交后广播一条 `table_changed{reason:"restore"}` 摘要帧，客户端据此刷新。
+- 验收：Given 恢复到 T 时刻，Then 记录值等于 T 时刻状态且 `version` 继续递增；Given 期间字段被删除，Then 恢复跳过该字段并给出警告；Given 表级恢复被取消，Then 事务整体回滚、任务 `cancelled`、库里看不到任何写入；Given 影响记录超过 10,000，Then 422 `limit.restore_records_exceeded` 且不产生任务。
+- API：`POST /v1/records/{record_id}/history:restore`、`POST /v1/tables/{table_id}/history:restore`｜数据：`operations`、`records`、`jobs`（`type=table_restore`）｜权限：`record:update` / `table:manage`
 
 ### F-CLB-006 通知
 - 里程碑：M4
@@ -639,21 +648,21 @@ gantt
 
 ### F-IOF-001 CSV 导入
 - 里程碑：M2
-- 行为：上传 CSV，按表头映射字段，先干跑给出错误报告（类型不匹配、必填缺失、重复），确认后写入；支持大文件分批。
-- 验收：Given 第 500 行类型错误，Then 干跑报告指出行号与原因且不写入；Given 确认写入 5 万行，Then 分批提交且任一批失败可回滚整次导入。
-- API：`GET|POST /v1/tables/{table_id}/imports`（POST 为 multipart）、`GET /v1/imports/{import_id}`｜数据：`import_jobs`、`records`｜权限：`record:create`
+- 行为：上传 CSV（multipart），按表头映射字段（`mapping` 键是表头文本、值是字段 ID 或字段名，缺省按字段名匹配），先干跑给出错误报告，确认后写入。干跑用与真实写入完全相同的校验器逐行校验（类型、必填、唯一、关联、行谓词、字段可写性），不写记录、不写操作、不推进表序号，产物是列固定的 `row,column,code,reason` CSV。确认导入是**整次单事务**：任一行失败则整体回滚，取消（`POST /v1/jobs/{job_id}/cancel`）在下一个检查点中止并回滚事务，库里不会留下部分行；提交后写入的操作全部标 `broadcast_status=suppressed`，只发一条 `table_changed{reason:"import"}` 摘要帧。上限在请求阶段判定：单文件 50 MiB（`limit.import_file_bytes`）、数据行 100,000（`limit.import_rows`）。
+- 验收：Given 第 500 行类型错误，Then 干跑报告指出行号、列与原因且不写入；Given 确认写入 5 万行，Then 整次单事务提交，任一行失败或取消即整体回滚、库里看不到部分行；Given 文件超过 50 MiB 或行数超过 100,000，Then 413 `limit.import_file_exceeded` / 422 `limit.import_rows_exceeded`，且不产生任务与写入。
+- API：`POST /v1/tables/{table_id}/imports`（multipart）、`GET /v1/tables/{table_id}/imports`、`GET /v1/imports/{import_id}`｜数据：`jobs`（`type=import`）、`job_artifacts`、`records`｜权限：`record:create`
 
 ### F-IOF-002 导出（CSV / JSON）
 - 里程碑：M2
-- 行为：按视图或筛选条件导出当前用户可见字段与行；导出走异步任务，完成后给下载地址（带时效）。
-- 验收：Given 导出 10 万行，Then 任务状态可查询且不阻塞其他请求；Given 用户对某字段无读权限，Then 导出文件中不含该列。
-- API：`POST /v1/tables/{table_id}/exports`、`GET /v1/exports/{export_id}`｜数据：`export_jobs`｜权限：`record:read`
+- 行为：按视图或筛选条件（`view_id` 与 `filter` 互斥）导出当前用户可见字段与行，格式 `csv`/`json`/`xlsx`；导出走异步任务，提交前先解析并探测一行，非法 filter/format 与不可读字段在请求线程内返回 4xx、不建任务；产物由统一产物端点 `GET /v1/artifacts/{artifact_id}/content` 流式下载（不经签名 URL），产物保留 7 天，过期后下载返回 410 `artifact.expired`，任务详情仍可查但 `download_url` 为空。导出保留存储形态（关联是目标记录 ID，人员是用户 ID，选项是选项 ID），行谓词与字段裁剪全部施加。
+- 验收：Given 导出 10 万行，Then 任务状态与进度可查询且不阻塞其他请求；Given 用户对某字段无读权限，Then 导出文件中不含该列；Given 同时传 `view_id` 与 `filter`，Then 422 `validation.invalid` 且不建任务；Given 产物超过 7 天，Then 下载 410 `artifact.expired`。
+- API：`POST /v1/tables/{table_id}/exports`、`GET /v1/tables/{table_id}/exports`、`GET /v1/exports/{export_id}`、`GET /v1/artifacts/{artifact_id}/content`｜数据：`jobs`（`type=export`）、`job_artifacts`｜权限：`record:read`（视图导出另需 `view:read`）
 
 ### F-IOF-003 Excel（xlsx）导入导出
 - 里程碑：M2
-- 行为：导出为 xlsx（保留表头、列宽、基础格式）；导入 xlsx 复用 CSV 的映射与干跑流程；两者共用同一解析依赖。
-- 验收：Given 导入含多工作表的 xlsx，Then 要求用户选择工作表；Given 导出 5 万行，Then 单文件可下载且列类型不丢失（数字/日期保持原生类型）。
-- API：同 F-IOF-001/002（`format=xlsx`）｜数据：`import_jobs`、`export_jobs`｜权限：同上
+- 行为：导出为 xlsx：单工作表、首行字段名并加粗，数字写数值单元格、日期写日期单元格并带 `yyyy-mm-dd`/`yyyy-mm-dd hh:mm:ss` 格式、复选框写布尔、其余仍是字符串（文本不转数值，`00123` 保持文本）；列宽按表头与前 200 行内容估算（CJK 记两列），夹在 6–60 字符。导入 xlsx 复用 CSV 的映射、干跑与整次单事务写入流程，只有解析层不同：单工作表自动选择，多工作表**必须指定 `sheet`**，空行整体跳过，单元格按字段类型解释（Excel 日期序列按 1904/1900 系统换算）。
+- 验收：Given 导入含多工作表的 xlsx 且未传 `sheet`，Then 422 `validation.sheet_required`（`details.sheets` 列出工作表）且不产生任务；Given `sheet` 指向不存在的工作表，Then 422 `validation.invalid`；Given 导出 5 万行，Then 单文件可下载且数字/日期/布尔保持原生类型、文本不被转成数字、列宽已按内容设置。
+- API：同 F-IOF-001/002（`format=xlsx`、导入的 `sheet` 参数）｜数据：`jobs`（`type=import`/`type=export`）、`job_artifacts`｜权限：同上
 
 ### F-IOF-004 公开表单提交
 - 里程碑：M3
@@ -669,9 +678,9 @@ gantt
 
 ### F-IOF-006 导入导出任务管理
 - 里程碑：M2
-- 行为：任务列表、取消、失败重试；任务状态机 `pending → running → succeeded/failed/cancelled`；产物保留 7 天。
-- 验收：Given 取消运行中任务，Then 已写入批次保留但后续停止，并在报告中说明；Given 产物过期，Then 下载返回 410。
-- API：`GET /v1/imports`、`GET /v1/exports`、`POST /v1/jobs/{job_id}/cancel`｜数据：`jobs`｜权限：`record:read` / `record:create`
+- 行为：导入、导出、审计异步导出、表级恢复与搜索重建共用同一任务基座（`jobs` + `job_artifacts` + 带租约的 worker 池 + 本地 `ARTIFACT_DIR`）。状态机 `pending → running → succeeded/failed/cancelled`，外加 `pending → expired`（维护扫描）；终态是最终状态、不回 pending，非法迁移在 Go 与 SQL 两侧同时拒绝。取消排队任务立即 `cancelled`；取消运行中任务只登记请求，由 handler 在检查点退出并回滚自己的事务（导入整体回滚、导出删除本次产物），事务提交后才落 `cancelled`，不在本进程执行的任务返回 409 `job.not_cancellable`。重试只对 `failed` 且 `attempt < max_attempts` 生效，生成**新任务**（原记录保持 `failed`），否则 409 `job.not_retryable`。产物 7 天过期：保留行、删除字节，下载 410 `artifact.expired`，未知或跨租户 404 `artifact.not_found`；终态任务记录 30 天后清理。worker 默认 2 个、单租户并发 1。
+- 验收：Given 取消运行中的导入，Then 事务整体回滚、任务 `cancelled`、库里没有部分行；Given 取消运行中的导出，Then 本次尝试的产物（行与文件）被删除并写 `job.cancel` 审计；Given 对终态任务取消或重试，Then 409 `job.not_cancellable` / `job.not_retryable`；Given 产物过期，Then 410 `artifact.expired`，未知或跨租户 404 `artifact.not_found`；Given worker 崩溃留下 `running`，Then 租约到期后由维护扫描回收（重排或 `failed`），业务数据以事务提交为准。
+- API：`GET /v1/tables/{table_id}/imports`、`GET /v1/tables/{table_id}/exports`、`GET /v1/jobs/{job_id}`、`POST /v1/jobs/{job_id}/cancel`、`POST /v1/jobs/{job_id}/retry`、`GET /v1/artifacts/{artifact_id}/content`｜数据：`jobs`、`job_artifacts`｜权限：`record:read` / `record:create`
 
 ---
 
@@ -820,10 +829,10 @@ gantt
 - API：`GET /v1/admin/usage`、`GET|PUT /v1/admin/limits`｜数据：`usage_counters`｜权限：`tenant_admin` / `platform_admin`
 
 ### F-PLT-005 审计查询
-- 里程碑：M2（审计查询与同步 CSV 导出已随 M1 提供；异步导出依赖 M2 任务框架）
-- 行为：按时间、操作者、资源、动作查询审计；导出为 CSV；审计不可修改、不可删除（仅按保留期归档）。
-- 验收：Given 查询某记录的全部改动，Then 返回完整链路且包含 `request_id`；Given 尝试删除审计，Then 无接口可用。
-- API：`GET /v1/admin/audit`、`POST /v1/admin/audit/exports`｜数据：`audit_logs`｜权限：`tenant_admin` / `platform_admin`
+- 里程碑：M2（审计查询与同步 CSV 导出已随 M1 提供；异步导出复用 M2 任务框架）
+- 行为：按时间、操作者、资源、动作查询审计；导出为 CSV；审计不可修改、不可删除（仅按保留期归档）。同步导出有 10 万行 / 64 MB 上限，超出后走 `POST /v1/admin/audit/exports` 的 `audit_export` 任务：复用同一任务基座与产物端点（产物 7 天过期、过期 410），过滤条件在提交时按调用者身份定型，租户管理员不能通过请求体扩大范围。
+- 验收：Given 查询某记录的全部改动，Then 返回完整链路且包含 `request_id`；Given 同步导出超出行数或体积上限，Then 改由异步任务产出同样行的 CSV；Given 异步产物过期，Then 下载 410 `artifact.expired`；Given 尝试删除审计，Then 无接口可用。
+- API：`GET /v1/admin/audit`、`GET /v1/admin/audit/export`、`POST /v1/admin/audit/exports`（202 + Job）｜数据：`audit_logs`、`jobs`（`type=audit_export`）、`job_artifacts`｜权限：`tenant_admin` / `platform_admin`
 
 ### F-PLT-006 告警事件
 - 里程碑：M1
@@ -887,14 +896,17 @@ gantt
 | 字段 | `/v1/tables/{table_id}/fields`、`/fields/{field_id}`、`/fields/reorder` |
 | 记录 | `/v1/tables/{table_id}/records`、`/records/{record_id}`、`/records:batchCreate|batchUpdate|batchDelete`、`/records:query`、`/records:aggregate`、`/records:search` |
 | 视图 | `/v1/tables/{table_id}/views`、`/v1/views/{view_id}`、`/views/{view_id}/records`、`/views/{view_id}/form`、`/views/{view_id}/sharing` |
+| 视图共享 | `/v1/views/{view_id}/sharing/tokens`、`/sharing/tokens/{token_id}`、`GET /v1/shared/views/{token}/records`（需登录，令牌只解锁视图） |
 | 权限 | `/v1/apps/{app_id}/roles`、`/role-bindings` |
-| 协作 | `/v1/records/{record_id}/comments`、`/comments/{id}`、`/records/{record_id}/history`、`/notifications` |
-| 数据进出 | `/v1/tables/{table_id}/imports`、`/exports`、`/v1/public/forms/{form_id}`、`/submissions` |
+| 协作 | `/v1/records/{record_id}/comments`、`/comments/{id}`、`/records/{record_id}/history`、`/tables/{table_id}/history`、`/records/{record_id}/history:restore`、`/tables/{table_id}/history:restore`、`/notifications`、`/notifications:read` |
+| 数据进出 | `/v1/tables/{table_id}/imports`、`/imports/{import_id}`、`/v1/tables/{table_id}/exports`、`/exports/{export_id}`、`/v1/public/forms/{form_id}`、`/submissions` |
+| 任务与产物 | `/v1/jobs/{job_id}`、`/jobs/{job_id}/cancel`、`/jobs/{job_id}/retry`、`GET /v1/artifacts/{artifact_id}/content`（流式下载，过期 410） |
 | 工作流 | `/v1/apps/{app_id}/workflows`、`/v1/workflows/{id}`、`/runs`、`/v1/hooks/{hook_id}` |
 | 仪表盘 | `/v1/apps/{app_id}/dashboards`、`/v1/dashboards/{id}/widgets`、`/v1/widgets/{id}/data` |
 | 智能 | `/v1/tables/{table_id}/ai:run`、`/v1/apps/{app_id}/ai:ask`、`/v1/admin/ai/*` |
 | 页面 | `/v1/apps/{app_id}/pages`、`/v1/pages/{id}`、`/pages/{id}:publish` |
-| 平台 | `/v1/admin/config`、`/features`、`/limits`、`/usage`、`/audit`、`/alerts`、`/diagnostics`、`/backups`、`/extensions` |
+| 平台 | `/v1/admin/config`、`/features`、`/limits`、`/usage`、`/audit`、`/audit/export`、`/audit/exports`、`/alerts`、`/diagnostics`、`/backups`、`/extensions` |
+| 搜索运维 | `POST /v1/admin/search:reindex`（202 + Job，按租户全量重建） |
 | 协同 | WebSocket `/v1/collab`（不在 OpenAPI 内，见 `docs/api/collab-protocol.md`） |
 
 ## 23. 变更记录
