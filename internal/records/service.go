@@ -73,6 +73,9 @@ type Service struct {
 	relations RelationMaintainer
 	// jobs is the asynchronous task seam of the table-level restore (ticket 08).
 	jobs JobService
+	// search is the derived full-table search index of ticket 17. The zero value
+	// keeps the index untouched.
+	search SearchIndex
 }
 
 // SetPublisher installs the collaboration fan-out after composition. The
