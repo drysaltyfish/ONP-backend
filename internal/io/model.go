@@ -9,11 +9,14 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
 )
 
-// The export formats this slice produces. xlsx belongs to ticket 16: asking for
-// it now is a validation failure instead of a silently different format.
+// The formats this slice reads and writes. The import half reads csv and xlsx;
+// the export half writes all three.
 const (
 	FormatCSV  = "csv"
 	FormatJSON = "json"
+	// FormatXLSX is the spreadsheet format of ticket 16: native number and date
+	// cells on the way out, a named worksheet on the way in.
+	FormatXLSX = "xlsx"
 )
 
 // exportBatch is the page size the pipeline reads at once, and therefore the
@@ -74,12 +77,12 @@ type exportPlan struct {
 // time, before any job exists, so a client mistake never becomes a task.
 func (p *exportPlan) normalize() error {
 	switch format := strings.TrimSpace(p.Format); format {
-	case FormatCSV, FormatJSON:
+	case FormatCSV, FormatJSON, FormatXLSX:
 		p.Format = format
 	case "":
 		return errField("format", "format is required")
 	default:
-		return errField("format", "format must be one of csv or json")
+		return errField("format", "format must be one of csv, json or xlsx")
 	}
 	p.ViewID = strings.TrimSpace(p.ViewID)
 	if p.ViewID == "" {

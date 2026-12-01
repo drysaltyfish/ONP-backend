@@ -2158,12 +2158,14 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
     post:
       tags: [io]
-      summary: 创建导入任务（CSV，可干跑）
+      summary: 创建导入任务（CSV/xlsx，可干跑）
       description: |
-        multipart 上传一个 CSV 文件并排队一次导入。表头映射、文件体积、行数与
-        格式在这里判定（413 / 422），只有通过校验的文件才会产生任务。
+        multipart 上传一个 CSV 或 xlsx 文件并排队一次导入。表头映射、文件体积、
+        行数、格式与工作表在这里判定（413 / 422），只有通过校验的文件才会产生任务。
         确认导入在单一事务内写入，任一行失败或取消即整体回滚；干跑不写任何记录，
         只产出逐行错误报告产物（CSV：row, column, code, reason）。
+        xlsx 的数字/日期单元格按原生类型读入，文本单元格保持文本（00123 不会变成
+        123）；工作簿有多个工作表时必须用 sheet 指定，缺省为 422 validation.sheet_required。
       x-milestone: true
       x-pagination: none
       security: [{ bearerAuth: [] }]
@@ -2175,12 +2177,18 @@ paths:
               type: object
               required: [file]
               properties:
-                file: { type: string, format: binary, description: 待导入的 CSV 文件（UTF-8，可带 BOM，兼容 CRLF） }
+                file: { type: string, format: binary, description: 待导入的文件：CSV（UTF-8，可带 BOM，兼容 CRLF）或 xlsx（流式读取首个或指定的工作表） }
                 format:
                   type: string
-                  enum: [csv]
+                  enum: [csv, xlsx]
                   default: csv
-                  description: 缺省为 csv；xlsx 由 M2 的 xlsx 工单加入
+                  description: 缺省为 csv
+                sheet:
+                  type: string
+                  description: |
+                    xlsx 的工作表名。工作簿只有一个工作表时可省略；有多个工作表时
+                    必须提供，否则 422 validation.sheet_required；名字不存在为
+                    422 validation.invalid（details.sheets 给出可用名字）
                 mapping:
                   type: string
                   description: |
@@ -2196,7 +2204,7 @@ paths:
               schema: { $ref: '#/components/schemas/Job' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '413': { description: 文件超过 limit.import_file_bytes（limit.import_file_exceeded） }
-        '422': { description: 行数超过 limit.import_rows（limit.import_rows_exceeded）或表头映射无法解析（validation.mapping_invalid） }
+        '422': { description: '行数超过 limit.import_rows（limit.import_rows_exceeded）、表头映射无法解析（validation.mapping_invalid）或多工作表未指定 sheet（validation.sheet_required）' }
   /imports/{import_id}:
     parameters:
       - name: import_id
@@ -2222,14 +2230,15 @@ paths:
       - $ref: '#/components/parameters/TableId'
     post:
       tags: [io]
-      summary: 创建导出任务（csv/json）
+      summary: 创建导出任务（csv/json/xlsx）
       description: |
         按视图或筛选异步导出。请求在提交前先解析并探测一行：格式非法、view_id 与
         filter 同时出现、字段不可读、表或视图不可见都在请求线程内返回 4xx，不会留下
         任务。导出沿用查询的行谓词、字段裁剪与视图 mask，因此文件只含调用者可读的
         行与字段。产物由 GET /v1/artifacts/{artifact_id}/content 下载，超过 7 天返回
         410 artifact.expired。JSON 保留存储形态（link 为目标记录 ID、用户为用户 ID、
-        单元格为存储值），CSV 表头用字段名。
+        单元格为存储值），CSV 表头用字段名；xlsx 表头用字段名并加粗，数字与日期写成
+        原生单元格并带格式，列宽按内容估算（有上限）。
       x-milestone: true
       x-pagination: none
       security: [{ bearerAuth: [] }]
@@ -2241,7 +2250,7 @@ paths:
               type: object
               required: [format]
               properties:
-                format: { type: string, enum: [csv, json] }
+                format: { type: string, enum: [csv, json, xlsx] }
                 view_id: { type: string, description: 视图导出源，与 filter 互斥 }
                 filter: { $ref: '#/components/schemas/Filter' }
                 fields:
@@ -4407,7 +4416,7 @@ components:
       required: [id, format, status, progress, rows, created_at, expires_at]
       properties:
         id: { type: string }
-        format: { type: string, enum: [csv, json] }
+        format: { type: string, enum: [csv, json, xlsx] }
         status: { type: string, enum: [pending, running, succeeded, failed, cancelled, expired] }
         progress: { type: integer, minimum: 0, maximum: 100 }
         phase: { type: string }

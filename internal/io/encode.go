@@ -15,21 +15,29 @@ import (
 )
 
 // encoder writes one export format: the header once, one record at a time and
-// the closing bytes at the end. Every method appends to the reader's buffer, so
-// one row is the largest unit the pipeline ever holds.
+// the closing bytes at the end. Every method appends to the reader's buffer or,
+// for a spreadsheet, hands the row to a writer that spills to disk; either way
+// one row is the largest unit the pipeline holds.
 type encoder interface {
 	header(columns []data.Field) error
 	row(columns []data.Field, record records.Record) error
 	footer() error
+	// close releases what the encoder opened. The reader calls it once the last
+	// byte was served or the export failed.
+	close()
 }
 
 // newEncoder builds the encoder of one format. The reader only calls it with a
 // format the plan already validated.
 func newEncoder(format string, buf *bytes.Buffer) encoder {
-	if format == FormatJSON {
+	switch format {
+	case FormatJSON:
 		return &jsonEncoder{buf: buf, first: true}
+	case FormatXLSX:
+		return &xlsxEncoder{buf: buf}
+	default:
+		return &csvEncoder{buf: buf, writer: csv.NewWriter(buf)}
 	}
-	return &csvEncoder{buf: buf, writer: csv.NewWriter(buf)}
 }
 
 // csvEncoder writes an RFC 4180 CSV: one header row of field names and one row
@@ -68,6 +76,9 @@ func (e *csvEncoder) write(record []string) error {
 
 // footer is empty: a CSV has no closing bytes.
 func (e *csvEncoder) footer() error { return nil }
+
+// close is empty: a CSV encoder opens nothing.
+func (e *csvEncoder) close() {}
 
 // jsonEncoder writes one JSON array whose objects are keyed by field id. Every
 // column is present in every object (null when the record carries no value), so
@@ -110,6 +121,9 @@ func (e *jsonEncoder) footer() error {
 	e.buf.WriteString("\n]\n")
 	return nil
 }
+
+// close is empty: a JSON encoder opens nothing.
+func (e *jsonEncoder) close() {}
 
 // exportValue returns the stored form of one cell. The read pipeline expands a
 // link into {id,label,dangling}; the export keeps the target id, because a file
