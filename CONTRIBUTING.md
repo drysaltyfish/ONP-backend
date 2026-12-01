@@ -37,7 +37,7 @@ go test ./... -count=1              # 波次/合并前跑全量
 | 命令 | 作用 |
 |---|---|
 | `make spec` | OpenAPI 校验（168 个 operation、46 个 schema、423 个 $ref、x-milestone/x-pagination） |
-| `make conventions` | 机械约定门禁：8 条拼写检查 + 3 条结构检查（裸 handler / `pagination.Page` 字面量 / `tx.Rollback` 归属）+ 同文件重复装配 + 文档结构与全量 md 链接 |
+| `make conventions` | 机械约定门禁：13 条命名检查 + 6 条结构检查（裸 handler / `pagination.Page` 字面量 / `tx.Rollback` 归属 / 同文件重复装配 / 分页形态不得重复声明）+ 文档结构与全量 md 链接 |
 | `make harness` | 测试 harness 体量与构造点 ratchet；support 按「被同包 ≥2 个其他测试文件引用的顶层声明」计，与文件名解耦 |
 | `make history` | `git log --graph` 并行轨道数检查（≤3） |
 | `make fmt-check` / `make mod-check` | `gofmt -l` 与 `go mod tidy -diff` 必须无输出 |
