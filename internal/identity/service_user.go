@@ -25,9 +25,9 @@ func (s *Service) CreateUser(ctx context.Context, actor Actor, req CreateUserReq
 	if err := ValidatePassword(req.Password); err != nil {
 		return User{}, err
 	}
-	hash, err := s.hasher.Hash(req.Password)
+	hash, err := s.hashPassword(req.Password)
 	if err != nil {
-		return User{}, errs.Internal(err)
+		return User{}, err
 	}
 	groupIDs := dedupe(req.GroupIDs)
 	now := s.clock.Now()
@@ -199,9 +199,9 @@ func (s *Service) ResetPassword(ctx context.Context, actor Actor, userID, newPas
 	if err := ValidatePassword(newPassword); err != nil {
 		return err
 	}
-	hash, err := s.hasher.Hash(newPassword)
+	hash, err := s.hashPassword(newPassword)
 	if err != nil {
-		return errs.Internal(err)
+		return err
 	}
 	now := s.clock.Now()
 	var updated User
