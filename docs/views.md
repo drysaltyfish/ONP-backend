@@ -84,7 +84,10 @@
 - 已删除字段的降级：字段列表条目被忽略、排序键被丢弃、筛选整体丢弃（在 or/not 里裁剪
   单个叶子会改变存储筛选的语义；丢弃只会放宽调用者自己的结果，行谓词仍强制 AND），
   每个受影响的字段产生一条 `warnings[]`：`{field, code: "view.field_deleted", message}`。
-- 分页上限仍取 `limit.page_size`；`offset`/`cursor` 互斥。
+- 分页与 08 同一管道，两种形态都支持（规格标注 `x-pagination: both`）：offset 页返回 `total`，
+  cursor 页返回 `next_cursor`；`offset` 与 `cursor` 同时出现仍是 422 `validation.invalid`，
+  没有优先级。上限取 `limit.page_size`（默认 100、协议上限 1000），租户配置只许下调。
+- 游标由共用 HMAC Codec 签名（密钥 `CURSOR_SECRET`）：篡改、跨表、跨排序一律 422。
 
 ## 错误码
 

@@ -19,6 +19,34 @@ HTTP_METHODS = {'get', 'post', 'put', 'patch', 'delete'}
 # is [A-Z]{2,3} rather than the three letters sketched in the spec.
 MILESTONE_REASON = re.compile(r'^M[2-9] · F-[A-Z]{2,3}-[0-9]{3}$')
 
+# x-pagination declares the pagination form a resource implements; see
+# docs/adr/0007-pagination-shape.md (D5 of .scratch/refactor-06-pagination).
+# "both" is the dual form: the resource serves offset and cursor, and the
+# request picks one. "none" is an explicit value, not an absence: a list that
+# never reports a total or a cursor (or an operation that is not a list) says
+# so instead of leaving the reader to infer it.
+PAGINATION_FORMS = ('offset', 'keyset', 'both', 'none')
+
+# The query parameters each form requires and the parameters it forbids: a
+# resource that pages by offset cannot honour a cursor, so the contract must
+# not advertise one.
+PAGINATION_PARAMS = {
+    'offset': (('limit', 'offset'), ()),
+    'keyset': (('limit', 'cursor'), ('offset',)),
+    'both': (('limit', 'offset', 'cursor'), ()),
+    'none': ((), ('offset', 'cursor')),
+}
+
+# The pagination members the 200 body must document. An offset page reports
+# total, a keyset page reports next_cursor, and neither is a substitute for
+# the other.
+PAGINATION_FIELDS = {
+    'offset': (('items', 'total'), ()),
+    'keyset': (('items', 'next_cursor'), ('total',)),
+    'both': (('items', 'total', 'next_cursor'), ()),
+    'none': ((), ('next_cursor',)),
+}
+
 
 def walk(node, refs):
     if isinstance(node, dict):
@@ -69,6 +97,92 @@ def check_milestones(spec, errors):
                 errors.append(where + ': x-reason must match ^M[2-9] · F-[A-Z]{2,3}-[0-9]{3}$')
 
 
+def query_parameters(spec, item, op):
+    """Return the query parameter names declared by an operation.
+
+    Path-item parameters apply to every operation below them, so both lists
+    count. A $ref is resolved against the document: an unresolved one is
+    already reported by the $ref pass, so it is skipped here.
+    """
+    names = set()
+    for param in list(item.get('parameters') or []) + list(op.get('parameters') or []):
+        if not isinstance(param, dict):
+            continue
+        if '$ref' in param:
+            param = resolve(spec, param['$ref'])
+            if not isinstance(param, dict):
+                continue
+        if param.get('in') == 'query' and isinstance(param.get('name'), str):
+            names.add(param['name'])
+    return names
+
+
+def body_properties(spec, op):
+    """Return the property names of the 200 JSON body, or None when unknown.
+
+    None means the response documents no JSON object the check can read (a
+    $ref to a non-object schema, an empty body, a non-JSON media type), so the
+    pagination members are not verifiable here.
+    """
+    response = op.get('responses', {}).get('200')
+    if not isinstance(response, dict):
+        return None
+    schema = response.get('content', {}).get('application/json', {}).get('schema')
+    if isinstance(schema, dict) and '$ref' in schema:
+        schema = resolve(spec, schema['$ref'])
+    if not isinstance(schema, dict) or schema.get('type') != 'object':
+        return None
+    properties = schema.get('properties')
+    return set(properties) if isinstance(properties, dict) else set()
+
+
+def check_pagination(spec, errors):
+    """Gate the x-pagination annotation on every operation.
+
+    Four rules:
+      1. every operation declares x-pagination, one of offset/keyset/both/none;
+      2. the declared form matches the pagination query parameters the request
+         documents (offset needs limit+offset, keyset needs limit+cursor, both
+         needs all three, none advertises neither offset nor cursor);
+      3. the declared form matches the pagination members the 200 body
+         documents (offset reports total, keyset reports next_cursor, both
+         reports both, none never reports next_cursor);
+      4. an operation marked none must not be a paged list in disguise: rule 2
+         rejects a list that casts an offset or cursor away, which is the
+         silent-degradation bug this annotation exists to prevent.
+    """
+    for path, item in spec.get('paths', {}).items():
+        for method, op in item.items():
+            if method not in HTTP_METHODS or not isinstance(op, dict):
+                continue
+            where = method.upper() + ' ' + path
+            form = op.get('x-pagination')
+            if form is None:
+                errors.append(where + ': missing x-pagination')
+                continue
+            if form not in PAGINATION_FORMS:
+                errors.append(where + ': x-pagination must be one of ' + '|'.join(PAGINATION_FORMS))
+                continue
+            required, forbidden = PAGINATION_PARAMS[form]
+            params = query_parameters(spec, item, op)
+            for name in required:
+                if name not in params:
+                    errors.append(where + ': x-pagination=' + form + ' requires the ' + name + ' parameter')
+            for name in forbidden:
+                if name in params:
+                    errors.append(where + ': x-pagination=' + form + ' must not declare the ' + name + ' parameter')
+            required, forbidden = PAGINATION_FIELDS[form]
+            properties = body_properties(spec, op)
+            if properties is None:
+                continue
+            for name in required:
+                if name not in properties:
+                    errors.append(where + ': x-pagination=' + form + ' response must document ' + name)
+            for name in forbidden:
+                if name in properties:
+                    errors.append(where + ': x-pagination=' + form + ' response must not document ' + name)
+
+
 def main():
     spec = yaml.safe_load(SPEC.read_text(encoding='utf-8'))
     errors = []
@@ -100,6 +214,7 @@ def main():
                 if tag not in tag_names:
                     errors.append(where + ': unknown tag ' + tag)
     check_milestones(spec, errors)
+    check_pagination(spec, errors)
 
     print('paths=%d operations=%d schemas=%d refs=%d' % (
         len(spec.get('paths', {})), ops,
