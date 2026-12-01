@@ -86,10 +86,23 @@ func (h *harness) user(tenantID, username string) string {
 // fixture table, which is the only level a scoped role can be bound to.
 func (h *harness) bindRole(f fixture, userID string, permissions map[string][]string) policy.Role {
 	h.t.Helper()
+	return h.bindScopedRole(f, userID, permissions, nil)
+}
+
+// bindScopedRole additionally carries a row predicate, which is what restricts
+// a binding to a subset of the records of the table.
+func (h *harness) bindScopedRole(f fixture, userID string, permissions map[string][]string, predicate map[string]any) policy.Role {
+	h.t.Helper()
 	ctx := h.ctx(f.TenantID, f.OwnerID)
-	role, err := h.Runtime.Policy.CreateRole(ctx, f.AppID, policy.RoleInput{
-		Name: "role-" + testIDs.New()[17:], Permissions: permissions,
-	})
+	in := policy.RoleInput{Name: "role-" + testIDs.New()[17:], Permissions: permissions}
+	if predicate != nil {
+		raw, err := json.Marshal(predicate)
+		if err != nil {
+			h.t.Fatalf("marshal predicate: %v", err)
+		}
+		in.RowPredicate = raw
+	}
+	role, err := h.Runtime.Policy.CreateRole(ctx, f.AppID, in)
 	if err != nil {
 		h.t.Fatalf("create role: %v", err)
 	}
