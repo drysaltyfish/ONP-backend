@@ -150,18 +150,39 @@ type Event struct {
 	At          time.Time `json:"at"`
 }
 
+// BroadcastHints are the facts about a committed write that the event cannot
+// carry, so the publisher can render the frame the protocol promises: the
+// arbitration report of a text merge and the character-level update of a text
+// cell write.
+//
+// They are an explicit argument of Publisher instead of values stored in the
+// write context: "what does this broadcast carry" is part of the interface,
+// and a caller that forgets a fact fails to compile instead of silently
+// downgrading a merge to a whole-cell overwrite.
+type BroadcastHints struct {
+	// MergeReport is the text-arbitration report the initiator must receive.
+	// records never inspects it: only the publisher that produced it does.
+	MergeReport any
+	// TextUpdate is the character-level update of a text cell write. It belongs
+	// to TextRecordID/TextFieldID only; the publisher attaches it to that cell's
+	// frame and reports an update it cannot place.
+	TextUpdate   []byte
+	TextFieldID  string
+	TextRecordID string
+}
+
 // Publisher delivers the committed operations to the collaboration centre.
 // It is called after the transaction commits: a failure marks the operations
 // failed and alerts, but never rolls the write back.
 type Publisher interface {
-	Publish(ctx context.Context, events []Event) error
+	Publish(ctx context.Context, events []Event, hints BroadcastHints) error
 }
 
 // NopPublisher is the default publisher until ticket 10 lands.
 type NopPublisher struct{}
 
 // Publish implements Publisher.
-func (NopPublisher) Publish(context.Context, []Event) error { return nil }
+func (NopPublisher) Publish(context.Context, []Event, BroadcastHints) error { return nil }
 
 // CellMode selects how ApplyCell arbitrates a version mismatch.
 type CellMode string
@@ -185,6 +206,9 @@ type ApplyCellRequest struct {
 	ActorID     string
 	ClientOpID  string
 	Mode        CellMode
+	// Broadcast carries the facts the publisher needs and the event cannot hold
+	// (the merge report and the character update of a text write).
+	Broadcast BroadcastHints
 }
 
 // ApplyCellResult reports the applied cell write, including the value it
