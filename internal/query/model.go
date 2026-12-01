@@ -55,6 +55,11 @@ type Deps struct {
 	// Decorator expands stored values after projection (ticket 11 link
 	// summaries). The zero value returns the stored values unchanged.
 	Decorator ResultDecorator
+	// Searcher is the token space and readiness gate of the full-table search
+	// (ticket 17). It has no dependency cycle (search does not import this
+	// package), so it is constructor input; leaving it nil keeps the search
+	// endpoint answering 500 instead of scanning the table.
+	Searcher Searcher
 }
 
 // Service is the record read service.
@@ -97,17 +102,15 @@ func New(d Deps) (*Service, error) {
 	return &Service{
 		pool: d.Pool, log: log, records: d.Records, config: d.Config,
 		registry: registry, secret: d.CursorSecret, decorator: d.Decorator,
+		searcher: d.Searcher,
 	}, nil
 }
 
-// SetDecorator installs the late-bound result decorator after composition. The
-// zero value returns the stored values unchanged.
+// SetDecorator replaces the result decorator of an already built service. The
+// production graph passes it through Deps; the link slice's statement-count
+// harness uses this setter to swap in a counting querier, because the decorator
+// it replaces reads through the pool.
 func (s *Service) SetDecorator(d ResultDecorator) { s.decorator = d }
-
-// SetSearcher installs the late-bound full-table search seam (ticket 17). The
-// endpoint answers 500 while it is missing, because a search has no correct
-// fallback that would not be a full table scan.
-func (s *Service) SetSearcher(searcher Searcher) { s.searcher = searcher }
 
 // decorate expands stored values into their read shape on already projected
 // records.

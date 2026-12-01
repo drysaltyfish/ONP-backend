@@ -14,8 +14,8 @@ import (
 // index is derived from records.data one way: the write path never reads it and
 // nothing flows back from the index into a cell.
 //
-// The zero value (Service without SetSearchIndex) keeps the M1 behaviour of no
-// index, which is what a slice test that only exercises the write path wants.
+// The index is constructor input (records.Deps.Search); a slice that does not
+// exercise search passes an explicit no-op instead of leaving the seam nil.
 type SearchIndex interface {
 	// IndexRecord replaces the index rows of one record from its stored cells.
 	IndexRecord(ctx context.Context, q db.Querier, tableID, recordID string, fields []data.Field, cellData map[string]any, at time.Time) error
@@ -23,28 +23,17 @@ type SearchIndex interface {
 	DropRecord(ctx context.Context, q db.Querier, tableID, recordID string) error
 }
 
-// SetSearchIndex installs the late-bound search index of the write path.
-func (s *Service) SetSearchIndex(index SearchIndex) {
-	if index != nil {
-		s.search = index
-	}
-}
-
 // maintainSearchIndex updates the derived index of one written record inside
 // the write transaction. A write that fails after this point rolls the rows back
 // with the record, which is why the call is in the transaction and not after it.
+// The index is constructor input (search does not import this package), so the
+// write path cannot reach here with the seam unset.
 func (sess *writeSession) maintainSearchIndex(ctx context.Context, record Record) error {
-	if sess.s.search == nil {
-		return nil
-	}
 	return sess.s.search.IndexRecord(ctx, sess.tx, sess.table.ID, record.ID, sess.set.list, record.Data, sess.now)
 }
 
 // dropSearchIndex removes the derived index rows of one record inside the write
 // transaction (delete).
 func (sess *writeSession) dropSearchIndex(ctx context.Context, recordID string) error {
-	if sess.s.search == nil {
-		return nil
-	}
 	return sess.s.search.DropRecord(ctx, sess.tx, sess.table.ID, recordID)
 }

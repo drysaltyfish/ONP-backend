@@ -32,7 +32,7 @@ func TestMain(m *testing.M) { testutil.Main(m) }
 var testIDs = idgen.Or(nil)
 
 // recordingPublisher captures the broadcast payloads and can be made to fail.
-// It replaces the collaboration fan-out through the published SetPublisher
+// It replaces the collaboration fan-out through the published BindPublisher
 // seam so a test can observe and break the publish step without a socket.
 type recordingPublisher struct {
 	mu     sync.Mutex
@@ -122,8 +122,8 @@ func newHarness(t testing.TB) *harness {
 		publisher: &recordingPublisher{}, ts: stack.Server,
 	}
 	// Observe the broadcast step: the production fan-out is replaced by a
-	// recorder through the published seam.
-	stack.Runtime.Records.SetPublisher(h.publisher)
+	// recorder through the cycle-bound binding.
+	stack.Runtime.Records.BindPublisher(h.publisher)
 	return h
 }
 
