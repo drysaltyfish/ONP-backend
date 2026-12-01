@@ -16,6 +16,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/testutil"
@@ -88,7 +89,7 @@ func (h *apiHarness) useServiceVariant(options ...func(*audit.Deps)) {
 	r := chi.NewRouter()
 	r.Route("/v1", func(v1 chi.Router) {
 		v1.Use(fixedCaller("tenant-a", "admin-a", "tenant_admin"))
-		svc.Mount(v1)
+		httpx.Mount(v1, svc.Routes())
 	})
 	ts := httptest.NewServer(r)
 	h.t.Cleanup(ts.Close)
