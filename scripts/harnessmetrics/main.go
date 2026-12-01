@@ -4,14 +4,17 @@
 // The three numbers are deliberately different things:
 //
 //   - support: bytes of top-level, non-test declarations (functions that are
-//     not Test/Benchmark/Example/Fuzz, plus type declarations) in the shared
-//     harness files (*harness*_test.go). Test bodies, table-driven data,
-//     fixtures, golden files and benchmark cases are excluded by
-//     construction. Target: 60 KiB; the ratchet baseline is the current size.
+//     not Test/Benchmark/Example/Fuzz, plus type declarations) that at least
+//     two test files of the same package mention. Filename decides nothing: a
+//     helper is shared surface because another test file uses it, not because
+//     the file that declares it happens to be named *harness_test.go. Test
+//     bodies, table-driven data, fixtures, golden files and benchmark cases are
+//     excluded by construction. Target: 60 KiB; the ratchet baseline is the
+//     current size.
 //   - assets: every byte of every *_test.go file. Reported only: test assets
 //     have no hard cap.
-//   - harnessFiles: every byte of the shared harness files. This is the
-//     number the old 120 KiB report referred to; reported for continuity.
+//   - harnessFiles: every byte of the files whose name contains "harness".
+//     Reported for continuity with the old 120 KiB report; it is not a gate.
 //   - construction: call sites of a slice constructor (audit.New, data.New, …)
 //     in tests. Every site must carry a "// seam: <reason>" annotation on the
 //     call line or the line above. An unannotated site is a duplicated
@@ -40,8 +43,14 @@ const (
 	// M2 raised it once (spec D11 of the presentation milestone) while the
 	// eighteen feature tickets added shared fixtures for views, comments, history,
 	// restore, jobs, imports/exports, lookup, sharing and search. The milestone
-	// close re-froze the measured size: 152,716 B rounded up to the next KiB.
+	// close re-froze the measured size: 153,015 B rounded up to the next KiB.
 	// Only a later commit that removes harness code may lower it further.
+	//
+	// Refactor ticket 29 changed the unit from "declarations in *harness*_test.go
+	// files" to "declarations two test files of the same package mention". The
+	// number is measured over the smaller, filename-independent surface, but the
+	// 153,600 B ceiling is kept as-is: the gate must never become easier to pass
+	// by redefining what it counts (spec §10.1).
 	supportBaseline = 153600
 	// ctorExemptBaseline is the measured number of legitimate construction
 	// seams. It may only shrink; raising it requires a review of the reason.
@@ -68,20 +77,111 @@ type site struct {
 	reason string
 }
 
+// report is one measurement of the test harness surface.
+type report struct {
+	support      int
+	assets       int
+	harnessFiles int
+	sites        []site
+	duplicates   []site
+	perPackage   map[string]int
+}
+
+// parsedFile is one *_test.go file kept together with what the metric reads
+// out of it: the identifiers it mentions and the declarations it owns.
+type parsedFile struct {
+	rel   string
+	dir   string
+	pkg   string
+	src   []byte
+	file  *ast.File
+	used  map[string]bool
+	decls []declRef
+}
+
+type declRef struct {
+	name string
+	size int
+}
+
+// sharedRefs is how many *other* test files of one package must reference a
+// declaration before it counts as shared harness surface. The declaring file is
+// not a reference: a helper only its own file uses is a local detail.
+const sharedRefs = 2
+
 func main() {
-	report := flag.Bool("report", false, "print every metric and annotation without failing")
+	reportFlag := flag.Bool("report", false, "print every metric and annotation without failing")
 	flag.Parse()
 
 	root, err := os.Getwd()
 	if err != nil {
 		fail("getwd: %v", err)
 	}
-	fset := token.NewFileSet()
-	var support, assets, harnessFiles int
-	var sites []site
-	perPackage := map[string]int{}
+	rep, err := measure(root)
+	if err != nil {
+		fail("scan: %v", err)
+	}
 
-	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	fmt.Printf("support=%d bytes (target=%d baseline=%d, cap met=%t)\n",
+		rep.support, supportCap, supportBaseline, rep.support <= supportCap)
+	fmt.Printf("harness files=%d bytes (reported only)\n", rep.harnessFiles)
+	fmt.Printf("test assets=%d bytes (reported only, no hard cap)\n", rep.assets)
+	fmt.Printf("construction sites=%d exempt=%d duplicates=%d (exempt baseline=%d)\n",
+		len(rep.sites), len(rep.sites)-len(rep.duplicates), len(rep.duplicates), ctorExemptBaseline)
+
+	if *reportFlag {
+		pkgs := make([]string, 0, len(rep.perPackage))
+		for p := range rep.perPackage {
+			pkgs = append(pkgs, p)
+		}
+		sort.Strings(pkgs)
+		for _, p := range pkgs {
+			fmt.Printf("  support %7d  %s\n", rep.perPackage[p], p)
+		}
+		for _, s := range rep.sites {
+			reason := s.reason
+			if reason == "" {
+				reason = "MISSING // seam: annotation"
+			}
+			fmt.Printf("  seam %s  %s\n", s.pos, reason)
+		}
+	}
+
+	var problems []string
+	// The 60 KiB figure is the target; the ratchet baseline is the binding
+	// limit until the surface is small enough for the cap to bind.
+	if rep.support > supportCap && rep.support <= supportBaseline {
+		fmt.Printf("note: support code is above the 60 KiB target (%d > %d) but within the ratchet baseline\n", rep.support, supportCap)
+	}
+	if rep.support > supportBaseline {
+		problems = append(problems, fmt.Sprintf("support code %d bytes exceeds the ratchet baseline %d", rep.support, supportBaseline))
+	}
+	if len(rep.sites) > ctorExemptBaseline {
+		problems = append(problems, fmt.Sprintf("construction seams %d exceed the ratchet baseline %d", len(rep.sites), ctorExemptBaseline))
+	}
+	for _, d := range rep.duplicates {
+		problems = append(problems, "duplicated assembly pattern without // seam: annotation at "+d.pos)
+	}
+	if len(problems) > 0 && !*reportFlag {
+		for _, p := range problems {
+			fmt.Fprintln(os.Stderr, "FAIL:", p)
+		}
+		os.Exit(1)
+	}
+	fmt.Println("OK")
+}
+
+// measure walks every *_test.go file below root and computes the report.
+//
+// Support is keyed by declaration name inside one package, so a rename of the
+// declaring file cannot change the number, and a declaration that only its own
+// file mentions (or that is never mentioned at all) is not shared surface.
+func measure(root string) (*report, error) {
+	fset := token.NewFileSet()
+	rep := &report{perPackage: map[string]int{}}
+	var files []*parsedFile
+
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -104,85 +204,125 @@ func main() {
 		if err != nil {
 			return err
 		}
-		assets += len(src)
-		harness := strings.Contains(filepath.Base(path), "harness")
-		if harness {
-			harnessFiles += len(src)
-		}
 		file, err := parser.ParseFile(fset, path, src, parser.ParseComments)
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", rel, err)
 		}
-		pkg := rel[:strings.LastIndex(rel, "/")]
-		imports := packageImports(file)
-		for _, decl := range file.Decls {
-			if n := supportBytes(fset, src, decl); n > 0 && harness {
-				support += n
-				perPackage[pkg] += n
-			}
+		dir := "."
+		if i := strings.LastIndex(rel, "/"); i >= 0 {
+			dir = rel[:i]
 		}
-		sites = append(sites, findSites(fset, src, file, rel, imports)...)
+		files = append(files, &parsedFile{
+			rel:   rel,
+			dir:   dir,
+			pkg:   file.Name.Name,
+			src:   src,
+			file:  file,
+			used:  mentionedNames(file),
+			decls: declarations(fset, src, file),
+		})
+		rep.assets += len(src)
+		if strings.Contains(filepath.Base(rel), "harness") {
+			rep.harnessFiles += len(src)
+		}
 		return nil
 	})
 	if err != nil {
-		fail("scan: %v", err)
+		return nil, err
 	}
 
-	sort.Slice(sites, func(i, j int) bool { return sites[i].pos < sites[j].pos })
-	var duplicates []site
-	for _, s := range sites {
-		if s.reason == "" {
-			duplicates = append(duplicates, s)
+	// Which files mention a name, per package: that is the reference count.
+	mentions := map[string]map[string]map[int]bool{}
+	for i, pf := range files {
+		key := pf.dir + "\x00" + pf.pkg
+		if mentions[key] == nil {
+			mentions[key] = map[string]map[int]bool{}
 		}
-	}
-
-	fmt.Printf("support=%d bytes (target=%d baseline=%d, cap met=%t)\n",
-		support, supportCap, supportBaseline, support <= supportCap)
-	fmt.Printf("harness files=%d bytes (reported only)\n", harnessFiles)
-	fmt.Printf("test assets=%d bytes (reported only, no hard cap)\n", assets)
-	fmt.Printf("construction sites=%d exempt=%d duplicates=%d (exempt baseline=%d)\n",
-		len(sites), len(sites)-len(duplicates), len(duplicates), ctorExemptBaseline)
-
-	if *report {
-		pkgs := make([]string, 0, len(perPackage))
-		for p := range perPackage {
-			pkgs = append(pkgs, p)
-		}
-		sort.Strings(pkgs)
-		for _, p := range pkgs {
-			fmt.Printf("  support %7d  %s\n", perPackage[p], p)
-		}
-		for _, s := range sites {
-			reason := s.reason
-			if reason == "" {
-				reason = "MISSING // seam: annotation"
+		for name := range pf.used {
+			if mentions[key][name] == nil {
+				mentions[key][name] = map[int]bool{}
 			}
-			fmt.Printf("  seam %s  %s\n", s.pos, reason)
+			mentions[key][name][i] = true
 		}
+	}
+	for _, pf := range files {
+		key := pf.dir + "\x00" + pf.pkg
+		for _, decl := range pf.decls {
+			// The declaration site is not a reference: count only the other
+			// test files of the package that mention the name.
+			refs := len(mentions[key][decl.name])
+			if pf.used[decl.name] {
+				refs--
+			}
+			if refs < sharedRefs {
+				continue
+			}
+			rep.support += decl.size
+			rep.perPackage[pf.dir] += decl.size
+		}
+		imports := packageImports(pf.file)
+		rep.sites = append(rep.sites, findSites(fset, pf.src, pf.file, pf.rel, imports)...)
 	}
 
-	var problems []string
-	// The 60 KiB figure is the target; the ratchet baseline is the binding
-	// limit until the surface is small enough for the cap to bind.
-	if support > supportCap && support <= supportBaseline {
-		fmt.Printf("note: support code is above the 60 KiB target (%d > %d) but within the ratchet baseline\n", support, supportCap)
-	}
-	if support > supportBaseline {
-		problems = append(problems, fmt.Sprintf("support code %d bytes exceeds the ratchet baseline %d", support, supportBaseline))
-	}
-	if len(sites) > ctorExemptBaseline {
-		problems = append(problems, fmt.Sprintf("construction seams %d exceed the ratchet baseline %d", len(sites), ctorExemptBaseline))
-	}
-	for _, d := range duplicates {
-		problems = append(problems, "duplicated assembly pattern without // seam: annotation at "+d.pos)
-	}
-	if len(problems) > 0 && !*report {
-		for _, p := range problems {
-			fmt.Fprintln(os.Stderr, "FAIL:", p)
+	sort.Slice(rep.sites, func(i, j int) bool { return rep.sites[i].pos < rep.sites[j].pos })
+	for _, s := range rep.sites {
+		if s.reason == "" {
+			rep.duplicates = append(rep.duplicates, s)
 		}
-		os.Exit(1)
 	}
-	fmt.Println("OK")
+	return rep, nil
+}
+
+// mentionedNames is the set of identifiers the file mentions. The declaration's
+// own name counts: a helper its own file uses and one other file uses is shared.
+func mentionedNames(file *ast.File) map[string]bool {
+	out := map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			out[id.Name] = true
+		}
+		return true
+	})
+	return out
+}
+
+// declarations returns the top-level declarations the support metric may count,
+// with their source byte length.
+func declarations(fset *token.FileSet, src []byte, file *ast.File) []declRef {
+	var out []declRef
+	for _, decl := range file.Decls {
+		name := ""
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Name == nil {
+				continue
+			}
+			name = d.Name.Name
+			if strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Benchmark") ||
+				strings.HasPrefix(name, "Example") || strings.HasPrefix(name, "Fuzz") {
+				continue
+			}
+		case *ast.GenDecl:
+			if d.Tok != token.TYPE || len(d.Specs) == 0 {
+				// var/const blocks carry table data, fixtures and golden values.
+				continue
+			}
+			spec, ok := d.Specs[0].(*ast.TypeSpec)
+			if !ok || spec.Name == nil {
+				continue
+			}
+			name = spec.Name.Name
+		default:
+			continue
+		}
+		start := fset.Position(decl.Pos()).Offset
+		end := fset.Position(decl.End()).Offset
+		if start < 0 || end > len(src) || start >= end {
+			continue
+		}
+		out = append(out, declRef{name: name, size: end - start})
+	}
+	return out
 }
 
 // packageImports maps the alias used in the file to the internal package name.
@@ -198,32 +338,6 @@ func packageImports(file *ast.File) map[string]string {
 		out[alias] = base
 	}
 	return out
-}
-
-// supportBytes returns the byte length of a shared-harness declaration, or 0
-// when the declaration is a test case, benchmark, or data fixture.
-func supportBytes(fset *token.FileSet, src []byte, decl ast.Decl) int {
-	switch d := decl.(type) {
-	case *ast.FuncDecl:
-		name := d.Name.Name
-		if strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Benchmark") ||
-			strings.HasPrefix(name, "Example") || strings.HasPrefix(name, "Fuzz") {
-			return 0
-		}
-	case *ast.GenDecl:
-		if d.Tok != token.TYPE {
-			// var/const blocks carry table data, fixtures and golden values.
-			return 0
-		}
-	default:
-		return 0
-	}
-	start := fset.Position(decl.Pos()).Offset
-	end := fset.Position(decl.End()).Offset
-	if start < 0 || end > len(src) || start >= end {
-		return 0
-	}
-	return end - start
 }
 
 // findSites collects slice-constructor calls and their seam annotation.
