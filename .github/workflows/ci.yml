@@ -49,9 +49,11 @@ jobs:
       - name: Vet
         if: steps.probe.outputs.skip == 'false'
         run: go vet ./...
+      # 不在这里复制 go test 参数：直接执行 make test-race，本地与 CI 因此跑的是
+      # 同一条命令（参数定义只有 Makefile 一处）。
       - name: Test
         if: steps.probe.outputs.skip == 'false'
-        run: go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...
+        run: make test-race
       - name: Coverage gate
         if: steps.probe.outputs.skip == 'false'
         run: |

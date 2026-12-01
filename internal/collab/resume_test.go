@@ -280,12 +280,12 @@ func TestResumeSinceAheadIsRejectedWithoutClosing(t *testing.T) {
 // waitFor polls a condition until it holds or the deadline passes.
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("condition not met within 5s")
+	t.Fatalf("condition not met within %s", wait)
 }
