@@ -335,6 +335,28 @@ func TestExportOmitsFieldsTheCallerCannotRead(t *testing.T) {
 	}
 }
 
+// TestExportArtifactDownloadIsTenantScoped keeps the produced file inside the
+// tenant: the artifact endpoint is the only download surface and it answers 404
+// for another tenant even with a valid id.
+func TestExportArtifactDownloadIsTenantScoped(t *testing.T) {
+	h := newHarness(t)
+	table := h.tenant.App().Table(testutil.FieldSpec{Name: "备注", Type: fieldtype.Text})
+	table.Record(map[string]any{"标题": "本租户"})
+	job := h.submit(table.TableID(), map[string]any{"format": "csv"})
+	finished := h.wait(job.ID)
+	if finished.DownloadURL == "" {
+		t.Fatalf("export produced no artifact: %+v", finished)
+	}
+	other := h.stack.Seed().NewTenant()
+	res := h.doAs(other.TenantID, other.UserID, http.MethodGet, finished.DownloadURL, nil)
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross tenant download = %d, want 404: %s", res.StatusCode, readAll(t, res))
+	}
+	if code, body := h.download(finished.DownloadURL); code != http.StatusOK || len(body) == 0 {
+		t.Fatalf("owner download = %d %q, want 200 with content", code, body)
+	}
+}
+
 // --- helpers ---
 
 // restrictedMember creates a tenant member whose only read access to the table
