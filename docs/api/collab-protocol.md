@@ -70,6 +70,8 @@ Upgrade: websocket
 | `text_snapshot` | `{record_id, field_id, update, state_vector, seq, version, warnings?}` | `text_state` 的全量答复，客户端应以它**替换**本地文档 |
 | `presence` | `{users[{user_id, state}], at}` | 在线状态聚合，仅在变化时广播 |
 | `cursor` | `{user_id, record_id, field_id, offset}` | 其它用户的光标 |
+| `view_op` | `{view_id, table_id, version, config, actor_id, at}` | 视图配置变更（独立版本空间，不占表 `seq`），见「视图配置通道」 |
+| `view_deleted` | `{view_id, table_id, version, actor_id, at}` | 视图被删除；`version` 是删除前最后的版本 |
 
 `ops[].` 的元素与广播帧同形（`op_applied` / `record_deleted` / `record_restored` 的载荷），客户端按 `seq`
 去重即可。
@@ -153,7 +155,64 @@ Upgrade: websocket
 `state_corrupt`、`state_diverged`、`baseline_unavailable`）与 `warnings`，并写一条来源为
 `collab.text_crdt` 的告警。同时带了 `value` 的 op 会回落到段落级合并，保住这次写入。详见 `docs/crdt.md`。
 
+## 视图配置通道
+
+视图配置（`PATCH /v1/views/{id}`、表单小节写 `PATCH /v1/views/{id}/form`、`DELETE /v1/views/{id}`）
+复用同一条连接与同一套入站限额，但走**独立版本空间**：序号是 `views.version`，不占表 `seq`、
+不写 `operations`、不进入 `resume` 游标（spec D2.9/D5.6）。
+
+```json
+{"type":"view_op","view_id":"01J...","table_id":"01J...","version":7,
+ "config":{"row_height":"tall","fields":[{"field":"01J...","hidden":false}],"group":["01J..."],"form":{}},
+ "actor_id":"01J...","at":"2026-01-02T03:04:05Z"}
+{"type":"view_deleted","view_id":"01J...","table_id":"01J...","version":7,
+ "actor_id":"01J...","at":"2026-01-02T03:04:05Z"}
+```
+
+- `config` 永远是**整份**配置（字段列表、筛选、排序、分组、行高、类型专属小节与表单小节），
+  不是增量；客户端收到后整体替换本地副本。
+- 只有**提交成功**的写入广播：版本不匹配的 PATCH 返回 409 `view.version_conflict`，不广播；
+  广播只发成功提交后的最新配置。
+- `view_deleted` 的 `version` 是删除前的最后版本（删除本身不递增版本）。
+- 帧在事务提交后发出；发布失败只记服务端告警、不回滚写入——帧是提示，快照才是事实。
+
+### 可见性过滤
+
+帧只投递给**对该视图有 `view:read` 且能看见该视图**的订阅者（spec D2.9）：
+
+- 判定 = `view:read`（应用/表/视图绑定继承）+ 可见性（`public` 对所有能读该表视图的人、
+  `personal` 仅创建者、`restricted` 创建者与白名单用户/组成员）。
+- 过滤依据是**提交时捕获的可见性快照**（可见性、创建者、白名单），不是投递时重新读视图行：
+  因此 `view_deleted` 在视图行软删之后仍能正确过滤。
+- 组白名单按投递时的组成员判定：被移出组的人不再收到该视图的后续帧；新加入组的人从下一帧起收到。
+- 对某视图无 `view:read` 的订阅者**不会**收到它的任何帧，但同表其它视图与记录帧不受影响。
+
+### 补齐语义：快照一致
+
+**服务端不做视图事件重放。** `resume`/`snapshot` 只覆盖记录，视图帧不在其中；客户端断线重连后：
+
+1. 建连拿到 `hello`（`seq` 只用于记录补齐）；
+2. 对本地持有的每个视图 `GET /v1/views/{id}`，用返回的 `config` 与 `version` **覆盖**本地配置；
+3. 在线态收到 `view_op` 时按 `version` 收敛：比本地大则替换，相等可忽略，小于本地视为乱序丢弃并
+   触发一次快照拉取。
+
+视图写入的版本总是服务端递增的，客户端不持有可写的版本，因此不存在「客户端版本补回」。
+
+### 跨通道降级
+
+视图配置引用其它通道的对象，被引用方消失时**取数不失败**（详见 `docs/views.md`）：
+
+- 引用已删字段 → `GET /v1/views/{id}/records` 的 `warnings[]` 报 `view.field_deleted` /
+  `view.config_degraded`，对应配置小节被忽略；
+- `restricted` 视图的白名单主体被删除 → 视图退化为「创建者 + 仍存在的主体」可见，
+  取数 `warnings[]` 报 `view.subject_deleted`（`field` 是被删主体的 id），不会因为白名单
+  空掉而变成 public。
+
+消费侧**不得**假设视图帧会补回这些降级：帧只是提示，降级由取数声明。
+
 ## 序号、补齐与快照
+
+视图配置不参与本节：视图帧没有表序号，也不在 `resume`/`snapshot` 里（见「视图配置通道」）。
 
 - 每张表的序号单调递增、无空洞；服务端按序号顺序向同表订阅者投递（并发提交造成的乱序在广播侧重排，
   缺口会等待最多 1s，超时按最小待发序号继续并告警）。客户端发现空洞应主动 `resume`。
@@ -202,8 +261,9 @@ Upgrade: websocket
 | `collab.retention_hours` | 168 | 增量保留时长（与条数取先到者） |
 | `limit.collab_connections` | 500 | 单租户并发连接数，握手期 429 |
 
-队列超限时先丢弃 `presence`/`cursor`（计数），业务帧不丢弃：仍无法入队则关闭写连接（1013）并让客户端
-重连补齐；所有丢弃与断开计数进入告警来源 `collab.backpressure`。
+队列超限时先丢弃 `presence`/`cursor`/`view_op`/`view_deleted`（计数），记录业务帧不丢弃：仍无法入队则
+关闭写连接（1013）并让客户端重连补齐；所有丢弃与断开计数进入告警来源 `collab.backpressure`。
+视图帧可丢弃是因为它的补齐路径是快照（`GET /v1/views/{id}`），不是重放。
 
 ## 权限撤销
 
@@ -217,6 +277,8 @@ Upgrade: websocket
 - `merge_report` 不落库，重复投递的响应里没有它（首次结果的值、版本与序号仍可重放）；
   重复投递的 `op_applied` 也不再带 `text_update`（增量已按序号落账，重投不会重复追加）。
 - 字段与表结构变更不做实时广播，客户端重连或重新拉取元数据后生效。
+- 视图帧不保证送达（背压时丢弃）且不重放：客户端必须能在任意时刻用 `GET /v1/views/{id}` 对齐；
+  服务端不保存视图事件日志。
 - 字符级文本合并只对 `text` 字段生效；其他文本类字段仍走段落级合并或后写胜。
 - 文本文档锁是进程内的（与广播同一约束）：多实例部署时同一单元格的两个 op 必须落在同一实例，
   否则会互相覆盖。
