@@ -45,7 +45,10 @@ CREATE INDEX IF NOT EXISTS record_links_target_table_idx
 -- run (ON CONFLICT DO NOTHING), so the migration, an operator and the test
 -- suite can all call it without counting edges twice. A row without edges is
 -- invisible to the backfill because its stored cell is the source.
-CREATE OR REPLACE FUNCTION link_backfill_record_links() RETURNS bigint
+--
+-- The two arguments narrow the run to one table and one field; the restore path
+-- of a deleted relation field calls it that way to rebuild that field's edges.
+CREATE OR REPLACE FUNCTION link_backfill_record_links(only_table text DEFAULT NULL, only_field text DEFAULT NULL) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE
     inserted bigint := 0;
@@ -63,6 +66,8 @@ BEGIN
     WHERE f.property ->> 'target_table_id' IS NOT NULL
       AND jsonb_typeof(r.data -> f.id) = 'string'
       AND r.data ->> f.id <> ''
+      AND (only_table IS NULL OR r.table_id = only_table)
+      AND (only_field IS NULL OR f.id = only_field)
     ON CONFLICT DO NOTHING;
     GET DIAGNOSTICS step = ROW_COUNT;
     inserted := inserted + step;
@@ -81,6 +86,8 @@ BEGIN
     ) AS cell(value)
     WHERE f.property ->> 'target_table_id' IS NOT NULL
       AND cell.value <> ''
+      AND (only_table IS NULL OR r.table_id = only_table)
+      AND (only_field IS NULL OR f.id = only_field)
     ON CONFLICT DO NOTHING;
     GET DIAGNOSTICS step = ROW_COUNT;
     inserted := inserted + step;

@@ -93,6 +93,12 @@ func (s *Service) CreateField(ctx context.Context, tableID string, in FieldInput
 		if err != nil {
 			return err
 		}
+		// The creation hook may create the mirror field of a bidirectional
+		// relation and record its id in this definition, all in this transaction.
+		created, err = s.attachPeerField(ctx, tx, sub.TenantID, locked, created)
+		if err != nil {
+			return err
+		}
 		if _, err := adjustFieldCount(ctx, tx, locked.ID, 1); err != nil {
 			return err
 		}
@@ -265,7 +271,8 @@ func (s *Service) DeleteField(ctx context.Context, tableID, fieldID string) erro
 		return err
 	}
 	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if _, err := s.LockTable(ctx, tx, sub.TenantID, table.ID); err != nil {
+		locked, err := s.LockTable(ctx, tx, sub.TenantID, table.ID)
+		if err != nil {
 			return err
 		}
 		row, rowErr := fieldByID(ctx, tx, sub.TenantID, tableID, fieldID)
@@ -278,6 +285,18 @@ func (s *Service) DeleteField(ctx context.Context, tableID, fieldID string) erro
 		}
 		if current.System {
 			return errReadOnlyField("system fields cannot be deleted")
+		}
+		// The deleting hook runs first: it drops the stored relation edges of the
+		// field and may name the peer field to delete in this transaction (the
+		// mirror of a bidirectional relation).
+		peer, err := s.hooks.fieldDeleting(ctx, tx, locked, current)
+		if err != nil {
+			return err
+		}
+		if peer != nil {
+			if err := s.deletePeerField(ctx, tx, sub.TenantID, *peer); err != nil {
+				return err
+			}
 		}
 		now := s.now()
 		archiveID := s.ids.New()
@@ -382,6 +401,11 @@ func (s *Service) RestoreField(ctx context.Context, tableID, fieldID string) (Fi
 			return err
 		}
 		if _, err := adjustFieldCount(ctx, tx, tableID, 1); err != nil {
+			return err
+		}
+		// A restored relation field rebuilds its edges from the restored values
+		// (the edges were dropped when the definition went away).
+		if err := s.hooks.fieldRestored(ctx, tx, table, archived); err != nil {
 			return err
 		}
 		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{

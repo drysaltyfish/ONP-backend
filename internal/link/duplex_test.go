@@ -28,8 +28,9 @@ func newDuplexFixture(t *testing.T) (*harness, duplexFixture) {
 	h := newHarness(t)
 	tnt := h.tenant()
 	tenant, admin := tnt.TenantID, tnt.UserID
-	appID, sourceTable := h.newApp(tenant, admin, "duplex-orders")
-	targetTable := h.createTable(tenant, admin, appID, "duplex-customers")
+	appID, _ := h.newApp(tenant, admin, "duplex-app")
+	sourceTable := h.createTable(tenant, admin, appID, "orders")
+	targetTable := h.createTable(tenant, admin, appID, "customers")
 	field := h.addDuplexField(tenant, admin, sourceTable, "related", targetTable)
 	targetA := h.titleRecord(targetTable, tenant, admin, "Acme")
 	targetB := h.titleRecord(targetTable, tenant, admin, "Beta")
