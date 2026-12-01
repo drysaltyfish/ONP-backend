@@ -58,7 +58,7 @@ type Service struct {
 	store     *Store
 	clock     clock.Clock
 	ids       idgen.Generator
-	audit     ports.AuditSink
+	auditor   ports.Auditor
 	log       *slog.Logger
 	cache     *decisionCache
 	fields    FieldChecker
@@ -73,13 +73,13 @@ func New(d Deps) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	audit := ports.AuditOr(d.Audit, log)
+	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
 	return &Service{
 		pool:      d.Pool,
 		store:     NewStore(d.Pool),
 		clock:     clk,
 		ids:       ids,
-		audit:     audit,
+		auditor:   auditor,
 		log:       log,
 		cache:     newDecisionCache(d.CacheTTL, func() time.Time { return clk.Now() }),
 		fields:    d.Fields,
@@ -300,7 +300,7 @@ func (s *Service) CreateRole(ctx context.Context, appID string, in RoleInput) (R
 		}
 		return Role{}, errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.create", ResourceType: "role", ResourceID: role.ID,
 		After: map[string]any{"app_id": appID, "name": role.Name, "permissions": role.Permissions},
 	}); err != nil {
@@ -407,7 +407,7 @@ func (s *Service) UpdateRole(ctx context.Context, appID, roleID string, patch Ro
 		}
 		return Role{}, errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.update", ResourceType: "role", ResourceID: role.ID,
 		Before: before,
 		After: map[string]any{"name": role.Name, "permissions": role.Permissions,
@@ -455,7 +455,7 @@ func (s *Service) DeleteRole(ctx context.Context, appID, roleID string) error {
 	if _, err := s.store.DeleteRole(ctx, tx, sub.TenantID, appID, role.ID); err != nil {
 		return errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.delete", ResourceType: "role", ResourceID: role.ID,
 		Before: map[string]any{"name": role.Name, "permissions": role.Permissions},
 	}); err != nil {
@@ -539,7 +539,7 @@ func (s *Service) CreateBinding(ctx context.Context, appID string, req RoleBindi
 		}
 		return existing, nil
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.binding.create", ResourceType: "role_binding", ResourceID: binding.ID,
 		After: map[string]any{
 			"app_id": appID, "role_id": role.ID, "principal_type": binding.PrincipalType,
@@ -578,7 +578,7 @@ func (s *Service) DeleteBinding(ctx context.Context, appID, bindingID string) er
 	if _, err := s.store.DeleteBinding(ctx, tx, sub.TenantID, appID, binding.ID); err != nil {
 		return errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "role.binding.delete", ResourceType: "role_binding", ResourceID: binding.ID,
 		Before: map[string]any{"role_id": binding.RoleID, "principal_type": binding.PrincipalType,
 			"principal_id": binding.PrincipalID, "resource_type": binding.ResourceType,
@@ -740,31 +740,6 @@ func (s *Service) GroupBound(ctx context.Context, tenantID, groupID string) (boo
 func GroupBoundError() error { return errGroupBound() }
 
 // --- internals ---
-
-// auditEvent appends one entry inside the caller's transaction. A non-nil
-// return must abort the business write: an audit append failure rolls the
-// change back instead of letting it commit unexplained.
-func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
-	if ev.TenantID == "" {
-		ev.TenantID = reqctx.TenantID(ctx)
-	}
-	if ev.ActorID == "" {
-		ev.ActorID = reqctx.UserID(ctx)
-	}
-	if ev.RequestID == "" {
-		ev.RequestID = reqctx.RequestID(ctx)
-	}
-	if ev.At.IsZero() {
-		ev.At = s.clock.Now()
-	}
-	if err := s.audit.Record(ctx, tx, ev); err != nil {
-		s.log.ErrorContext(ctx, "audit append rejected; rolling back the business write",
-			"action", ev.Action, "resource_type", ev.ResourceType,
-			"request_id", ev.RequestID, "error", err)
-		return errs.Internal(err)
-	}
-	return nil
-}
 
 // publishAuthzChanged notifies peers inside the caller's transaction. A lost
 // notification costs one CacheTTL of staleness, so it is never fatal.

@@ -120,14 +120,14 @@ func (s *Service) createTableTx(ctx context.Context, tx pgx.Tx, app App, in Tabl
 		return Table{}, nil, err
 	}
 	if audit {
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: table.TenantID, Action: "table.create", ResourceType: "table", ResourceID: table.ID,
 			After: map[string]any{"app_id": app.ID, "name": table.Name},
 		}); err != nil {
 			return Table{}, nil, err
 		}
 		for _, field := range fields {
-			if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+			if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 				TenantID: table.TenantID, Action: "field.create", ResourceType: "field", ResourceID: field.ID,
 				After: map[string]any{"table_id": table.ID, "name": field.Name, "type": string(field.Type)},
 			}); err != nil {
@@ -247,7 +247,7 @@ func (s *Service) UpdateTable(ctx context.Context, tableID string, patch TablePa
 		}
 		return Table{}, errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "table.update", ResourceType: "table", ResourceID: locked.ID,
 		Before: before, After: map[string]any{"name": locked.Name},
 	}); err != nil {
@@ -275,7 +275,7 @@ func (s *Service) DeleteTable(ctx context.Context, tableID string) error {
 	if err := softDeleteTable(ctx, tx, sub.TenantID, tableID, now); err != nil {
 		return errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "table.delete", ResourceType: "table", ResourceID: tableID,
 		Before: map[string]any{"name": table.Name},
 	}); err != nil {
@@ -342,7 +342,7 @@ func (s *Service) RestoreTable(ctx context.Context, tableID string) (Table, erro
 	}
 	table.DeletedAt = nil
 	table.UpdatedAt = now
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: sub.TenantID, Action: "table.restore", ResourceType: "table", ResourceID: tableID,
 		After: map[string]any{"name": table.Name},
 	}); err != nil {

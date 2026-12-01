@@ -54,7 +54,7 @@ type Service struct {
 	log     *slog.Logger
 	clock   clock.Clock
 	ids     idgen.Generator
-	audit   ports.AuditSink
+	auditor ports.Auditor
 	policy  *policy.Service
 	config  *configsvc.Service
 	records RecordReader
@@ -68,9 +68,9 @@ func New(d Deps) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	audit := ports.AuditOr(d.Audit, log)
+	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
 	return &Service{
-		pool: d.Pool, log: log, clock: clk, ids: ids, audit: audit,
+		pool: d.Pool, log: log, clock: clk, ids: ids, auditor: auditor,
 		policy: d.Policy, config: d.Config, records: d.Records,
 	}
 }
@@ -187,7 +187,7 @@ func (s *Service) Create(ctx context.Context, tableID string, in Input) (View, e
 		}
 		return View{}, errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: table.TenantID, Action: "view.create", ResourceType: "view", ResourceID: view.ID,
 		After: map[string]any{"table_id": table.ID, "name": view.Name, "type": string(view.Type)},
 	}); err != nil {
@@ -288,7 +288,7 @@ func (s *Service) Update(ctx context.Context, viewID string, patch Patch) (View,
 		}
 		return View{}, errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: current.TenantID, Action: "view.update", ResourceType: "view", ResourceID: current.ID,
 		After: map[string]any{"table_id": current.TableID, "name": current.Name},
 	}); err != nil {
@@ -339,7 +339,7 @@ func (s *Service) Delete(ctx context.Context, viewID string) error {
 	if err := softDeleteView(ctx, tx, sub.TenantID, current.ID, now); err != nil {
 		return errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: current.TenantID, Action: "view.delete", ResourceType: "view", ResourceID: current.ID,
 		After: map[string]any{"table_id": current.TableID, "name": current.Name},
 	}); err != nil {
@@ -407,7 +407,7 @@ func (s *Service) Duplicate(ctx context.Context, viewID string) (View, error) {
 		}
 		return View{}, errs.Internal(err)
 	}
-	if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+	if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 		TenantID: copied.TenantID, Action: "view.create", ResourceType: "view", ResourceID: copied.ID,
 		After: map[string]any{"table_id": copied.TableID, "name": copied.Name, "type": string(copied.Type)},
 	}); err != nil {
@@ -516,28 +516,6 @@ func (s *Service) limits() *configsvc.Limits {
 }
 
 func (s *Service) now() time.Time { return s.clock.Now().UTC() }
-
-// auditEvent appends one view audit row inside the caller's transaction: a
-// rejected audit write aborts the view change.
-func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
-	if ev.TenantID == "" {
-		ev.TenantID = reqctx.TenantID(ctx)
-	}
-	if ev.ActorID == "" {
-		ev.ActorID = reqctx.UserID(ctx)
-	}
-	if ev.RequestID == "" {
-		ev.RequestID = reqctx.RequestID(ctx)
-	}
-	if ev.At.IsZero() {
-		ev.At = s.clock.Now()
-	}
-	if err := s.audit.Record(ctx, tx, ev); err != nil {
-		s.log.ErrorContext(ctx, "audit sink rejected event", "action", ev.Action, "error", err)
-		return errs.Internal(err)
-	}
-	return nil
-}
 
 // completeIdempotency stores the creation response inside the caller's
 // transaction so a crash after commit cannot create a second view.

@@ -62,7 +62,7 @@ type Service struct {
 	pool      *pgxpool.Pool
 	clock     clock.Clock
 	ids       idgen.Generator
-	audit     ports.AuditSink
+	auditor   ports.Auditor
 	alert     ports.AlertSink
 	log       *slog.Logger
 	policy    *policy.Service
@@ -90,7 +90,7 @@ func New(d Deps) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	audit := ports.AuditOr(d.Audit, log)
+	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
 	alert := d.Alert
 	if alert == nil {
 		alert = ports.LogAlert{Log: log}
@@ -104,7 +104,7 @@ func New(d Deps) *Service {
 		publisher = NopPublisher{}
 	}
 	return &Service{
-		pool: d.Pool, clock: clk, ids: ids, audit: audit, alert: alert, log: log,
+		pool: d.Pool, clock: clk, ids: ids, auditor: auditor, alert: alert, log: log,
 		policy: d.Policy, config: d.Config, tables: d.Tables,
 		registry: registry, publisher: publisher, fieldValues: d.FieldValidator,
 	}
@@ -145,29 +145,6 @@ func (s *Service) authorize(ctx context.Context, sub policy.Subject, table data.
 }
 
 // --- auditing and idempotency ---
-
-// auditEvent appends the record audit row inside the caller's transaction. A
-// rejected audit write aborts the business transaction, so a committed write
-// always has its audit entry (ticket 05 rule).
-func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
-	if ev.TenantID == "" {
-		ev.TenantID = reqctx.TenantID(ctx)
-	}
-	if ev.ActorID == "" {
-		ev.ActorID = reqctx.UserID(ctx)
-	}
-	if ev.RequestID == "" {
-		ev.RequestID = reqctx.RequestID(ctx)
-	}
-	if ev.At.IsZero() {
-		ev.At = s.now()
-	}
-	if err := s.audit.Record(ctx, tx, ev); err != nil {
-		s.log.ErrorContext(ctx, "audit sink rejected event", "action", ev.Action, "error", err)
-		return errs.Internal(err)
-	}
-	return nil
-}
 
 // completeIdempotency stores the response snapshot inside the caller's
 // transaction, so a crash after commit cannot re-run the write.

@@ -202,7 +202,7 @@ func (sess *writeSession) commit(ctx context.Context) error {
 		return errs.Internal(err)
 	}
 	for _, ev := range sess.audits {
-		if err := s.auditEvent(ctx, sess.tx, ev); err != nil {
+		if err := s.auditor.Record(ctx, sess.tx, ev); err != nil {
 			return err
 		}
 	}
