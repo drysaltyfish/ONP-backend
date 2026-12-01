@@ -32,29 +32,15 @@ type plan struct {
 // can widen what the caller may read.
 func (c *catalog) build(secret []byte, tableID, tenantID string, req Request, predicate map[string]any, limit int, offset *int) (plan, error) {
 	p := plan{limit: limit, offset: offset}
-	args := []any{tableID, tenantID}
-	where := "table_id = $1 AND tenant_id = $2 AND deleted_at IS NULL"
-
-	filter, err := c.compileFilter(req.Filter, compileOptions{enforceReadable: true})
+	scope, err := c.scopeClause(req.Filter, predicate)
 	if err != nil {
 		return plan{}, err
 	}
-	if filter.sql != "" {
-		where += " AND " + rebase(filter.sql, len(args))
-		args = append(args, filter.args...)
-	}
-	if len(predicate) == 0 {
-		// An unset predicate scopes nothing out; an empty object is how the
-		// authorization slice represents "no restriction".
-		predicate = nil
-	}
-	predicateClause, err := c.compileFilter(predicate, compileOptions{})
-	if err != nil {
-		return plan{}, fmt.Errorf("%w: %v", errPredicateUnevaluable, err)
-	}
-	if predicateClause.sql != "" {
-		where += " AND " + rebase(predicateClause.sql, len(args))
-		args = append(args, predicateClause.args...)
+	args := []any{tableID, tenantID}
+	where := "table_id = $1 AND tenant_id = $2 AND deleted_at IS NULL"
+	if scope.sql != "" {
+		where += " AND " + rebase(scope.sql, len(args))
+		args = append(args, scope.args...)
 	}
 
 	spec, err := c.compileSort(req.Sort)
@@ -87,6 +73,43 @@ func (c *catalog) build(secret []byte, tableID, tenantID string, req Request, pr
 	p.where = where
 	p.args = args
 	return p, nil
+}
+
+// scopeClause compiles the caller filter and the stored row predicate into one
+// parameterized fragment. The record list and the aggregate path AND the same
+// fragment onto their statement, so neither read can widen what the other
+// hides; keeping one entry point is what makes that guarantee reviewable.
+func (c *catalog) scopeClause(filter, predicate map[string]any) (clause, error) {
+	compiled, err := c.compileFilter(filter, compileOptions{enforceReadable: true})
+	if err != nil {
+		return clause{}, err
+	}
+	if len(predicate) == 0 {
+		// An unset predicate scopes nothing out; an empty object is how the
+		// authorization slice represents "no restriction".
+		predicate = nil
+	}
+	predicateClause, err := c.compileFilter(predicate, compileOptions{})
+	if err != nil {
+		return clause{}, fmt.Errorf("%w: %v", errPredicateUnevaluable, err)
+	}
+	// The two fragments are compiled by separate compilers, so each one numbers
+	// its placeholders from $1. The predicate is rebased onto the arguments the
+	// filter already collected before they are joined, otherwise both fragments
+	// would keep the same numbers and the predicate would compare against the
+	// caller's value.
+	out := clause{}
+	parts := make([]string, 0, 2)
+	if compiled.sql != "" {
+		parts = append(parts, compiled.sql)
+		out.args = append(out.args, compiled.args...)
+	}
+	if predicateClause.sql != "" {
+		parts = append(parts, rebase(predicateClause.sql, len(out.args)))
+		out.args = append(out.args, predicateClause.args...)
+	}
+	out.sql = strings.Join(parts, " AND ")
+	return out, nil
 }
 
 // keysetSQL renders the strict "after this row" condition of a cursor. Rows
