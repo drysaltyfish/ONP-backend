@@ -13,9 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// FieldValidator validates a link field definition inside the schema
+// FieldValidator validates a relation field definition inside the schema
 // transaction the data slice already opened: the target table must exist, not
 // be deleted, and belong to the same tenant and the same application.
+//
+// current is the stored definition on an update and nil on creation, so the
+// validator can reject a change of an existing definition (a bidirectional
+// relation is bound to its target table and to its mirror field).
 type FieldValidator struct{}
 
 // NewFieldValidator builds the definition-time validator.
@@ -28,7 +32,7 @@ func (v *FieldValidator) Hooks() data.Hooks {
 	return data.Hooks{ValidateField: v.ValidateField}
 }
 
-// ValidateField rejects a link field whose target table is missing, deleted,
+// ValidateField rejects a relation field whose target table is missing, deleted,
 // from another tenant or from another application. Other field types pass
 // through untouched.
 //
@@ -36,10 +40,27 @@ func (v *FieldValidator) Hooks() data.Hooks {
 // patch changes its type or property, never for a rename of an existing field:
 // a field whose target table was deleted afterwards must stay editable (and
 // deletable) so the operator can repair or remove it.
-func (v *FieldValidator) ValidateField(ctx context.Context, tx pgx.Tx, table data.Table, input data.FieldInput) error {
-	if input.Type != fieldtype.Link {
+func (v *FieldValidator) ValidateField(ctx context.Context, tx pgx.Tx, table data.Table, current *data.Field, input data.FieldInput) error {
+	switch input.Type {
+	case fieldtype.Link:
+		return validateRelationTarget(ctx, tx, table, input)
+	case fieldtype.DuplexLink:
+		if current != nil && current.Type == fieldtype.DuplexLink {
+			// The mirror field of the peer table and the stored edges are bound to
+			// this definition, so it is replaced, never edited. Renaming and
+			// describing it stay allowed: they do not reach this hook.
+			return errs.Fields("a bidirectional relation cannot change its property", []map[string]any{
+				errs.FieldError("property", "delete the field and create it again to change its target table"),
+			})
+		}
+		return validateRelationTarget(ctx, tx, table, input)
+	default:
 		return nil
 	}
+}
+
+// validateRelationTarget checks the target table of one relation definition.
+func validateRelationTarget(ctx context.Context, tx pgx.Tx, table data.Table, input data.FieldInput) error {
 	target, ok := input.Property[PropertyTargetTableID].(string)
 	if !ok || strings.TrimSpace(target) == "" {
 		return errTargetProperty("target_table_id is required")
