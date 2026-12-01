@@ -17,6 +17,8 @@
 
 - 适配器负责错误渲染与 body 编码；handler 只表达「取什么、调谁、返回什么」。
 - **每个 handler 必须显式写 Status**（包含 200），不使用零值默认。Status == 0 被当作编程错误：写 500、记 error、触发告警。
+- 适配器签名不带 logger：日志与告警来自包级钩子 `httpx.SetLogger` / `httpx.SetAlert`，由 `server.New` 设置一次。Status == 0 时每次请求记一条 error 日志、触发一次告警（source 为 internal.error），不 panic。
+- `Result.Body` 为 nil 时只写状态码（如 204），不编码 body。
 - 禁止再新增 per-package 的 fail()、decodeX()、xIDOf() 复制品；这些能力已由 httpx 与 pagination 提供。
 
 ## 2. 非 JSON 白名单（不进适配器，保持裸 http.HandlerFunc）

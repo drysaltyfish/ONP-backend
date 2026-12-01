@@ -55,12 +55,15 @@ func New(d Deps) *http.Server {
 	r := chi.NewRouter()
 	r.NotFound(httpx.NotFound)
 	r.MethodNotAllowed(httpx.MethodNotAllowed)
-	r.Use(httpx.RequestID)
-	r.Use(httpx.Recover(d.Log, func(ctx context.Context, source, summary string) {
+	alert := func(ctx context.Context, source, summary string) {
 		if d.Alert != nil {
 			d.Alert.Emit(ctx, ports.AlertEvent{Level: "error", Source: source, Summary: summary})
 		}
-	}))
+	}
+	httpx.SetLogger(d.Log)
+	httpx.SetAlert(alert)
+	r.Use(httpx.RequestID)
+	r.Use(httpx.Recover(d.Log, alert))
 	r.Use(httpx.AccessLog(d.Log))
 	r.Use(httpx.Timeout(d.Config.RequestTimeout))
 
