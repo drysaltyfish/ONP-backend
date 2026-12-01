@@ -18,11 +18,17 @@ func TestSnapshotPageTakesNoSecondPoolConnection(t *testing.T) {
 	f := newFixture(t, h)
 	seedRecords(t, h, f, 3)
 	ctx := h.ctx(f.tenant, f.owner)
-	table := data.Table{ID: f.table, TenantID: f.tenant}
 
-	err := db.InTx(ctx, h.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	// The scope is the caller's preparation step and runs outside the
+	// transaction; everything the page read needs afterwards comes from tx.
+	scope, err := h.query.PrepareSnapshot(ctx, data.Table{ID: f.table, TenantID: f.tenant})
+	if err != nil {
+		t.Fatalf("prepare snapshot scope: %v", err)
+	}
+
+	err = db.InTx(ctx, h.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		held := h.pool.Stat().AcquireCount()
-		if _, err := h.query.SnapshotPage(ctx, tx, table, query.Request{Limit: 100}); err != nil {
+		if _, err := h.query.SnapshotPage(ctx, tx, scope, query.Request{Limit: 100}); err != nil {
 			return err
 		}
 		if extra := h.pool.Stat().AcquireCount() - held; extra != 0 {
