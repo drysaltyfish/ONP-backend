@@ -1703,8 +1703,7 @@ paths:
     get:
       tags: [comments]
       summary: 记录变更历史
-      x-milestone: false
-      x-reason: M2 · F-CLB-004
+      x-milestone: true
       x-pagination: none
       parameters:
         - name: from
@@ -1728,16 +1727,30 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/HistoryEntry' }
+                  fields_omitted:
+                    type: array
+                    items: { type: string }
   /tables/{table_id}/history:
     parameters:
       - $ref: '#/components/parameters/TableId'
     get:
       tags: [comments]
       summary: 表级变更历史
-      x-milestone: false
-      x-reason: M2 · F-CLB-004
+      x-milestone: true
       x-pagination: offset
       parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: actor_id
+          in: query
+          schema: { type: string }
+        - name: record_id
+          in: query
+          schema: { type: string }
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
       responses:
@@ -1752,6 +1765,9 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/HistoryEntry' }
                   total: { type: integer }
+                  fields_omitted:
+                    type: array
+                    items: { type: string }
   /tables/{table_id}/history:restore:
     parameters:
       - $ref: '#/components/parameters/TableId'
@@ -3968,6 +3984,7 @@ components:
         before: { nullable: true }
         after: { nullable: true }
         request_id: { type: string }
+        kind: { type: string, enum: [cell_write, record_deleted, record_restored] }
         at: { type: string, format: date-time }
     Notification:
       type: object
