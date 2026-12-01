@@ -41,6 +41,16 @@ func newHarness(t *testing.T) *harness {
 	return &harness{t: t, stack: stack, tenant: stack.Seed().Tenant(), clk: clk, svc: stack.Runtime.Jobs, dir: dir}
 }
 
+// bareService assembles a second jobs framework on the same database that
+// registered no handler at all. Two rules need it: an unregistered type must
+// fail instead of waiting in the queue, and a cancel from a worker that owns no
+// attempt is a conflict. Both are assertions about the framework itself, not
+// about a slice, so the assembled application cannot provide the instance.
+func (h *harness) bareService() *jobs.Service {
+	// seam: 任务基座测试豁免（spec D13/R5）：装配会为每个任务类型注册 handler，断言「未注册类型必须失败」需要一个没有 handler 的框架实例。
+	return jobs.New(jobs.Deps{Pool: h.stack.Pool, Clock: h.clk, Audit: h.stack.Runtime.Audit, Dir: h.dir})
+}
+
 // ctx is a request-shaped context of the seeded tenant: the job services read
 // the tenant and the actor from it exactly like an HTTP handler does.
 func (h *harness) ctx() context.Context {
