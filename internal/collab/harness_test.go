@@ -119,21 +119,27 @@ func newHarness(t testing.TB) *harness {
 	ids := idgen.Or(nil)
 	logBuf := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelError}))
+	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	auditSvc := audit.New(audit.Deps{Pool: pool, Log: log, Clock: clk, IDs: ids})
 	checkers := data.NewCheckers(pool)
+	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	policySvc := policy.New(policy.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, CacheTTL: 500 * time.Millisecond,
 		Fields: checkers, Resources: checkers,
 	})
+	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	cfg := configsvc.New(configsvc.Deps{Pool: pool, Log: log, Clock: clk, Audit: auditSvc})
+	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	dataSvc := data.New(data.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Policy: policySvc, Config: cfg,
 	})
 	alert := &recordingAlert{}
+	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	recordsSvc := records.New(records.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, Alert: alert,
 		Policy: policySvc, Config: cfg, Tables: dataSvc,
 	})
+	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfg.Limits(), Records: recordsSvc,
 		CursorSecret: []byte("collab-test-cursor-secret-0123456789"),
@@ -146,6 +152,7 @@ func newHarness(t testing.TB) *harness {
 		t.Fatalf("signer: %v", err)
 	}
 	signer.SetClock(func() time.Time { return clk.Now() })
+	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	ident := identity.New(identity.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Signer: signer,
 	})
@@ -154,6 +161,7 @@ func newHarness(t testing.TB) *harness {
 		data: dataSvc, records: recordsSvc, query: querySvc, config: cfg,
 		identity: ident, signer: signer, alert: alert, logs: logBuf,
 	}
+	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	cs := collab.New(collab.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Config: cfg, Tables: dataSvc,
 		Record: recordsSvc, Query: querySvc, Auth: ident.Authenticator(), Alert: h.alert,
