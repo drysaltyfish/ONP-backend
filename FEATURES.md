@@ -147,12 +147,27 @@ gantt
 
 ### 5.4 分页
 
-同时提供两种，客户端按场景选：
+分页形态**按资源声明**，不是所有列表都同时支持两种。规格在 `docs/api/openapi.yaml` 用
+`x-pagination: offset|keyset|both|none` 标注每个 operation，`scripts/validate_openapi.py`
+（`make spec`）校验标注与请求参数、响应字段是否一致：标 `offset` 必须声明
+`limit`+`offset` 且响应含 `total`；标 `both` 三个参数齐全且响应含 `total` 与
+`next_cursor`；标 `none` 不得声明 `offset`/`cursor`，也不得返回 `next_cursor`。
 
-- **offset 分页**（表格懒加载）：`?offset=0&limit=100`，响应 `{"items":[...],"total":1234}`。
-- **cursor 分页**（稳定遍历）：`?cursor=<opaque>&limit=100`，响应 `{"items":[...],"next_cursor":"..."}`。
+当前归属：
 
-`limit` 默认 100、上限 1000。同一请求不得同时给 `offset` 与 `cursor`（返回 `validation.invalid`）。
+| `x-pagination` | 资源 | 请求 | 响应 |
+|---|---|---|---|
+| `offset` | apps、tables、fields、users、groups、tenants、roles、role-bindings | `?offset=&limit=` | `items` + `total` |
+| `both`（offset + cursor） | records 列表、records:query、视图取数 `views/{id}/records`、admin/audit、admin/alerts | `offset` 或 `cursor` 二选一 + `limit` | offset 页 `items`+`total`；cursor 页 `items`+`next_cursor` |
+| `none` | 其余非列表端点，以及不分页的小列表（如 `groups/{id}/members`、`tables/{id}/views`） | 无分页参数 | 无 `total`/`next_cursor` |
+
+- `limit` 默认 100、上限 1000（协议上限）；租户配置只能下调上限，不能放宽。
+- 只有 `offset` 的资源收到 `?cursor=` 返回 422 `pagination.cursor_unsupported`：不静默按 offset
+  返回第一页，否则客户端会把「第一页」当成「已到末页」。
+- `both` 资源在同一请求里同时给 `offset` 与 `cursor` 仍返回 422 `validation.invalid`（没有优先级）。
+- cursor 页不返回 `total`：翻页不回退成全表 count。需要总数的客户端用 offset 形态。
+- 游标由 HMAC-SHA256 签名（密钥来自 `CURSOR_SECRET`），篡改、跨表、跨排序一律 422。
+- `keyset`（纯游标）目前没有资源，枚举值保留给后续新增的列表声明。
 
 ### 5.5 幂等与并发
 
@@ -400,7 +415,7 @@ gantt
 
 ### F-REC-007 排序与分页
 - 里程碑：M1
-- 行为：多键排序（最多 3 键），同时支持 offset 与 cursor；两者互斥；跨页期间数据变更由客户端按 `version` 处理。
+- 行为：多键排序（最多 3 键），同时支持 offset 与 cursor（records 属 `x-pagination: both`，其他资源的形态见 §5.4）；两者互斥；跨页期间数据变更由客户端按 `version` 处理。
 - 验收：Given 传 offset 与 cursor，Then 422；Given 10 万行按非索引字段排序，Then 响应在目标 p95 内（否则要求建表达式索引）。
 - API：同 F-REC-006（`sort`、`offset`/`cursor`、`limit`）｜数据：`records`｜权限：`record:read`
 
