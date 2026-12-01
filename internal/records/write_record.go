@@ -32,6 +32,14 @@ func (sess *writeSession) createOne(ctx context.Context, writes map[string]any) 
 	if err := sess.validateFieldValues(ctx, normalized); err != nil {
 		return Record{}, err
 	}
+	recordID := sess.s.newID()
+	// Relation fields are derived from the edge table: the maintenance writes the
+	// edges of this record first and the stored value follows from them.
+	derived, err := sess.maintainRelations(ctx, recordID, normalized)
+	if err != nil {
+		return Record{}, err
+	}
+	applyDerived(normalized, derived)
 	cellData := make(map[string]any, len(normalized)+4)
 	for fieldID, value := range normalized {
 		cellData[fieldID] = value
@@ -42,7 +50,6 @@ func (sess *writeSession) createOne(ctx context.Context, writes map[string]any) 
 	}
 	sess.injectSystemValues(cellData, autoNumber)
 
-	recordID := sess.s.newID()
 	if err := sess.applyUnique(ctx, recordID, normalized); err != nil {
 		return Record{}, err
 	}
@@ -149,6 +156,17 @@ func (sess *writeSession) updateOne(ctx context.Context, recordID string, writes
 	}
 	if err := sess.validateFieldValues(ctx, submitted); err != nil {
 		return Record{}, err
+	}
+	// The submitted relation values are the desired edge set: the maintenance
+	// writes and deletes the edges, derives the stored value from them and keeps
+	// the reverse side of a bidirectional relation in step.
+	derived, err := sess.maintainRelations(ctx, record.ID, submitted)
+	if err != nil {
+		return Record{}, err
+	}
+	for fieldID := range derived {
+		applyDerived(merged, map[string]any{fieldID: derived[fieldID]})
+		normalized[fieldID] = derived[fieldID]
 	}
 	if !sess.matchesRow(merged) {
 		return Record{}, errRowForbidden()

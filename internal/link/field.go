@@ -55,12 +55,18 @@ func RegisterFieldType(reg *fieldtype.Registry) error {
 	})
 }
 
-// Install registers link in the process-wide registry exactly once. Root
-// composition calls it before every service build, so a process that builds
-// several graphs (tests) may call it repeatedly: later calls are no-ops.
-// Tests that build their own registry use RegisterFieldType.
+// Install registers the relation types (link and duplex_link) in the
+// process-wide registry exactly once. Root composition calls it before every
+// service build, so a process that builds several graphs (tests) may call it
+// repeatedly: later calls are no-ops. Tests that build their own registry use
+// RegisterFieldType and RegisterDuplexFieldType.
 func Install() error {
-	installOnce.Do(func() { installErr = RegisterFieldType(fieldtype.Default()) })
+	installOnce.Do(func() {
+		if installErr = RegisterFieldType(fieldtype.Default()); installErr != nil {
+			return
+		}
+		installErr = RegisterDuplexFieldType(fieldtype.Default())
+	})
 	return installErr
 }
 
@@ -69,9 +75,10 @@ var (
 	installErr  error
 )
 
-// TargetTableID returns the configured target table of a link field.
+// TargetTableID returns the configured target table of a relation field: the
+// single-value link type and the bidirectional duplex_link type.
 func TargetTableID(field data.Field) (string, bool) {
-	if field.Type != fieldtype.Link {
+	if !IsRelation(field) {
 		return "", false
 	}
 	target, ok := field.Property[PropertyTargetTableID].(string)
