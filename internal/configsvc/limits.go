@@ -72,10 +72,10 @@ func (l *Limits) Limit(tenantID, key string) int64 {
 
 // Ceiling returns the effective global value of one limit key. It is the upper
 // bound of a tenant override: a tenant may only lower a limit, never raise it
-// above the platform value (FEATURES §5.4, F-PLT-004). Writes are judged
-// against this ceiling instead of the tenant value being silently clamped, so
-// GET /v1/admin/limits and the enforcement path always agree on what is
-// effective (spec ticket 16, decision D9).
+// above the platform value (FEATURES §6.1, F-PLT-004). A tenant write above it
+// is rejected instead of being stored; the read side then resolves a stored
+// override that a later lowering overtook to this same value, so
+// GET /v1/admin/limits and the enforcement path cannot disagree (ticket 16, D9).
 func (l *Limits) Ceiling(key string) int64 {
 	return l.svc.Snapshot("").Int(key)
 }
