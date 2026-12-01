@@ -49,16 +49,22 @@ type writeSession struct {
 	autoPool []int64
 
 	writable map[string]struct{}
+	// seqFrom and seqTo are the first and last sequence the transaction
+	// allocated; the caller of a bulk write broadcasts them as the range the
+	// summary frame stands for.
+	seqFrom int64
+	seqTo   int64
 	// fieldCheck is the prepared database-backed value validation of this
 	// transaction (ticket 11 link targets); nil when no field type needs one.
 	fieldCheck FieldValueCheck
 	// relations is the prepared relation maintenance of this transaction (ticket
 	// 02 edge table); nil when the table has no relation field.
 	relations RelationMaintenance
-	// restore is set by a history restore (ticket 08): its operations are
-	// inserted as suppressed and one table_changed summary frame is published
-	// after the commit instead of replaying every cell to the subscribers.
-	restore *TableChangedEvent
+	// summary is set by a bulk write (import, table-level restore): the whole
+	// transaction speaks to the subscribers through one table_changed frame, so
+	// its operations are inserted as suppressed and no per-record audit entry is
+	// written. Nil means an ordinary write that broadcasts every operation.
+	summary *TableChangedEvent
 	// restorePoint is the replayed point of a restore, recorded in its audit
 	// entry so an operator can tell which point produced the write.
 	restorePoint *restorePoint
@@ -122,7 +128,7 @@ func (s *Service) runWrite(ctx context.Context, tableID string, perm policy.Perm
 	if _, err := db.One("record", Record{}, txErr); err != nil {
 		return err
 	}
-	if sess.restore != nil {
+	if sess.summary != nil {
 		// A bulk write tells the subscribers once, through a summary frame; its
 		// per-cell operations were inserted as suppressed.
 		sess.publishSummary(ctx)
@@ -235,9 +241,11 @@ func (sess *writeSession) commit(ctx context.Context) error {
 			for i := range sess.ops {
 				sess.ops[i].Seq = start + int64(i)
 			}
+			sess.seqFrom = start
+			sess.seqTo = seq
 		}
 	}
-	if sess.restore != nil {
+	if sess.summary != nil {
 		// A suppressed bulk write is never replayed cell by cell, so its
 		// operations are stored with their final broadcast state up front.
 		for i := range sess.ops {
@@ -301,7 +309,7 @@ func (sess *writeSession) publishSummary(ctx context.Context) {
 	if !ok {
 		return
 	}
-	event := *sess.restore
+	event := *sess.summary
 	if len(sess.ops) > 0 {
 		event.SeqFrom = sess.ops[0].Seq
 		event.SeqTo = sess.ops[len(sess.ops)-1].Seq

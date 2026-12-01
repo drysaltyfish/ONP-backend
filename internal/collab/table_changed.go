@@ -10,8 +10,12 @@ import (
 // FrameTableChanged announces the effect of a bulk write. A bulk write (import,
 // table-level restore) suppresses its per-cell operations, so a subscriber never
 // sees them one by one; it learns that the table moved through one summary frame
-// and refreshes the rows it shows. The frame carries no sequence of its own: it
-// is a transient delivery and never advances a resume cursor.
+// and refreshes the rows it shows.
+//
+// The frame stands for the whole suppressed range: delivering it also moves the
+// table delivery cursor to seq_to, so the next committed operation is not
+// mistaken for a hole in the stream. Without that jump every bulk write would
+// make the next ordinary write look like a lost broadcast.
 const FrameTableChanged = "table_changed"
 
 // tableChangedFrame is the wire form of the summary frame.
@@ -37,25 +41,42 @@ func (s *Service) PublishTableChanged(_ context.Context, ev records.TableChanged
 	if err != nil {
 		return err
 	}
-	s.broadcastTransient(ev.TableID, data)
-	return nil
+	return s.submitSummary(ev.TableID, ev.SeqTo, data)
 }
 
-// broadcastTransient forwards one frame that is not part of the operation
-// stream to every subscriber of a table. It does not touch the sequencer, so a
-// summary can never be mistaken for a committed operation.
-func (s *Service) broadcastTransient(tableID string, data []byte) {
+// submitSummary delivers one frame that stands for every suppressed operation
+// in [next, seqTo] and moves the delivery cursor past them. The cursor jump is
+// what keeps the suppressed range from looking like a broadcast gap: the frame
+// is the delivery of that range, so the next committed operation follows it
+// immediately instead of waiting out the gap timer and alerting.
+func (s *Service) submitSummary(tableID string, seqTo int64, data []byte) error {
 	h := s.hubOf(tableID)
 	if h == nil {
-		return
+		return nil
 	}
 	h.mu.Lock()
-	subs := make([]*session, 0, len(h.subs))
-	for _, sess := range h.subs {
-		subs = append(subs, sess)
+	defer h.mu.Unlock()
+	if len(h.subs) == 0 {
+		return nil
 	}
-	h.mu.Unlock()
-	for _, sess := range subs {
-		sess.pushTransient(data)
+	if seqTo < h.next {
+		// Every subscriber is already past the bulk write.
+		return nil
 	}
+	h.next = seqTo
+	err := s.deliverLocked(h, seqTo, data)
+	h.next++
+	for {
+		next, ok := h.pending[h.next]
+		if !ok {
+			break
+		}
+		delete(h.pending, h.next)
+		if e := s.deliverLocked(h, h.next, next); e != nil && err == nil {
+			err = e
+		}
+		h.next++
+	}
+	s.stopTimerLocked(h)
+	return err
 }
