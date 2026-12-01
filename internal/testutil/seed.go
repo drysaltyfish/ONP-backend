@@ -172,12 +172,13 @@ func (s FieldSpec) input() data.FieldInput {
 
 // Table records a table that TableID, View or Record will create with the
 // production defaults (the primary field plus the four system fields) followed
-// by extra.
+// by extra. The builder default field set is empty, so Table and NewTable
+// differ only in intent, not in behaviour: Table reads as "defaults plus
+// extra", NewTable as "exactly these fields". One implementation kept in
+// NewTable.
 func (r *AppRef) Table(extra ...FieldSpec) *TableRef {
 	r.t().Helper()
-	table := &TableRef{app: r}
-	table.pending = append(table.pending, extra...)
-	return table
+	return r.NewTable(extra...)
 }
 
 // NewTable records a table whose field set is fully supplied by the caller: it
