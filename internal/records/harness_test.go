@@ -18,6 +18,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/records"
@@ -35,8 +36,11 @@ var testIDs = idgen.Or(nil)
 type recordingPublisher struct {
 	mu     sync.Mutex
 	events []records.Event
-	fail   bool
-	calls  int
+	// summaries captures the bulk-write summary frames: a restore publishes one
+	// instead of replaying its suppressed operations cell by cell.
+	summaries []records.TableChangedEvent
+	fail      bool
+	calls     int
 }
 
 func (p *recordingPublisher) Publish(_ context.Context, events []records.Event) error {
@@ -48,6 +52,24 @@ func (p *recordingPublisher) Publish(_ context.Context, events []records.Event) 
 	}
 	p.events = append(p.events, events...)
 	return nil
+}
+
+// PublishTableChanged implements records.SummaryPublisher.
+func (p *recordingPublisher) PublishTableChanged(_ context.Context, event records.TableChangedEvent) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail {
+		return errors.New("subscribers unavailable")
+	}
+	p.summaries = append(p.summaries, event)
+	return nil
+}
+
+// summaryList returns the summary frames published so far.
+func (p *recordingPublisher) summaryList() []records.TableChangedEvent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]records.TableChangedEvent(nil), p.summaries...)
 }
 
 func (p *recordingPublisher) setFail(fail bool) {
@@ -66,6 +88,7 @@ func (p *recordingPublisher) reset() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.events = nil
+	p.summaries = nil
 	p.calls = 0
 }
 
@@ -81,6 +104,7 @@ type harness struct {
 	policy    *policy.Service
 	config    *configsvc.Service
 	audit     *audit.Service
+	jobs      *jobs.Service
 	publisher *recordingPublisher
 	ts        *httptest.Server
 }
@@ -93,7 +117,8 @@ func newHarness(t testing.TB) *harness {
 		t: t, pool: stack.Pool, clock: clk,
 		records: stack.Runtime.Records, data: stack.Runtime.Data,
 		policy: stack.Runtime.Policy, config: stack.Runtime.Config,
-		audit: stack.Runtime.Audit, publisher: &recordingPublisher{}, ts: stack.Server,
+		audit: stack.Runtime.Audit, jobs: stack.Runtime.Jobs,
+		publisher: &recordingPublisher{}, ts: stack.Server,
 	}
 	// Observe the broadcast step: the production fan-out is replaced by a
 	// recorder through the published seam.
