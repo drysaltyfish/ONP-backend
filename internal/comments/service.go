@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/db"
@@ -41,6 +42,10 @@ type Deps struct {
 	Policy *policy.Service
 	// Records is the read seam of the record slice.
 	Records RecordReader
+	// Config resolves the mention cap of the tenant (limit.mentions_per_comment).
+	// A composition without it keeps the registered default, so a single-slice
+	// build still refuses an oversized mention list.
+	Config *configsvc.Service
 	// Notifications delivers the mention notifications inside the comment
 	// transaction. A comment that names someone must not store a mention whose
 	// notification was never delivered, so a missing sink is an internal error
@@ -59,6 +64,8 @@ type Service struct {
 	records RecordReader
 	// notifications is the delivery seam of the mention notifications.
 	notifications MentionNotifier
+	// config is the tenant configuration the mention cap is read from.
+	config *configsvc.Service
 	// directory resolves the mention principals: existence, tenant and status
 	// of users and groups come from the identity slice, never from a copy.
 	directory *identity.Store
@@ -75,7 +82,7 @@ func New(d Deps) *Service {
 	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
 	return &Service{
 		pool: d.Pool, log: log, clock: clk, ids: ids, auditor: auditor,
-		policy: d.Policy, records: d.Records,
+		policy: d.Policy, records: d.Records, config: d.Config,
 		notifications: d.Notifications, directory: identity.NewStore(d.Pool),
 	}
 }
@@ -102,10 +109,18 @@ func (s *Service) Create(ctx context.Context, recordID string, in CreateInput) (
 		return Comment{}, err
 	}
 	mentions := normalizeMentions(in.Mentions)
+	// The cap is decided against the named list before any principal is resolved:
+	// an oversized @ list is a 422 of the request, never a fan-out of identity and
+	// record reads. The remaining budget is handed to the resolver, which charges
+	// every group member it expands.
+	mentionLimit := s.mentionLimit(sub.TenantID)
+	if int64(len(mentions)) > mentionLimit {
+		return Comment{}, errMentionLimit(int64(len(mentions)), mentionLimit)
+	}
 	// The mention decision is taken before the write: the record read seam asks
 	// the authorization layer for each mentioned user, and a failure there must
 	// not leave a half-written discussion behind.
-	targets, err := s.resolveMentions(ctx, sub.TenantID, target.TableID, recordID, sub.UserID, mentions)
+	targets, err := s.resolveMentions(ctx, sub.TenantID, target.TableID, recordID, sub.UserID, mentions, mentionLimit)
 	if err != nil {
 		return Comment{}, err
 	}
@@ -478,6 +493,23 @@ func normalizeMentions(in []string) []string {
 		out = append(out, id)
 	}
 	return out
+}
+
+// mentionLimit is the effective limit.mentions_per_comment of the tenant: how
+// many principals one comment may name, counting each group member an @ expands
+// to. It bounds the identity and record reads of the mention path, not just the
+// size of the submitted array (a group mention amplifies by its members). A
+// composition without a configuration service keeps the registered default.
+func (s *Service) mentionLimit(tenantID string) int64 {
+	fallback := int64(DefaultMentionsPerComment)
+	if s.config == nil {
+		return fallback
+	}
+	value := s.config.Limits().Limit(tenantID, configsvc.KeyMentionsPerComment)
+	if value <= 0 {
+		return fallback
+	}
+	return value
 }
 
 func (s *Service) now() time.Time { return s.clock.Now().UTC() }

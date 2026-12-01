@@ -12,6 +12,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/jackc/pgx/v5"
 )
@@ -23,12 +24,13 @@ const (
 	// PropertyTargetFieldID names the field of the relation target table the
 	// lookup reads.
 	PropertyTargetFieldID = "target_field_id"
-	// LookupTypeLabel is the display name of the lookup type.
-	LookupTypeLabel = "查找引用"
-	// LookupHops is the number of relation hops a lookup may resolve. The M2
+	// lookupTypeLabel is the display name of the lookup type. It is not
+	// exported: the registry's Label is the public surface.
+	lookupTypeLabel = "查找引用"
+	// lookupHops is the number of relation hops a lookup may resolve. The M2
 	// contract allows exactly one: a lookup of a lookup is a chain and is
 	// rejected with validation.link_depth_exceeded.
-	LookupHops = 1
+	lookupHops = 1
 )
 
 // RegisterLookupFieldType registers the read-only lookup type in reg.
@@ -46,7 +48,7 @@ func RegisterLookupFieldType(reg *fieldtype.Registry) error {
 	}
 	return reg.Register(fieldtype.Registration{
 		Type:  fieldtype.Lookup,
-		Label: LookupTypeLabel,
+		Label: lookupTypeLabel,
 		Kind:  fieldtype.KindLookup,
 		// Nothing is stored, so the data layer creates no value index for it.
 		Index:      fieldtype.IndexNone,
@@ -71,7 +73,7 @@ func LookupSource(field data.Field) (linkFieldID, targetFieldID string, ok bool)
 	}
 	linkFieldID, _ = field.Property[PropertyLinkFieldID].(string)
 	targetFieldID, _ = field.Property[PropertyTargetFieldID].(string)
-	if !validID(linkFieldID) || !validID(targetFieldID) {
+	if !idgen.Valid(linkFieldID) || !idgen.Valid(targetFieldID) {
 		return "", "", false
 	}
 	return linkFieldID, targetFieldID, true
@@ -114,7 +116,7 @@ func normalizeLookupProperty(input map[string]any) (map[string]any, error) {
 			continue
 		}
 		text, ok := raw.(string)
-		if !ok || !validID(strings.TrimSpace(text)) {
+		if !ok || !idgen.Valid(strings.TrimSpace(text)) {
 			invalid = append(invalid, fieldtype.AttributeError{
 				Attribute: "property." + attribute,
 				Reason:    "must be a field id",
@@ -175,10 +177,10 @@ func loadStoredDefinition(ctx context.Context, tx pgx.Tx, tenantID, fieldID stri
 func validateLookupDefinition(ctx context.Context, tx pgx.Tx, table data.Table, input data.FieldInput) error {
 	linkFieldID, _ := input.Property[PropertyLinkFieldID].(string)
 	targetFieldID, _ := input.Property[PropertyTargetFieldID].(string)
-	if !validID(linkFieldID) {
+	if !idgen.Valid(linkFieldID) {
 		return errLookupProperty(PropertyLinkFieldID, "must be a field id")
 	}
-	if !validID(targetFieldID) {
+	if !idgen.Valid(targetFieldID) {
 		return errLookupProperty(PropertyTargetFieldID, "must be a field id")
 	}
 	relation, found, err := loadStoredDefinition(ctx, tx, table.TenantID, linkFieldID)
@@ -195,7 +197,7 @@ func validateLookupDefinition(ctx context.Context, tx pgx.Tx, table data.Table, 
 		return errLookupProperty(PropertyLinkFieldID, "must be a relation field of this table")
 	}
 	targetTable, _ := relation.property[PropertyTargetTableID].(string)
-	if !validID(targetTable) {
+	if !idgen.Valid(targetTable) {
 		return errLookupProperty(PropertyLinkFieldID, "the relation field has no target table")
 	}
 	target, found, err := loadStoredDefinition(ctx, tx, table.TenantID, targetFieldID)

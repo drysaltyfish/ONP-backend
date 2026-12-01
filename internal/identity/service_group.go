@@ -112,10 +112,14 @@ func (s *Service) RenameGroup(ctx context.Context, actor Actor, groupID, name st
 	if renamedErr != nil {
 		return Group{}, renamedErr
 	}
-	if full, err := s.store.Group(ctx, s.pool, renamed.ID); err == nil {
-		renamed = full
+	// The response carries the member count, which only this read-back knows
+	// (GroupForUpdate reports 0 for it). A failed read-back is reported instead
+	// of returning a group whose member_count silently reads as an empty group.
+	full, readErr := s.store.Group(ctx, s.pool, renamed.ID)
+	if full, readErr = db.One("group", full, readErr); readErr != nil {
+		return Group{}, readErr
 	}
-	return renamed, nil
+	return full, nil
 }
 
 // DeleteGroup removes a group; memberships cascade and authorization consumers

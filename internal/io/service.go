@@ -57,6 +57,9 @@ type JobRunner interface {
 	Submit(ctx context.Context, in jobs.SubmitInput) (jobs.Job, error)
 	Get(ctx context.Context, id string) (jobs.Job, error)
 	Register(kind jobs.Kind, handler jobs.Handler)
+	// GuardRetry installs the input check of a retry: an import whose staged
+	// upload is gone cannot be re-run.
+	GuardRetry(kind jobs.Kind, guard jobs.RetryGuard)
 }
 
 // ImportWriter is the record write seam of the import half: the write scope the
@@ -139,6 +142,7 @@ func New(d Deps) *Service {
 		// an endpoint without its handler only accepts jobs it can never run.
 		d.Jobs.Register(jobs.KindExport, s.runExport)
 		d.Jobs.Register(jobs.KindImport, s.runImport)
+		d.Jobs.GuardRetry(jobs.KindImport, s.guardImportRetry)
 	}
 	return s
 }

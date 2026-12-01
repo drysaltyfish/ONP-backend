@@ -46,10 +46,10 @@ func (h *MirrorHooks) FieldCreated(ctx context.Context, tx pgx.Tx, table data.Ta
 			Type: fieldtype.DuplexLink,
 			Property: map[string]any{
 				PropertyTargetTableID: table.ID,
-				PropertySymmetryOf:    field.ID,
+				propertySymmetryOf:    field.ID,
 			},
 		},
-		SourcePropertyKey: PropertySymmetryOf,
+		SourcePropertyKey: propertySymmetryOf,
 	}, nil
 }
 
@@ -106,14 +106,23 @@ func (h *MirrorHooks) FieldRestored(ctx context.Context, tx pgx.Tx, table data.T
 // PurgeRelations drops the edges the retention task made unreachable: those
 // pointing at a table that is being physically removed, and those of a field
 // whose definition no longer exists.
+//
+// Both statements are bounded to this run. The orphan sweep only visits the
+// tenants whose table expired: an anti-join over the whole edge table would
+// probe every tenant on every retention run, and an orphan edge can only be
+// left behind in a tenant that is being purged at all. When no table expired
+// there is no tenant to bound the sweep to, so the orphans of that run wait for
+// the next run that purges a table of their tenant.
 func (h *MirrorHooks) PurgeRelations(ctx context.Context, tx pgx.Tx, tableIDs []string) error {
-	if len(tableIDs) > 0 {
-		if _, err := tx.Exec(ctx, "DELETE FROM record_links WHERE target_table_id = ANY($1)", tableIDs); err != nil {
-			return err
-		}
+	if len(tableIDs) == 0 {
+		return nil
 	}
-	_, err := tx.Exec(ctx, "DELETE FROM record_links WHERE NOT EXISTS "+
-		"(SELECT 1 FROM fields f WHERE f.id = record_links.field_id)")
+	if _, err := tx.Exec(ctx, "DELETE FROM record_links WHERE target_table_id = ANY($1)", tableIDs); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "DELETE FROM record_links WHERE tenant_id IN "+
+		"(SELECT tenant_id FROM tables WHERE id = ANY($1)) AND NOT EXISTS "+
+		"(SELECT 1 FROM fields f WHERE f.id = record_links.field_id)", tableIDs)
 	return err
 }
 

@@ -16,14 +16,15 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
-	"github.com/oklog/ulid/v2"
+	"github.com/bitnp/onp-backend/internal/platform/idgen"
 )
 
 const (
 	// PropertyTargetTableID is the required property attribute of a link field.
 	PropertyTargetTableID = "target_table_id"
-	// TypeLabel is the display name of the type.
-	TypeLabel = "关联"
+	// typeLabel is the display name of the type. It is not exported: the
+	// registry's Label is the public surface, and the constant only seeds it.
+	typeLabel = "关联"
 )
 
 // RegisterFieldType registers the link type in reg. Registering the same type
@@ -39,7 +40,7 @@ func RegisterFieldType(reg *fieldtype.Registry) error {
 	}
 	return reg.Register(fieldtype.Registration{
 		Type:  fieldtype.Link,
-		Label: TypeLabel,
+		Label: typeLabel,
 		Kind:  fieldtype.KindLinkID,
 		// A link filter is an equality test on the stored id, so the canonical
 		// text btree index serves eq/neq. Ordering stays unsupported.
@@ -119,7 +120,7 @@ func normalizeProperty(input map[string]any) (map[string]any, error) {
 				Attribute: "property." + PropertyTargetTableID,
 				Reason:    "must be a data table id",
 			})
-		case !validID(text):
+		case !idgen.Valid(text):
 			invalid = append(invalid, fieldtype.AttributeError{
 				Attribute: "property." + PropertyTargetTableID,
 				Reason:    "must be a data table id",
@@ -157,28 +158,6 @@ func normalizeValue(raw any, _ fieldtype.ValueContext) (any, error) {
 	default:
 		return nil, &fieldtype.ValueError{Type: fieldtype.Link, Reason: "must be a link target id or an object carrying one"}
 	}
-}
-
-// validID reports whether value has the shape of a stored ULID. It is the same
-// shape the query compiler accepts for field ids, kept local so the link slice
-// does not widen a shared package for one format check.
-func validID(value string) bool {
-	if len(value) != 26 {
-		return false
-	}
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if c >= '0' && c <= '9' {
-			continue
-		}
-		// Crockford base32: I, L, O and U are not part of the alphabet.
-		if c >= 'A' && c <= 'Z' && c != 'I' && c != 'L' && c != 'O' && c != 'U' {
-			continue
-		}
-		return false
-	}
-	_, err := ulid.Parse(value)
-	return err == nil
 }
 
 // storedID renders one stored cell as the target id used for a summary.

@@ -3,7 +3,9 @@ package comments
 import (
 	"context"
 	"errors"
+	"net/http"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/notifications"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -19,6 +21,11 @@ import (
 type MentionNotifier interface {
 	Deliver(ctx context.Context, tx pgx.Tx, mentions []notifications.Mention) error
 }
+
+// DefaultMentionsPerComment is the cap a composition without a configuration
+// service applies. It mirrors the registered default of
+// limit.mentions_per_comment, which is the value the production graph reads.
+const DefaultMentionsPerComment = 50
 
 // The principal types of one mention row.
 const (
@@ -46,9 +53,21 @@ type mentionTarget struct {
 // The recipient set of a target is the subset that may read the record, judged
 // through the record read seam (which carries the row predicate). The author is
 // never a recipient of their own comment.
-func (s *Service) resolveMentions(ctx context.Context, tenantID, tableID, recordID, authorID string, ids []string) ([]mentionTarget, error) {
+//
+// limit is the mention budget of one comment: every named id occupies one slot
+// and every group member a group expands to occupies another, so the budget
+// bounds the identity and record reads the @ costs without a second rule for
+// groups. The budget is charged before the expensive read of each principal, so
+// a group that would blow it is refused at the crossing member.
+func (s *Service) resolveMentions(ctx context.Context, tenantID, tableID, recordID, authorID string, ids []string, limit int64) ([]mentionTarget, error) {
 	if len(ids) == 0 {
 		return nil, nil
+	}
+	// The named principals are already counted by the caller, which refused the
+	// list before reaching here; slots starts at that floor.
+	slots := int64(len(ids))
+	if slots > limit {
+		return nil, errMentionLimit(slots, limit)
 	}
 	targets := make([]mentionTarget, 0, len(ids))
 	for _, id := range ids {
@@ -88,6 +107,13 @@ func (s *Service) resolveMentions(ctx context.Context, tenantID, tableID, record
 		target := mentionTarget{principalType: mentionGroup, principalID: group.ID}
 		seen := make(map[string]struct{}, len(members))
 		for _, member := range members {
+			// One slot per expanded member, charged before the record read: whether
+			// the member can read the record or not, the expansion is what a client
+			// can amplify through a single group id.
+			slots++
+			if slots > limit {
+				return nil, errMentionLimit(slots, limit)
+			}
 			if !mentionableUser(member, tenantID) || member.ID == authorID {
 				continue
 			}
@@ -185,6 +211,19 @@ func (s *Service) canReadRecordAs(ctx context.Context, tenantID, userID, tableID
 		return false, nil
 	}
 	return false, err
+}
+
+// errMentionLimit refuses a comment that names more principals than
+// limit.mentions_per_comment allows. current is the number of slots counted when
+// the request crossed the cap - the named list, or the named list plus the group
+// members expanded so far - so a client sees how far over it is without the
+// server resolving the rest. Exceeding a request-shaped limit is a 422, and the
+// request leaves no comment, mention, notification or audit row behind: the cap
+// is decided before the write transaction opens.
+func errMentionLimit(current, limit int64) *errs.Error {
+	e := errs.New("limit.mention_count_exceeded", http.StatusUnprocessableEntity, "mention count limit exceeded")
+	e.Details = map[string]any{"resource": configsvc.KeyMentionsPerComment, "current": current, "limit": limit}
+	return e
 }
 
 // errNotConfigured is the single internal error of the slice: a missing service
