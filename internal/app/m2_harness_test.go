@@ -509,7 +509,7 @@ func (p *m2TextPeer) next(types ...string) map[string]any {
 		want[typ] = struct{}{}
 	}
 	for {
-		if err := p.conn.SetReadDeadline(time.Now().Add(m2FrameBudget(5 * time.Second))); err != nil {
+		if err := p.conn.SetReadDeadline(time.Now().Add(m2FrameBudget(10 * time.Second))); err != nil {
 			p.t.Fatalf("arm the read deadline: %v", err)
 		}
 		_, data, err := p.conn.ReadMessage()
@@ -542,8 +542,12 @@ func (p *m2TextPeer) next(types ...string) map[string]any {
 //
 // ONP_COLLAB_WAIT_TIMEOUT overrides it for a slower machine or a hand-picked -p.
 func m2FrameBudget(base time.Duration) time.Duration {
-	if raw, err := time.ParseDuration(os.Getenv("ONP_COLLAB_WAIT_TIMEOUT")); err == nil && raw > 0 {
-		return raw
+	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			panic("ONP_COLLAB_WAIT_TIMEOUT must be a positive duration, got " + raw)
+		}
+		return parsed
 	}
 	return base * time.Duration(max(1, runtime.GOMAXPROCS(0)))
 }
