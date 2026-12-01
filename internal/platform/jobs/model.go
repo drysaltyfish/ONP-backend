@@ -119,6 +119,24 @@ type Job struct {
 	DownloadURL string `json:"download_url"`
 }
 
+// Filter is the read filter of List. Every member narrows the read; the zero
+// value lists the caller tenant's jobs of every type and table.
+type Filter struct {
+	// TenantID is the tenant that owns the jobs. Empty reads the tenant of the
+	// request context, so an endpoint cannot list another tenant's tasks by
+	// accident.
+	TenantID string
+	// Kind restricts the list to one job type; empty lists every type.
+	Kind Kind
+	// TableID keeps the jobs whose parameters name the table; empty keeps every
+	// table.
+	TableID string
+	// Limit and Offset page the newest first. A non-positive Limit uses
+	// defaultListLimit.
+	Limit  int
+	Offset int
+}
+
 // ArtifactKind is the sort of output a job produced.
 type ArtifactKind string
 

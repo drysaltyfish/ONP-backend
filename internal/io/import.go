@@ -305,7 +305,7 @@ func displayFilename(name string) string {
 
 // stageDir is the staging directory of one tenant.
 func (s *Service) stageDir(tenantID string) (string, error) {
-	if !safeSegment(tenantID) {
+	if !jobs.SafeSegment(tenantID) {
 		return "", errs.Internal(errors.New("io: unsafe staging segment"))
 	}
 	dir := filepath.Join(s.dir, "staging", tenantID)
@@ -318,7 +318,7 @@ func (s *Service) stageDir(tenantID string) (string, error) {
 // newStagedPath creates one empty staged file and returns its path.
 func (s *Service) newStagedPath(dir string) (string, *os.File, error) {
 	id := s.ids.New()
-	if !safeSegment(id) {
+	if !jobs.SafeSegment(id) {
 		return "", nil, errs.Internal(errors.New("io: unsafe staging identifier"))
 	}
 	path := filepath.Join(dir, id+".csv")
@@ -666,6 +666,10 @@ func (s *Service) confirm(ctx context.Context, run *jobs.Run, params importParam
 	result, err := s.imports.BulkCreate(ctx, params.TableID, records.BulkCreateInput{
 		Rows:   next,
 		Reason: "import",
+		// The import holds the table row lock until commit. The bound is passed
+		// explicitly so the policy is visible where the write is issued, not only
+		// in the framework default.
+		LockTimeout: importLockTimeout,
 		Checkpoint: func(done int) error {
 			if written != nil {
 				*written = done

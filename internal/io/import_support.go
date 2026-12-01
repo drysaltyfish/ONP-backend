@@ -3,11 +3,11 @@ package io
 import (
 	"context"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
+	"github.com/bitnp/onp-backend/internal/records"
 )
 
 // Filesystem failures of this slice are returned as they are: the HTTP edge and
@@ -32,6 +32,12 @@ const (
 	// sweep removes it. A job that never runs (cancelled while pending, or a
 	// process that died after staging) would otherwise leak the bytes.
 	stagingTTL = 24 * time.Hour
+	// importLockTimeout bounds how long one import waits for the table row lock.
+	// The import holds that lock until commit, so a second import of the same
+	// table answers 409 records.table_busy instead of queueing behind it for the
+	// whole run (ticket 26, item 1). It is the shared bulk bound so the restore
+	// path and the import path cannot drift apart.
+	importLockTimeout = records.DefaultBulkLockTimeout
 )
 
 // importLimits is the effective limits provider, or nil when the slice was
@@ -105,17 +111,4 @@ func (s *Service) guardImportRetry(_ context.Context, job jobs.Job) error {
 		return err
 	}
 	return nil
-}
-
-// safeSegment reports whether a server-minted identifier can be a path segment.
-// The ids are minted here, so a rejection is a programming error; the check
-// exists so no code path can concatenate anything caller-supplied into a path.
-func safeSegment(value string) bool {
-	if value == "" || value == "." || value == ".." {
-		return false
-	}
-	if strings.ContainsRune(value, 0) {
-		return false
-	}
-	return !strings.ContainsAny(value, "\\/")
 }

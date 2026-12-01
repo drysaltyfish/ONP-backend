@@ -9,7 +9,6 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/platform/config"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
-	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
@@ -36,9 +35,7 @@ type Deps struct {
 	Config        config.Config
 	Log           *slog.Logger
 	Pool          *pgxpool.Pool
-	Bus           *events.Bus
 	Authenticator Authenticator
-	Audit         ports.AuditSink
 	Alert         ports.AlertSink
 	Ready         func(context.Context) error
 	Mount         func(chi.Router)
