@@ -41,6 +41,20 @@ type StackOptions struct {
 	KeepAuditIdle bool
 }
 
+// WithTestAuth exposes the header-to-synthetic-token bridge for a variant
+// server that has to assemble its own middleware chain (a package whose service
+// needs construction-time seams app.Build does not expose). It is the same
+// bridge NewStack installs; no header parsing is copied.
+func WithTestAuth(next http.Handler) http.Handler { return withTestAuth(next) }
+
+// TestAuthenticator returns the authenticator of a stack: it accepts the
+// synthetic X-Test credential and delegates every other token to the real
+// identity authenticator. A variant server pairs it with WithTestAuth to keep
+// the production authentication middleware.
+func (s *Stack) TestAuthenticator() platformserver.Authenticator {
+	return testAuthenticator{real: s.Runtime.Authenticator}
+}
+
 // NewStackWith assembles the same application as NewStack with the supplied
 // clock and logger. It accepts testing.TB so benchmarks can use the assembled
 // graph as well; NewStack is kept as the plain testing.T entry point.
