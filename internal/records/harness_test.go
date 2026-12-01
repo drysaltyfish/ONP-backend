@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,16 +17,11 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
-	"github.com/bitnp/onp-backend/internal/platform/httpx"
-	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
-	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/testutil"
-	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -35,48 +29,9 @@ func TestMain(m *testing.M) { testutil.Main(m) }
 
 var testIDs = idgen.NewULID()
 
-// switchableAudit forwards to the real sink until a test turns failures on.
-type switchableAudit struct {
-	mu   sync.Mutex
-	sink ports.AuditSink
-	fail bool
-}
-
-func (s *switchableAudit) Record(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
-	s.mu.Lock()
-	failing := s.fail
-	s.mu.Unlock()
-	if failing {
-		return errors.New("audit store unavailable")
-	}
-	return s.sink.Record(ctx, tx, ev)
-}
-
-func (s *switchableAudit) setFail(fail bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.fail = fail
-}
-
-// recordingAlert keeps the alerts raised by the broadcast path.
-type recordingAlert struct {
-	mu     sync.Mutex
-	events []ports.AlertEvent
-}
-
-func (a *recordingAlert) Emit(_ context.Context, ev ports.AlertEvent) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.events = append(a.events, ev)
-}
-
-func (a *recordingAlert) list() []ports.AlertEvent {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]ports.AlertEvent(nil), a.events...)
-}
-
 // recordingPublisher captures the broadcast payloads and can be made to fail.
+// It replaces the collaboration fan-out through the published SetPublisher
+// seam so a test can observe and break the publish step without a socket.
 type recordingPublisher struct {
 	mu     sync.Mutex
 	events []records.Event
@@ -114,87 +69,58 @@ func (p *recordingPublisher) reset() {
 	p.calls = 0
 }
 
+// harness is a thin adapter over testutil.Stack: the Stack owns the database,
+// the assembled service graph and the server. Only the records fixtures and
+// assertions live here.
 type harness struct {
 	t         testing.TB
 	pool      *pgxpool.Pool
 	clock     *clock.Fixed
-	ids       *idgen.ULID
 	records   *records.Service
 	data      *data.Service
 	policy    *policy.Service
 	config    *configsvc.Service
 	audit     *audit.Service
-	sink      *switchableAudit
-	alert     *recordingAlert
 	publisher *recordingPublisher
 	ts        *httptest.Server
 }
 
 func newHarness(t testing.TB) *harness {
 	t.Helper()
-	pool := testutil.Pool(t)
 	clk := &clock.Fixed{T: time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)}
-	ids := idgen.NewULID()
-	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	auditSvc := audit.New(audit.Deps{Pool: pool, Log: log, Clock: clk, IDs: ids})
-	checkers := data.NewCheckers(pool)
-	policySvc := policy.New(policy.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc, CacheTTL: time.Second,
-		Fields: checkers, Resources: checkers,
-	})
-	cfg := configsvc.New(configsvc.Deps{Pool: pool, Log: log, Clock: clk, Audit: auditSvc})
+	stack := testutil.NewStackWith(t, testutil.StackOptions{Clock: clk, KeepAuditIdle: true})
 	h := &harness{
-		t: t, pool: pool, clock: clk, ids: ids, policy: policySvc, config: cfg, audit: auditSvc,
-		alert: &recordingAlert{}, publisher: &recordingPublisher{},
+		t: t, pool: stack.Pool, clock: clk,
+		records: stack.Runtime.Records, data: stack.Runtime.Data,
+		policy: stack.Runtime.Policy, config: stack.Runtime.Config,
+		audit: stack.Runtime.Audit, publisher: &recordingPublisher{}, ts: stack.Server,
 	}
-	h.sink = &switchableAudit{sink: auditSvc}
-	h.data = data.New(data.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: h.sink, Policy: policySvc, Config: cfg,
-	})
-	h.records = records.New(records.Deps{
-		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: h.sink, Alert: h.alert,
-		Policy: policySvc, Config: cfg, Tables: h.data, Publisher: h.publisher,
-	})
-	h.ts = h.newServer()
-	t.Cleanup(h.ts.Close)
+	// Observe the broadcast step: the production fan-out is replaced by a
+	// recorder through the published seam.
+	stack.Runtime.Records.SetPublisher(h.publisher)
 	return h
 }
 
-func (h *harness) failAudit(fail bool) { h.sink.setFail(fail) }
-
-func (h *harness) newServer() *httptest.Server {
-	r := chi.NewRouter()
-	r.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			ctx := req.Context()
-			if v := req.Header.Get("X-Test-Tenant"); v != "" {
-				ctx = reqctx.WithTenantID(ctx, v)
-			}
-			if v := req.Header.Get("X-Test-User"); v != "" {
-				ctx = reqctx.WithUserID(ctx, v)
-			}
-			if v := req.Header.Get("X-Test-Scopes"); v != "" {
-				ctx = reqctx.WithScopes(ctx, strings.Split(v, ","))
-			}
-			if v := req.Header.Get("X-Test-Request"); v != "" {
-				ctx = reqctx.WithRequestID(ctx, v)
-			}
-			next.ServeHTTP(w, req.WithContext(ctx))
-		})
-	})
-	r.Route("/v1", func(v1 chi.Router) {
-		v1.Use(idempotency.Middleware(idempotency.NewStore(h.pool)))
-		httpx.Mount(v1, h.records.Routes())
-	})
-	return httptest.NewServer(r)
+// failAudit makes every audit write fail (and then succeeds again) by hiding
+// the append-only table: the production failure mode the audit slice uses.
+func (h *harness) failAudit(fail bool) {
+	h.t.Helper()
+	var err error
+	if fail {
+		_, err = h.pool.Exec(context.Background(), "ALTER TABLE audit_logs RENAME TO audit_logs_failed")
+	} else {
+		_, err = h.pool.Exec(context.Background(), "ALTER TABLE audit_logs_failed RENAME TO audit_logs")
+	}
+	if err != nil {
+		h.t.Fatalf("toggle audit failure: %v", err)
+	}
 }
 
 // ctx builds a service-level request context for a tenant and user.
 func (h *harness) ctx(tenantID, userID string) context.Context {
 	ctx := reqctx.WithTenantID(context.Background(), tenantID)
 	ctx = reqctx.WithUserID(ctx, userID)
-	ctx = reqctx.WithRequestID(ctx, "req-"+testIDs.New())
-	return ctx
+	return reqctx.WithRequestID(ctx, "req-"+testIDs.New())
 }
 
 // --- fixtures ---
@@ -208,7 +134,24 @@ func (h *harness) tenant(name string) string {
 		id, name, now); err != nil {
 		h.t.Fatalf("create tenant %s: %v", name, err)
 	}
+	// The stack serves the production middleware chain, rate limiting included.
+	// Tests issue their requests back to back, so the tenant gets a ceiling far
+	// above anything a fixture needs; every other limit stays at its default.
+	h.raiseRateLimits(id)
 	return id
+}
+
+// raiseRateLimits lifts only the request-rate limits of a fixture tenant.
+func (h *harness) raiseRateLimits(tenantID string) {
+	h.t.Helper()
+	actor := configsvc.Actor{UserID: testIDs.New(), TenantID: tenantID, Scopes: []string{"tenant_admin"}}
+	ctx := reqctx.WithTenantID(context.Background(), tenantID)
+	if _, err := h.config.SetTenantLimits(ctx, actor, tenantID, map[string]int{
+		configsvc.KeyRateTenant: 100_000,
+		configsvc.KeyRateUser:   100_000,
+	}); err != nil {
+		h.t.Fatalf("raise rate limits: %v", err)
+	}
 }
 
 func (h *harness) user(tenantID, username string, scopes ...string) string {
@@ -449,19 +392,19 @@ func (h *harness) send(req request) (apiResponse, error) {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
 	if req.tenant != "" {
-		httpReq.Header.Set("X-Test-Tenant", req.tenant)
+		httpReq.Header.Set(testutil.HeaderTenant, req.tenant)
 	}
 	if req.user != "" {
-		httpReq.Header.Set("X-Test-User", req.user)
+		httpReq.Header.Set(testutil.HeaderUser, req.user)
 	}
 	if len(req.scopes) > 0 {
-		httpReq.Header.Set("X-Test-Scopes", strings.Join(req.scopes, ","))
+		httpReq.Header.Set(testutil.HeaderScopes, strings.Join(req.scopes, ","))
 	}
-	httpReq.Header.Set("X-Test-Request", "req-"+testIDs.New())
+	httpReq.Header.Set(testutil.HeaderRequest, "req-"+testIDs.New())
 	for key, value := range req.headers {
 		httpReq.Header.Set(key, value)
 	}
-	res, err := http.DefaultClient.Do(httpReq)
+	res, err := h.ts.Client().Do(httpReq)
 	if err != nil {
 		return apiResponse{}, err
 	}
