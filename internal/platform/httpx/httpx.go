@@ -161,22 +161,58 @@ func RequireJSON(next http.Handler) http.Handler {
 // Numbers are decoded as json.Number, so a decimal or a large integer reaches
 // an any target exactly instead of being rounded through float64.
 func Decode(w http.ResponseWriter, r *http.Request, dst any) error {
-	dec := json.NewDecoder(r.Body)
+	err := decodeSingleJSON(r.Body, dst)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, io.EOF) {
+		return errs.Invalid("request body is required")
+	}
+	return decodeFailure(err)
+}
+
+// DecodeOptional reads a single JSON value exactly like Decode, except that an
+// absent or empty body is a valid request instead of a 422. It is for handlers
+// whose body is optional (logout): every other semantic — UseNumber, the
+// single-value rule and the 413 mapping — is shared with Decode.
+func DecodeOptional(w http.ResponseWriter, r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	err := decodeSingleJSON(r.Body, dst)
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+	return decodeFailure(err)
+}
+
+// decodeSingleJSON is the shared decoder behind Decode and DecodeOptional. It
+// returns io.EOF when the body is empty; the callers decide whether that is a
+// failure. A trailing second value is already a typed client error here.
+func decodeSingleJSON(body io.Reader, dst any) error {
+	dec := json.NewDecoder(body)
 	dec.UseNumber()
 	if err := dec.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
-			return errs.Invalid("request body is required")
-		}
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			return errs.New("request.too_large", http.StatusRequestEntityTooLarge, "request body too large")
 		}
-		return errs.Invalid("invalid JSON body")
+		return err
 	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
+	if dec.Decode(&struct{}{}) != io.EOF {
 		return errs.Invalid("request body must contain a single JSON value")
 	}
 	return nil
+}
+
+// decodeFailure maps a non-EOF decode error to the shared validation failure;
+// an error that is already typed (the trailing-value failure) is preserved
+// with its own message.
+func decodeFailure(err error) error {
+	if _, ok := errs.As(err); ok {
+		return err
+	}
+	return errs.Invalid("invalid JSON body")
 }
 
 func JSON(w http.ResponseWriter, status int, v any) {
@@ -186,8 +222,6 @@ func JSON(w http.ResponseWriter, status int, v any) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 }
-
-func NoContent(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
 
 // NotFound is the canonical 404.
 func NotFound(w http.ResponseWriter, r *http.Request) {

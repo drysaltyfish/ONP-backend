@@ -1,9 +1,6 @@
 package identity
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
@@ -85,7 +82,7 @@ func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) (httpx.Re
 	var req struct {
 		RefreshToken string `json:"refresh_token"`
 	}
-	if err := decodeOptional(r, &req); err != nil {
+	if err := httpx.DecodeOptional(w, r, &req); err != nil {
 		return httpx.Result{}, err
 	}
 	userID := reqctx.UserID(r.Context())
@@ -114,22 +111,4 @@ func (s *Service) handleMe(w http.ResponseWriter, r *http.Request) (httpx.Result
 
 func (s *Service) actor(r *http.Request) (Actor, error) {
 	return s.ActorFrom(r.Context())
-}
-
-// decodeOptional accepts an absent or empty body.
-func decodeOptional(r *http.Request, dst any) error {
-	if r.Body == nil {
-		return nil
-	}
-	data, err := io.ReadAll(r.Body)
-	if err != nil {
-		return errs.Invalid("unable to read request body")
-	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(data, dst); err != nil {
-		return errs.Invalid("invalid JSON body")
-	}
-	return nil
 }
