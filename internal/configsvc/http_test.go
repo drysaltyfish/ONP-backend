@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/testutil"
 	"github.com/go-chi/chi/v5"
@@ -70,7 +71,7 @@ func doAs(t *testing.T, svc *configsvc.Service, method, path string, body any, a
 	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()
 	router := chi.NewRouter()
-	router.Route("/v1", func(v1 chi.Router) { svc.Mount(v1) })
+	router.Route("/v1", func(v1 chi.Router) { httpx.Mount(v1, svc.Routes()) })
 	router.ServeHTTP(rec, req)
 	out := apiResponse{status: rec.Code, header: rec.Header().Clone()}
 	if raw := bytes.TrimSpace(rec.Body.Bytes()); len(raw) > 0 {
