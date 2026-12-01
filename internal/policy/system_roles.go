@@ -31,12 +31,14 @@ func SystemRoleName(r SystemRole) string { return systemRoleNames[r] }
 
 // SystemRolePermissions returns the declared permissions of a seeded role:
 //
-//   - owner: every registered action, including role management;
+//   - owner: every registered action, including role management and both
+//     comment actions;
 //   - admin: app read, table/view management, every record action, role
 //     management, but not app manage;
 //   - editor: app read, table create/read/update, view manage, record
-//     create/read/update;
-//   - reader: read only.
+//     create/read/update, both comment actions;
+//   - reader: read only, plus comment:create: a reader may discuss what it can
+//     read but never edit or delete someone else's comment.
 func SystemRolePermissions(r SystemRole) Permissions {
 	switch r {
 	case SystemOwner:
@@ -60,14 +62,14 @@ func SystemRolePermissions(r SystemRole) Permissions {
 	case SystemEditor:
 		return Permissions{
 			ResourceApp:    {ActionRead},
-			ResourceTable:  {ActionRead, ActionCreate, ActionUpdate},
+			ResourceTable:  {ActionRead, ActionCreate, ActionUpdate, ActionCommentCreate, ActionCommentManage},
 			ResourceView:   {ActionManage},
 			ResourceRecord: {ActionRead, ActionCreate, ActionUpdate},
 		}
 	case SystemReader:
 		return Permissions{
 			ResourceApp:    {ActionRead},
-			ResourceTable:  {ActionRead},
+			ResourceTable:  {ActionRead, ActionCommentCreate},
 			ResourceView:   {ActionRead},
 			ResourceRecord: {ActionRead},
 		}
