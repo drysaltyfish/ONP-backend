@@ -160,3 +160,8 @@ _Avoid_: 索引版本、分析器、词表
 被授予某个受限视图可见性的对象，取值为用户或用户组；restricted 视图至少有一个主体。
 代码标识：view_subjects(subject_type, subject_id)。
 _Avoid_: 白名单成员、共享对象、协作者
+
+**行谓词语义（Row Predicate Semantics）**：
+一条存储的行谓词在「字段类型 × 算子 × 比较值」上「是否接受、如何判定、比较值如何规范化」的唯一答案。读路径把它编译成 SQL、写路径在进程内求值，两边是同一张语义表的两个 adapter，新增算子只改语义表与字段类型声明；谓词无法求值时两条路径都按「无行命中」处理，绝不放宽。零值表示「不设限」而不是「全放行」，消费点用 `Restricts()` 显式区分。
+代码标识：`records.RowPredicate`、`records.Resolve`、`records.NormalizeOperand`、`records.MatchCell`（进程内 adapter）、`query.compileLeaf`（SQL adapter）、`query.GroupableType`（分组白名单唯一来源）。
+_Avoid_: 过滤器实现两份、进程内谓词副本、全放行零值
