@@ -210,7 +210,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Policy: policySvc, Records: recordsSvc, Notifications: notificationsSvc,
 	})
 	querySvc, err := query.New(query.Deps{
-		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc, CursorSecret: d.CursorSecret,
+		Pool: pool, Log: log, Config: cfgSvc, Records: recordsSvc, CursorSecret: d.CursorSecret,
 		// Link cells are returned as {id,label,dangling} on every read path.
 		Decorator: link.NewDecorator(link.Deps{
 			Registry: fieldtype.Default(), Targets: recordsSvc, Querier: pool,

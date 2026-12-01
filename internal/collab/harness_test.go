@@ -147,7 +147,7 @@ func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harne
 	})
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	querySvc, err := query.New(query.Deps{
-		Pool: pool, Log: log, Config: cfg.Limits(), Records: recordsSvc,
+		Pool: pool, Log: log, Config: cfg, Records: recordsSvc,
 		CursorSecret: []byte("collab-test-cursor-secret-0123456789"),
 	})
 	if err != nil {

@@ -1336,7 +1336,7 @@ paths:
       x-pagination: none
       responses:
         '200':
-          description: 视图
+          description: 视图（含配置降级 warnings）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/View' }
@@ -1358,7 +1358,7 @@ paths:
                 version: { type: integer, description: '并发编辑时携带；不匹配返回 409 view.version_conflict' }
       responses:
         '200':
-          description: 更新后视图
+          description: 更新后视图（含配置降级 warnings）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/View' }
@@ -4265,6 +4265,17 @@ components:
         version: { type: integer, description: '乐观锁版本；PATCH 携带不匹配的版本返回 409 view.version_conflict' }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        warnings:
+          type: array
+          description: >-
+            已删除字段被忽略、字段不再能承担所配置小节时的降级说明（仅视图详情与视图更新响应给出，
+            与按视图取数的 warnings 同源；没有降级时不出现）
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              code: { type: string, example: view.field_deleted }
+              message: { type: string }
     ViewSharing:
       type: object
       properties:

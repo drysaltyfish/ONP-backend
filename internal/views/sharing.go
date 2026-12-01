@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/events"
@@ -342,14 +343,16 @@ func (s *Service) viewIDForToken(ctx context.Context, tenantID, token string) (s
 		return "", errShareTokenInvalid()
 	}
 	row, rowErr := shareTokenByHash(ctx, s.pool, hashShareToken(secret))
-	if rowErr != nil {
-		if errors.Is(rowErr, pgx.ErrNoRows) {
+	stored, err := db.One("share token", row, rowErr)
+	if err != nil {
+		// A token that is not stored, one of another tenant, a revoked one and
+		// an expired one all answer the same 403, so the endpoint is not an
+		// oracle about which tokens exist. The database classifier stays the
+		// only place that turns a missing row into an API error: this only
+		// renames its generic 404 into the contract code of D2.7.
+		if typed, ok := errs.As(err); ok && typed.Code == "resource.not_found" {
 			return "", errShareTokenInvalid()
 		}
-		return "", errs.Internal(rowErr)
-	}
-	stored, err := db.One("share token", row, nil)
-	if err != nil {
 		return "", err
 	}
 	if stored.TenantID != tenantID || stored.RevokedAt != nil {
@@ -479,7 +482,7 @@ func (s *Service) handleRevokeShareToken(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Service) handleSharedRecords(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	both, err := pagination.ForBoth(r, s.limitProvider(), reqctx.TenantID(r.Context()))
+	both, err := pagination.ForBoth(r, configsvc.PageLimitProvider(s.config), reqctx.TenantID(r.Context()))
 	if err != nil {
 		return httpx.Result{}, err
 	}
