@@ -6,65 +6,57 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 )
 
-func (s *Service) handleListTables(w http.ResponseWriter, r *http.Request) {
-	tables, err := s.ListTables(r.Context(), appIDOf(r))
+func (s *Service) handleListTables(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	tables, err := s.ListTables(r.Context(), httpx.PathParam(r, "app_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, tableListResponse{Items: tables})
+	return httpx.Result{Status: http.StatusOK, Body: tableListResponse{Items: tables}}, nil
 }
 
-func (s *Service) handleCreateTable(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleCreateTable(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var in TableInput
 	if err := httpx.Decode(w, r, &in); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	table, err := s.CreateTable(r.Context(), appIDOf(r), in)
+	table, err := s.CreateTable(r.Context(), httpx.PathParam(r, "app_id"), in)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusCreated, table)
+	return httpx.Result{Status: http.StatusCreated, Body: table}, nil
 }
 
-func (s *Service) handleGetTable(w http.ResponseWriter, r *http.Request) {
-	table, err := s.GetTable(r.Context(), tableIDOf(r))
+func (s *Service) handleGetTable(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	table, err := s.GetTable(r.Context(), httpx.PathParam(r, "table_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, table)
+	return httpx.Result{Status: http.StatusOK, Body: table}, nil
 }
 
-func (s *Service) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleUpdateTable(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var patch TablePatch
 	if err := httpx.Decode(w, r, &patch); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	table, err := s.UpdateTable(r.Context(), tableIDOf(r), patch)
+	table, err := s.UpdateTable(r.Context(), httpx.PathParam(r, "table_id"), patch)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, table)
+	return httpx.Result{Status: http.StatusOK, Body: table}, nil
 }
 
-func (s *Service) handleDeleteTable(w http.ResponseWriter, r *http.Request) {
-	if err := s.DeleteTable(r.Context(), tableIDOf(r)); err != nil {
-		s.fail(w, r, err)
-		return
+func (s *Service) handleDeleteTable(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	if err := s.DeleteTable(r.Context(), httpx.PathParam(r, "table_id")); err != nil {
+		return httpx.Result{}, err
 	}
-	httpx.NoContent(w)
+	return httpx.Result{Status: http.StatusNoContent}, nil
 }
 
-func (s *Service) handleRestoreTable(w http.ResponseWriter, r *http.Request) {
-	table, err := s.RestoreTable(r.Context(), tableIDOf(r))
+func (s *Service) handleRestoreTable(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	table, err := s.RestoreTable(r.Context(), httpx.PathParam(r, "table_id"))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, table)
+	return httpx.Result{Status: http.StatusOK, Body: table}, nil
 }
