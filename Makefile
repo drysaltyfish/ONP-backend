@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: help spec harness conventions history milestone-check fmt vet lint test test-race cover ci image
+.PHONY: help spec harness conventions history milestone-check fmt vet lint test test-race perf cover ci image
 
 help:
 	@grep -E '^[a-zA-Z_-]+:' $(MAKEFILE_LIST) | awk -F: '{printf "%-14s\n", $$1}'
@@ -33,6 +33,9 @@ test:
 
 test-race:
 	go test -race -coverprofile=coverage.out -covermode=atomic ./...
+
+perf:
+	ONP_PERF=1 go test ./internal/query -run 'P95' -count=1 -v
 
 cover:
 	go tool cover -func=coverage.out | tail -1

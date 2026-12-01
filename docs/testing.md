@@ -46,3 +46,11 @@ CI 用 `go tool cover` 汇总，低于 70% 失败；新增包不得低于 60%，
 ## 基准与性能
 
 记录查询、权限判定、协同广播三类路径必须有 `Benchmark*`；性能目标见 `FEATURES.md` §6.2，回归超过 20% 视为失败并需说明。
+
+墙钟门限（如 10 万行聚合 p95 ≤ 400 ms）在共享/并行测试环境下不可复现，因此由 `ONP_PERF=1` 显式开启：
+
+```bash
+make perf          # ONP_PERF=1 go test ./internal/query -run 'P95' -count=1 -v
+```
+
+普通 `go test ./...` 会跳过这些用例（`t.Skip` 会在输出里说明原因），避免把机器负载当成回归；CI 与 milestone 收尾在安静环境跑 `make perf` 并把数字写进验收记录。新增性能用例请沿用同一开关。

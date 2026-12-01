@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"testing"
@@ -209,6 +210,9 @@ func BenchmarkAggregate100k(b *testing.B) {
 // two dimension aggregate over 100k rows must stay under 400 ms at p95. The
 // benchmark above reports the same path under -bench.
 func TestAggregate100kP95(t *testing.T) {
+	if os.Getenv("ONP_PERF") == "" {
+		t.Skip("wall-clock perf check; run with ONP_PERF=1 (make perf)")
+	}
 	if testing.Short() {
 		t.Skip("the 100k row performance check needs the full suite")
 	}
