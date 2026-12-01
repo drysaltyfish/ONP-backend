@@ -21,27 +21,29 @@ import (
 // The legacy strings already emitted by the runtime/identity slices are kept
 // as aliases until they are migrated.
 const (
-	SourceUnclassified = "unclassified"
-	SourceInternal500  = "internal.error"
-	SourceDBWrite      = "db.write_failed"
-	SourceMigration    = "migration"
-	SourceConfigNotify = "config.notify_failed"
-	SourceAuthzCache   = "authz.cache_rebuild_failed"
-	SourceCollabQueue  = "collab.pending_overflow"
-	SourceAuditCleanup = "audit.cleanup_failed"
-	SourceAuditWrite   = "audit.write_failed"
+	SourceUnclassified     = "unclassified"
+	SourceInternal500      = "internal.error"
+	SourceDBWrite          = "db.write_failed"
+	SourceMigration        = "migration"
+	SourceConfigNotify     = "config.notify_failed"
+	SourceAuthzCache       = "authz.cache_rebuild_failed"
+	SourceCollabQueue      = "collab.pending_overflow"
+	SourceRecordsBroadcast = "records.broadcast"
+	SourceAuditCleanup     = "audit.cleanup_failed"
+	SourceAuditWrite       = "audit.write_failed"
 )
 
 var alertSources = map[string]struct{}{
-	SourceUnclassified: {},
-	SourceInternal500:  {},
-	SourceDBWrite:      {},
-	SourceMigration:    {},
-	SourceConfigNotify: {},
-	SourceAuthzCache:   {},
-	SourceCollabQueue:  {},
-	SourceAuditCleanup: {},
-	SourceAuditWrite:   {},
+	SourceUnclassified:     {},
+	SourceInternal500:      {},
+	SourceDBWrite:          {},
+	SourceMigration:        {},
+	SourceConfigNotify:     {},
+	SourceAuthzCache:       {},
+	SourceCollabQueue:      {},
+	SourceRecordsBroadcast: {},
+	SourceAuditCleanup:     {},
+	SourceAuditWrite:       {},
 }
 
 // KnownAlertSources lists every registered source deterministically.
@@ -270,7 +272,7 @@ func (s *Service) ListAlerts(ctx context.Context, f AlertFilter, p PageParams) (
 	page := AlertPage{Items: []AlertEntry{}}
 
 	if p.Offset == nil {
-		at, id, err := decodeCursor(p.Cursor)
+		at, id, err := decodeAuditCursor(s.codec, p.Cursor)
 		if err != nil {
 			return AlertPage{}, err
 		}
@@ -285,7 +287,11 @@ func (s *Service) ListAlerts(ctx context.Context, f AlertFilter, p PageParams) (
 		}
 		if len(items) > limit {
 			last := items[limit-1]
-			page.NextCursor = encodeCursor(last.LastSeenAt, last.ID)
+			next, err := encodeAuditCursor(s.codec, last.LastSeenAt, last.ID)
+			if err != nil {
+				return AlertPage{}, err
+			}
+			page.NextCursor = next
 			items = items[:limit]
 		}
 		page.Items = items

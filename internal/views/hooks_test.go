@@ -13,9 +13,9 @@ import (
 // the same transaction, keeping each field's visibility and column width.
 func TestFieldReorderRewritesEveryView(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 	first := h.addField(tenant, owner, tableID, data.FieldInput{Name: "first", Type: fieldtype.Text})
 	second := h.addField(tenant, owner, tableID, data.FieldInput{Name: "second", Type: fieldtype.Text})
@@ -47,7 +47,7 @@ func TestFieldReorderRewritesEveryView(t *testing.T) {
 			ordered = append(ordered, field.ID)
 		}
 	}
-	if _, err := h.data.ReorderFields(h.ctx(tenant, owner), tableID, ordered); err != nil {
+	if _, err := h.Runtime.Data.ReorderFields(h.ctx(tenant, owner), tableID, ordered); err != nil {
 		t.Fatalf("reorder fields: %v", err)
 	}
 
@@ -97,9 +97,9 @@ func TestFieldReorderRewritesEveryView(t *testing.T) {
 // the display bounds.
 func TestViewConfigValidation(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
-	_, tableID := h.newApp(tenant, owner, "Alpha")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
+	_, tableID := h.workTable(tnt)
 	primary := h.primaryField(tenant, owner, tableID)
 	extra := h.addField(tenant, owner, tableID, data.FieldInput{Name: "extra", Type: fieldtype.Text})
 	third := h.addField(tenant, owner, tableID, data.FieldInput{Name: "third", Type: fieldtype.Text})
@@ -178,11 +178,11 @@ func TestViewConfigValidation(t *testing.T) {
 // create, and a caller without any table grant cannot list views.
 func TestViewPermissionInheritance(t *testing.T) {
 	h := newHarness(t)
-	tenant := h.tenant("acme")
-	owner := h.user(tenant, "owner")
+	tnt := h.tenant()
+	tenant, owner := tnt.TenantID, tnt.UserID
 	reader := h.user(tenant, "reader")
 	outsider := h.user(tenant, "outsider")
-	appID, tableID := h.newApp(tenant, owner, "Alpha")
+	appID, tableID := h.workTable(tnt)
 	h.scopedRole(tenant, owner, appID, tableID, reader, map[string][]string{
 		"table":  {"read"},
 		"view":   {"read"},
