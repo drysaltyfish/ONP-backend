@@ -9,55 +9,38 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
-	"github.com/go-chi/chi/v5"
 )
 
-// PublicPaths reports the endpoints that must be reachable without a bearer
-// token. Login and refresh authenticate by credential instead.
-func (s *Service) PublicPaths() func(*http.Request) bool {
-	return func(r *http.Request) bool {
-		if r.Method != http.MethodPost {
-			return false
-		}
-		switch r.URL.Path {
-		case "/v1/auth/login", "/v1/auth/refresh":
-			return true
-		}
-		return false
-	}
-}
+// Routes describes the identity endpoints. Only the two credential
+// endpoints are outside bearer authentication: login and refresh authenticate
+// by credential instead.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Post("/auth/login", httpx.Endpoint(s.handleLogin)).Public(),
+		httpx.Post("/auth/refresh", httpx.Endpoint(s.handleRefresh)).Public(),
+		httpx.Post("/auth/logout", httpx.Endpoint(s.handleLogout)),
+		httpx.Get("/auth/me", httpx.Endpoint(s.handleMe)),
 
-// Mount registers every identity route on the versioned router.
-func (s *Service) Mount(r chi.Router) {
-	r.Route("/auth", func(r chi.Router) {
-		r.Post("/login", httpx.Endpoint(s.handleLogin))
-		r.Post("/refresh", httpx.Endpoint(s.handleRefresh))
-		r.Post("/logout", httpx.Endpoint(s.handleLogout))
-		r.Get("/me", httpx.Endpoint(s.handleMe))
-	})
-	r.Route("/tenants", func(r chi.Router) {
-		r.Get("/", httpx.Endpoint(s.handleListTenants))
-		r.Post("/", httpx.Endpoint(s.handleCreateTenant))
-		r.Get("/{tenant_id}", httpx.Endpoint(s.handleGetTenant))
-		r.Patch("/{tenant_id}", httpx.Endpoint(s.handlePatchTenant))
-	})
-	r.Route("/users", func(r chi.Router) {
-		r.Get("/", httpx.Endpoint(s.handleListUsers))
-		r.Post("/", httpx.Endpoint(s.handleCreateUser))
-		r.Get("/{user_id}", httpx.Endpoint(s.handleGetUser))
-		r.Patch("/{user_id}", httpx.Endpoint(s.handleUpdateUser))
-		r.Post("/{user_id}/password-reset", httpx.Endpoint(s.handleResetPassword))
-	})
-	r.Route("/groups", func(r chi.Router) {
-		r.Get("/", httpx.Endpoint(s.handleListGroups))
-		r.Post("/", httpx.Endpoint(s.handleCreateGroup))
-		r.Get("/{group_id}", httpx.Endpoint(s.handleGetGroup))
-		r.Patch("/{group_id}", httpx.Endpoint(s.handleRenameGroup))
-		r.Delete("/{group_id}", httpx.Endpoint(s.handleDeleteGroup))
-		r.Get("/{group_id}/members", httpx.Endpoint(s.handleGroupMembers))
-		r.Post("/{group_id}/members", httpx.Endpoint(s.handleAddGroupMembers))
-		r.Delete("/{group_id}/members", httpx.Endpoint(s.handleRemoveGroupMembers))
-	})
+		httpx.Get("/tenants", httpx.Endpoint(s.handleListTenants)),
+		httpx.Post("/tenants", httpx.Endpoint(s.handleCreateTenant)),
+		httpx.Get("/tenants/{tenant_id}", httpx.Endpoint(s.handleGetTenant)),
+		httpx.Patch("/tenants/{tenant_id}", httpx.Endpoint(s.handlePatchTenant)),
+
+		httpx.Get("/users", httpx.Endpoint(s.handleListUsers)),
+		httpx.Post("/users", httpx.Endpoint(s.handleCreateUser)),
+		httpx.Get("/users/{user_id}", httpx.Endpoint(s.handleGetUser)),
+		httpx.Patch("/users/{user_id}", httpx.Endpoint(s.handleUpdateUser)),
+		httpx.Post("/users/{user_id}/password-reset", httpx.Endpoint(s.handleResetPassword)),
+
+		httpx.Get("/groups", httpx.Endpoint(s.handleListGroups)),
+		httpx.Post("/groups", httpx.Endpoint(s.handleCreateGroup)),
+		httpx.Get("/groups/{group_id}", httpx.Endpoint(s.handleGetGroup)),
+		httpx.Patch("/groups/{group_id}", httpx.Endpoint(s.handleRenameGroup)),
+		httpx.Delete("/groups/{group_id}", httpx.Endpoint(s.handleDeleteGroup)),
+		httpx.Get("/groups/{group_id}/members", httpx.Endpoint(s.handleGroupMembers)),
+		httpx.Post("/groups/{group_id}/members", httpx.Endpoint(s.handleAddGroupMembers)),
+		httpx.Delete("/groups/{group_id}/members", httpx.Endpoint(s.handleRemoveGroupMembers)),
+	}
 }
 
 func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {

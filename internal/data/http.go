@@ -7,34 +7,35 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
-	"github.com/go-chi/chi/v5"
 )
 
-// Mount registers the app, table and field endpoints under /v1. Every route is
-// registered as a flattened path so the root composition can mount several
-// slices on the same prefixes.
-func (s *Service) Mount(r chi.Router) {
-	r.Get("/apps", httpx.Endpoint(s.handleListApps))
-	r.Post("/apps", httpx.Endpoint(s.handleCreateApp))
-	r.Get("/apps/{app_id}", httpx.Endpoint(s.handleGetApp))
-	r.Patch("/apps/{app_id}", httpx.Endpoint(s.handleUpdateApp))
-	r.Delete("/apps/{app_id}", httpx.Endpoint(s.handleDeleteApp))
-	r.Post("/apps/{app_id}/restore", httpx.Endpoint(s.handleRestoreApp))
+// Routes describes the app, table and field endpoints. Every path is relative
+// to the version prefix, so several slices share the /apps and /tables prefixes
+// on the same router.
+func (s *Service) Routes() []httpx.Route {
+	return []httpx.Route{
+		httpx.Get("/apps", httpx.Endpoint(s.handleListApps)),
+		httpx.Post("/apps", httpx.Endpoint(s.handleCreateApp)),
+		httpx.Get("/apps/{app_id}", httpx.Endpoint(s.handleGetApp)),
+		httpx.Patch("/apps/{app_id}", httpx.Endpoint(s.handleUpdateApp)),
+		httpx.Delete("/apps/{app_id}", httpx.Endpoint(s.handleDeleteApp)),
+		httpx.Post("/apps/{app_id}/restore", httpx.Endpoint(s.handleRestoreApp)),
 
-	r.Get("/apps/{app_id}/tables", httpx.Endpoint(s.handleListTables))
-	r.Post("/apps/{app_id}/tables", httpx.Endpoint(s.handleCreateTable))
+		httpx.Get("/apps/{app_id}/tables", httpx.Endpoint(s.handleListTables)),
+		httpx.Post("/apps/{app_id}/tables", httpx.Endpoint(s.handleCreateTable)),
 
-	r.Get("/tables/{table_id}", httpx.Endpoint(s.handleGetTable))
-	r.Patch("/tables/{table_id}", httpx.Endpoint(s.handleUpdateTable))
-	r.Delete("/tables/{table_id}", httpx.Endpoint(s.handleDeleteTable))
-	r.Post("/tables/{table_id}/restore", httpx.Endpoint(s.handleRestoreTable))
+		httpx.Get("/tables/{table_id}", httpx.Endpoint(s.handleGetTable)),
+		httpx.Patch("/tables/{table_id}", httpx.Endpoint(s.handleUpdateTable)),
+		httpx.Delete("/tables/{table_id}", httpx.Endpoint(s.handleDeleteTable)),
+		httpx.Post("/tables/{table_id}/restore", httpx.Endpoint(s.handleRestoreTable)),
 
-	r.Get("/tables/{table_id}/fields", httpx.Endpoint(s.handleListFields))
-	r.Post("/tables/{table_id}/fields", httpx.Endpoint(s.handleCreateField))
-	r.Post("/tables/{table_id}/fields/reorder", httpx.Endpoint(s.handleReorderFields))
-	r.Patch("/tables/{table_id}/fields/{field_id}", httpx.Endpoint(s.handleUpdateField))
-	r.Delete("/tables/{table_id}/fields/{field_id}", httpx.Endpoint(s.handleDeleteField))
-	r.Post("/tables/{table_id}/fields/{field_id}/restore", httpx.Endpoint(s.handleRestoreField))
+		httpx.Get("/tables/{table_id}/fields", httpx.Endpoint(s.handleListFields)),
+		httpx.Post("/tables/{table_id}/fields", httpx.Endpoint(s.handleCreateField)),
+		httpx.Post("/tables/{table_id}/fields/reorder", httpx.Endpoint(s.handleReorderFields)),
+		httpx.Patch("/tables/{table_id}/fields/{field_id}", httpx.Endpoint(s.handleUpdateField)),
+		httpx.Delete("/tables/{table_id}/fields/{field_id}", httpx.Endpoint(s.handleDeleteField)),
+		httpx.Post("/tables/{table_id}/fields/{field_id}/restore", httpx.Endpoint(s.handleRestoreField)),
+	}
 }
 
 // pageOf returns the slice window an offset request selects. The items-only
