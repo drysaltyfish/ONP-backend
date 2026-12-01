@@ -223,6 +223,22 @@ SELECT (data->'<g1>'), (data->'<g2>'), count(*), (sum((data->>'<n>')::numeric)):
 `internal/query/aggregate_internal_test.go` 断言这段形状：`LIMIT` 是最后一个参数、分组表达式是字段字面量、
 调用方值与谓词值各自占位（两个片段分别从 `$1` 编号，拼接前必须重编号）。
 
+### 分组排序（GroupOrder，06 内部能力）
+
+`query.Request.GroupOrder` 是**服务端派生**的排序维度，只由视图配置（`config.group`）产生，
+**不出现在任何请求体/OpenAPI 里**，客户端无法传入：
+
+- 编译：`catalog.withGroupOrder` 把每个维度编成 `(data->'<field_id>') ASC NULLS LAST` 并前插到
+  `ORDER BY`，其后保持视图排序键的原方向与原相对顺序，记录 ID 仍是最后的稳定 tie-break。
+  表达式与聚合桶序**完全相同**，因此分组视图的扁平 `items` 与 `groups` 顺序严格一致，
+  并复用同一 `gidx_<table>_<field>` 表达式索引。
+- 校验：字段必须是本表活跃字段（否则 422 `validation.invalid`）、调用者可读（否则 403
+  `field.forbidden`）、类型可枚举（与 `group_by` 白名单一致，否则 422 `validation.invalid`）；
+  维度数 ≤2、不重复。分组维度**不占** `Sort` 的 3 键上限。
+- 分页：`GroupOrder` 只用于 offset 路径。携带 `cursor` 时返回 422
+  `pagination.cursor_unsupported`（键集元组不携带分组维度），offset 页也不再交出 `next_cursor`。
+- 调用方只有 `internal/views`（视图取数）；其他读路径不设置该字段。
+
 ### 性能
 
 嵌入式 PostgreSQL、10 万行单表、单选 × 日期 2 维分组（730 个桶，`count` + `sum`）：

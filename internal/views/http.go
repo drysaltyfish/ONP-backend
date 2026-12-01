@@ -25,13 +25,20 @@ func (s *Service) Routes() []httpx.Route {
 	}
 }
 
-// viewRecordsResponse is the view read envelope: the shared page plus the
-// warnings of a stored configuration member that was ignored. The page members
-// are promoted, so the JSON stays flat: items, total while paging by offset,
-// next_cursor while another page exists, warnings when there is one.
+// viewRecordsResponse is the view read envelope: the shared page plus the group
+// summary of a grouped view and the warnings of a stored configuration member
+// that was ignored. The page members are promoted, so the JSON stays flat:
+// items, total while paging by offset, next_cursor while another page exists,
+// groups while the view groups, warnings when there is one.
 type viewRecordsResponse struct {
 	pagination.Page[records.Record]
-	Warnings []Warning `json:"warnings,omitempty"`
+	// Groups is the group summary of a grouped read, in the same order as the
+	// first appearance of each group key in items. Absent when the view does not
+	// group.
+	Groups []Group `json:"groups,omitempty"`
+	// GroupsTruncated reports a summary cut at the aggregate bucket limit.
+	GroupsTruncated bool      `json:"groups_truncated,omitempty"`
+	Warnings        []Warning `json:"warnings,omitempty"`
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
@@ -101,8 +108,10 @@ func (s *Service) handleRecords(w http.ResponseWriter, r *http.Request) (httpx.R
 		return httpx.Result{}, err
 	}
 	return httpx.Result{Status: http.StatusOK, Body: viewRecordsResponse{
-		Page:     pagination.NewBothPage(page.Items, page.Total, page.NextCursor),
-		Warnings: page.Warnings,
+		Page:            pagination.NewBothPage(page.Items, page.Total, page.NextCursor),
+		Groups:          page.Groups,
+		GroupsTruncated: page.GroupsTruncated,
+		Warnings:        page.Warnings,
 	}}, nil
 }
 

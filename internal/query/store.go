@@ -63,7 +63,9 @@ func (s *Service) run(ctx context.Context, q db.Querier, built plan, cat *catalo
 		}
 		page.Total = &total
 	}
-	if hasMore && len(items) > 0 {
+	// A grouped page is offset-only: the group dimensions are not part of the
+	// cursor tuple, so no cursor is handed over.
+	if hasMore && len(items) > 0 && !built.grouped {
 		last := items[len(items)-1]
 		cursor, err := encodeCursor(s.secret, cursorPayload{
 			TableID: last.TableID,

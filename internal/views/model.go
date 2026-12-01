@@ -1,14 +1,17 @@
-// Package views owns the table views of ticket 09: the persisted grid
-// configuration (filter, sort, field list with visibility and width, row
-// height), the default view every table is created with, the CRUD + duplicate
-// surface and the view-scoped record read that reuses the query pipeline.
+// Package views owns the table views: the persisted configuration (filter,
+// sort, group, field list with visibility and width, row height and the
+// type-specific sections), the default view every table is created with, the
+// CRUD + duplicate surface and the view-scoped record read that reuses the
+// query pipeline.
 //
-// M1 only stores grid views with public or personal visibility: kanban,
-// calendar, gantt and form views, the restricted visibility, the group
-// configuration and the form/sharing endpoints are rejected instead of being
-// accepted silently.
+// M2 widens the stored types to grid, kanban, calendar, gantt and form. A type
+// only selects the configuration rules and the client rendering: the record
+// read stays one endpoint, and a grouped view additionally returns the group
+// summary the aggregate compiler produces. The restricted visibility, the form
+// semantics, the sharing surface and the configuration collaboration channel
+// are later tickets; this slice only accepts the configuration they will use.
 //
-// See .scratch/m1-core/issues/09-grid-views.md and spec.md §7.
+// See .scratch/m2-presentation/issues/06-view-types.md and spec.md §2.
 package views
 
 import (
@@ -18,12 +21,11 @@ import (
 	"github.com/bitnp/onp-backend/internal/query"
 )
 
-// Type is the view type. M1 only stores grid views; the other M1-rejected
-// types are declared so the API can name what it refused.
+// Type is the view type. The type selects the configuration rules of a view and
+// the rendering of the client; it never selects a read endpoint.
 type Type string
 
-// View types of the product (see docs/api/openapi.yaml). Only TypeGrid is
-// accepted by M1.
+// View types of the product (see docs/api/openapi.yaml).
 const (
 	TypeGrid     Type = "grid"
 	TypeKanban   Type = "kanban"
@@ -31,6 +33,14 @@ const (
 	TypeGantt    Type = "gantt"
 	TypeForm     Type = "form"
 )
+
+// ViewTypes is the whitelist of the type member, in documentation order.
+var ViewTypes = []Type{TypeGrid, TypeKanban, TypeCalendar, TypeGantt, TypeForm}
+
+// MaxGroupFields is the number of group dimensions a view may carry. It matches
+// the aggregate group cap, so a view group configuration is always expressible
+// as one aggregate request.
+const MaxGroupFields = 2
 
 // Visibility is who may see a view. M1 supports public and personal only.
 type Visibility string
@@ -40,7 +50,8 @@ const (
 	VisibilityPublic Visibility = "public"
 	// VisibilityPersonal is visible to the creator only.
 	VisibilityPersonal Visibility = "personal"
-	// VisibilityRestricted is M2 (view sharing) and always rejected.
+	// VisibilityRestricted is M2 (view sharing, ticket 10) and always rejected
+	// by this slice.
 	VisibilityRestricted Visibility = "restricted"
 )
 
@@ -78,12 +89,26 @@ type FieldSetting struct {
 
 // Config is the stored JSON configuration of a view. The filter and the sort
 // keys use the query vocabulary (query.SortKey); the field list carries the
-// view order and the per-field display settings.
+// view order and the per-field display settings; group, date_field,
+// start_field, end_field and form are the type-specific sections.
 type Config struct {
-	Filter    map[string]any  `json:"filter,omitempty"`
-	Sort      []query.SortKey `json:"sort,omitempty"`
-	Fields    []FieldSetting  `json:"fields,omitempty"`
-	RowHeight string          `json:"row_height"`
+	Filter map[string]any  `json:"filter,omitempty"`
+	Sort   []query.SortKey `json:"sort,omitempty"`
+	// Group is the group dimension list in configuration order (at most
+	// MaxGroupFields fields of an enumerable type).
+	Group     []string       `json:"group,omitempty"`
+	Fields    []FieldSetting `json:"fields,omitempty"`
+	RowHeight string         `json:"row_height"`
+	// DateField is the date dimension of a calendar view.
+	DateField string `json:"date_field,omitempty"`
+	// StartField and EndField are the span of a gantt view. The order of the two
+	// dates is a rendering concern; the server only checks that both are dates.
+	StartField string `json:"start_field,omitempty"`
+	EndField   string `json:"end_field,omitempty"`
+	// Form is the form configuration of a form view. Ticket 11 owns its
+	// semantics; this slice stores it and checks that the fields it names belong
+	// to the table.
+	Form map[string]any `json:"form,omitempty"`
 }
 
 // View is one stored view.
@@ -123,12 +148,35 @@ type Patch struct {
 }
 
 // Warning reports one graceful degradation of a view read: a configuration
-// member that references a field which no longer exists was ignored. Warnings
-// never block the read and never describe permissions.
+// member that references a field which no longer exists or can no longer be
+// used was ignored. Warnings never block the read and never describe
+// permissions.
 type Warning struct {
 	Field   string `json:"field"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// Warning codes of a degraded view configuration.
+const (
+	// WarningFieldDeleted reports a configuration member that names a field the
+	// table no longer has.
+	WarningFieldDeleted = "view.field_deleted"
+	// WarningConfigDegraded reports a configuration member whose field still
+	// exists but can no longer serve it (a group dimension converted to a type
+	// that cannot be grouped, a calendar date field converted to text).
+	WarningConfigDegraded = "view.config_degraded"
+)
+
+// Group is one group of a grouped view read: the outer group dimension of the
+// configuration, its value and the number of rows in the group. Key carries
+// every dimension when the view groups by two fields, because the outer pair
+// alone would not identify the group.
+type Group struct {
+	FieldID string         `json:"field_id"`
+	Value   any            `json:"value"`
+	Key     map[string]any `json:"key,omitempty"`
+	Count   int64          `json:"count"`
 }
 
 // PageParams is the pagination input of a view read.
