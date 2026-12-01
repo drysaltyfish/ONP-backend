@@ -34,7 +34,7 @@
 | `gofmt -l .` | 无输出 |
 | `go vet ./...` | 通过（无输出） |
 | `go build ./...` | 通过 |
-| `go test ./... -count=1 -timeout 40m` | **全部通过**：33 个包中 30 个有测试且 `ok`，3 个无测试文件（`cmd/onp`、`internal/platform/reqctx`、`scripts/harnessmetrics`），0 失败；整轮墙钟约 **4 分 5 秒**，最慢的单包是 `internal/io`（226.4 s）与 `internal/link`（217.7 s） |
+| `go test ./... -count=1 -timeout 40m` | **全部通过**：33 个包中 30 个有测试且 `ok`，3 个无测试文件（`cmd/onp`、`internal/platform/reqctx`、`scripts/harnessmetrics`），0 失败；最慢的两个包是 `internal/io`（200.5 s）与 `internal/link`（189.8 s），整轮门禁（含 gofmt/vet/build/openapi/conventions/harness 与全量测试）墙钟约 3 分 50 秒 |
 | `py scripts/validate_openapi.py` | 通过：`paths=115 operations=168 schemas=46 refs=423` |
 | `py scripts/check_conventions.py` | 通过（含 `docs-required`、`readme-length`、`readme-sections`、`docs-links`、`file-length` 等全部检查） |
 | `go test ./internal/app -run 'TestRoutes' -count=1` | 通过（路由表与 openapi 差集为零） |
