@@ -14,6 +14,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
+	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/jackc/pgx/v5"
 )
@@ -214,6 +215,9 @@ func (s *Service) UpdateFormConfig(ctx context.Context, viewID string, in FormCo
 	if _, err := db.One("form", FormConfig{}, txErr); err != nil {
 		return FormConfig{}, err
 	}
+	// The form section is a configuration section of the view: a committed write
+	// publishes the same view_op as a configuration PATCH (ticket 12, D2.9).
+	s.publishView(ctx, s.viewEvent(EventViewOp, updated, reqctx.UserID(ctx)))
 	return formConfigOf(updated.view.Config.Form, updated.fields), nil
 }
 

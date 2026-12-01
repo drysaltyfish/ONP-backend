@@ -253,6 +253,9 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Auth: ident.Authenticator(), Alert: auditSvc,
 	})
 	recordsSvc.SetPublisher(collabSvc)
+	// The view configuration channel reuses the same connection with its own
+	// version space; the two slices only meet here (ticket 12).
+	wireViewCollab(viewsSvc, collabSvc)
 
 	// The job framework only needs the audit sink and the limits provider: the
 	// feature slices register their handlers on it after Build.
