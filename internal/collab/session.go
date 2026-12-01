@@ -2,7 +2,6 @@ package collab
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"sync"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/gorilla/websocket"
@@ -337,7 +337,7 @@ func (s *session) dispatch(payload []byte) {
 	var probe struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(payload, &probe); err != nil {
+	if err := httpx.DecodeFrame(payload, &probe); err != nil {
 		s.sendError(CodeValidation, "a frame must be a JSON object with a type", "", nil)
 		return
 	}
@@ -356,35 +356,35 @@ func (s *session) dispatch(payload []byte) {
 	switch probe.Type {
 	case FrameOp:
 		var in opFrame
-		if err := json.Unmarshal(payload, &in); err != nil {
+		if err := httpx.DecodeFrame(payload, &in); err != nil {
 			s.sendError(CodeValidation, "invalid op frame", "", nil)
 			return
 		}
 		s.handleOp(in)
 	case FrameResume:
 		var in resumeFrame
-		if err := json.Unmarshal(payload, &in); err != nil {
+		if err := httpx.DecodeFrame(payload, &in); err != nil {
 			s.sendError(CodeValidation, "invalid resume frame", "", nil)
 			return
 		}
 		s.handleResume(in)
 	case FramePresence:
 		var in presenceFrame
-		if err := json.Unmarshal(payload, &in); err != nil {
+		if err := httpx.DecodeFrame(payload, &in); err != nil {
 			s.sendError(CodeValidation, "invalid presence frame", "", nil)
 			return
 		}
 		s.handlePresence(in)
 	case FrameCursor:
 		var in cursorFrame
-		if err := json.Unmarshal(payload, &in); err != nil {
+		if err := httpx.DecodeFrame(payload, &in); err != nil {
 			s.sendError(CodeValidation, "invalid cursor frame", "", nil)
 			return
 		}
 		s.handleCursor(in)
 	case FrameTextState:
 		var in textStateFrame
-		if err := json.Unmarshal(payload, &in); err != nil {
+		if err := httpx.DecodeFrame(payload, &in); err != nil {
 			s.sendError(CodeValidation, "invalid text_state frame", "", nil)
 			return
 		}
