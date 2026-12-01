@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 )
 
 // plan is one compiled read: the WHERE clause with its arguments, the ORDER BY
@@ -24,6 +25,9 @@ type plan struct {
 	// degraded lists the sort fields without an expression index: the query
 	// stays correct, it just may sort sequentially.
 	degraded []string
+	// grouped reports a grouped view read: its page is offset-only, so the
+	// hand-over cursor of an offset page is not issued.
+	grouped bool
 }
 
 // build compiles the filter, the stored row predicate, the sort and the cursor
@@ -47,8 +51,18 @@ func (c *catalog) build(secret []byte, tableID, tenantID string, req Request, pr
 	if err != nil {
 		return plan{}, err
 	}
+	if req.Cursor != "" && len(req.GroupOrder) > 0 {
+		// A grouped read is offset-only: the keyset tuple would have to carry the
+		// group dimensions, and the response never hands over a cursor.
+		return plan{}, pagination.CursorUnsupported("cursor")
+	}
+	spec, err = c.withGroupOrder(req.GroupOrder, spec)
+	if err != nil {
+		return plan{}, err
+	}
 	p.spec = spec
 	p.order = spec.order
+	p.grouped = len(req.GroupOrder) > 0
 	for _, term := range spec.terms {
 		if term.kind == termID || term.name == "created_at" {
 			continue
