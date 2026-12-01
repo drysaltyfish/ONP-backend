@@ -80,20 +80,20 @@ type cursorFrame struct {
 	Offset   *int   `json:"offset"`
 }
 
-// mergeConflict is one paragraph both sides changed. The server value wins.
-type mergeConflict struct {
+// MergeConflict is one paragraph both sides changed. The server value wins.
+type MergeConflict struct {
 	Paragraph int    `json:"paragraph"`
 	Base      string `json:"base"`
 	Client    string `json:"client"`
 	Server    string `json:"server"`
 }
 
-// mergeReport describes a text merge (or its degradation to last-write-wins).
+// MergeReport describes a text merge (or its degradation to last-write-wins).
 // Warnings is the human-readable form of DegradedReason; a degraded text write
 // still succeeds, so this is how the client learns that the character history of
 // the cell was rebuilt (spec D5.4).
-type mergeReport struct {
-	Conflicts      []mergeConflict `json:"conflicts"`
+type MergeReport struct {
+	Conflicts      []MergeConflict `json:"conflicts"`
 	ConflictCount  int             `json:"conflict_count"`
 	Degraded       bool            `json:"degraded,omitempty"`
 	DegradedReason string          `json:"degraded_reason,omitempty"`
@@ -114,7 +114,7 @@ type opAppliedFrame struct {
 	ActorID       string       `json:"actor_id"`
 	OpID          string       `json:"op_id,omitempty"`
 	Duplicate     bool         `json:"duplicate,omitempty"`
-	MergeReport   *mergeReport `json:"merge_report,omitempty"`
+	MergeReport   *MergeReport `json:"merge_report,omitempty"`
 	// TextUpdate is the Yjs update of a text operation, so the other peers of the
 	// table can integrate the same characters instead of replacing their whole
 	// value with the rendered one.
