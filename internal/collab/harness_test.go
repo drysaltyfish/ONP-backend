@@ -117,11 +117,28 @@ type harness struct {
 	limits atomic.Pointer[collab.Limits]
 }
 
-func newHarness(t testing.TB) *harness { return newHarnessText(t, 0, 0) }
+func newHarness(t testing.TB) *harness { return newHarnessWith(t, harnessOptions{}) }
+
+// harnessOptions carries the seams that shorten or stretch a timing of the
+// channel for one test stack.
+type harnessOptions struct {
+	// textCompactUpdates and textCompactBytes put the CRDT compaction threshold
+	// of spec D5.3 within reach of a test.
+	textCompactUpdates int
+	textCompactBytes   int64
+	// gapFlush overrides the broadcast gap timer. A test that holds one publish
+	// back must give the sequencer longer than the reordering window, so the
+	// buffered tail is not declared lost.
+	gapFlush time.Duration
+}
 
 // newHarnessText builds the same stack with a small CRDT compaction threshold, so
 // a test can observe compaction without writing hundreds of operations.
 func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harness {
+	return newHarnessWith(t, harnessOptions{textCompactUpdates: compactUpdates, textCompactBytes: compactBytes})
+}
+
+func newHarnessWith(t testing.TB, opts harnessOptions) *harness {
 	t.Helper()
 	pool := testutil.Pool(t)
 	clk := &clock.Fixed{T: time.Now().UTC().Truncate(time.Second).Add(-time.Hour)}
@@ -194,7 +211,8 @@ func newHarnessText(t testing.TB, compactUpdates int, compactBytes int64) *harne
 	cs := collab.New(collab.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Config: cfg, Tables: dataSvc,
 		Record: recordsSvc, Query: querySvc, Auth: ident.Authenticator(), Alert: h.alert,
-		TextCompactUpdates: compactUpdates, TextCompactBytes: compactBytes,
+		TextCompactUpdates: opts.textCompactUpdates, TextCompactBytes: opts.textCompactBytes,
+		GapFlush: opts.gapFlush,
 		LimitsOverride: func(string) (collab.Limits, bool) {
 			v := h.limits.Load()
 			if v == nil {
