@@ -54,7 +54,7 @@ func textRegistration(spec fieldtype.IndexSpec) fieldtype.Registration {
 }
 
 // TestFieldIndexComesFromTheServiceRegistry is the red case of the P1 finding
-// "注入的 fieldtype.Registry 在 data 内部被 fieldtype.Default() 绕过": the
+// "注入的 fieldtype.Registry 在 data 内部被进程级 Default 绕过": the
 // service validates a definition against the registry it was built with and
 // must also build its indexes from that same registry. A text type declared
 // with the numeric strategy is the cheapest proof — the process-wide registry
