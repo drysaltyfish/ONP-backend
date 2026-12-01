@@ -63,6 +63,9 @@ func (s *Service) createTableTx(ctx context.Context, tx pgx.Tx, app App, in Tabl
 		return Table{}, nil, err
 	}
 	if s.limits() != nil {
+		if err := lockTenantQuota(ctx, tx, app.TenantID); err != nil {
+			return Table{}, nil, err
+		}
 		total, totalErr := countActiveTables(ctx, tx, app.TenantID)
 		current, err := db.One("table", total, totalErr)
 		if err != nil {
@@ -308,6 +311,13 @@ func (s *Service) RestoreTable(ctx context.Context, tableID string) (Table, erro
 		return Table{}, err
 	}
 	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		// The tenant lock comes first: restore is an admission too, and the slice
+		// keeps the one lock order tenant -> table.
+		if s.limits() != nil {
+			if err := lockTenantQuota(ctx, tx, sub.TenantID); err != nil {
+				return err
+			}
+		}
 		row, rowErr := tableForUpdate(ctx, tx, sub.TenantID, tableID, true)
 		if _, err := db.One("table", row, rowErr); err != nil {
 			return err
