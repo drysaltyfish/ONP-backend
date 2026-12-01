@@ -56,6 +56,10 @@ type ViewReader interface {
 type JobRunner interface {
 	Submit(ctx context.Context, in jobs.SubmitInput) (jobs.Job, error)
 	Get(ctx context.Context, id string) (jobs.Job, error)
+	// List pages the tasks of one table. The projection of a job row belongs to
+	// the framework: this slice reads it here instead of carrying a second copy
+	// of the columns (ticket 26, item 3).
+	List(ctx context.Context, filter jobs.Filter) ([]jobs.Job, int, error)
 	Register(kind jobs.Kind, handler jobs.Handler)
 	// GuardRetry installs the input check of a retry: an import whose staged
 	// upload is gone cannot be re-run.
