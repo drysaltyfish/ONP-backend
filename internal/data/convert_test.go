@@ -416,14 +416,15 @@ func TestConversionKeepsTypeIndex(t *testing.T) {
 
 // The service exposes the shared registry so ticket 07 normalizes and ticket
 // 08 reads operators from the same declarations. The assembled graph installs
-// the relation field types during app.Build, so the production registry has two
-// more types than the bare fieldtype defaults the old harness built: link
-// (ticket 11) and duplex_link (ticket 02).
+// the relation and computed field types during app.Build, so the production
+// registry has three more types than the bare fieldtype defaults the old
+// harness built: link (ticket 11), duplex_link (ticket 02) and lookup
+// (ticket 09).
 func TestServiceExposesTheTypeRegistry(t *testing.T) {
 	h := newHarness(t)
 	types := h.svc.Registry().Types()
-	if len(types) != 16 {
-		t.Fatalf("registry types = %d, want 16 (fieldtype defaults plus link and duplex_link)", len(types))
+	if len(types) != 17 {
+		t.Fatalf("registry types = %d, want 17 (fieldtype defaults plus link, duplex_link and lookup)", len(types))
 	}
 	if !h.svc.Registry().SupportsOperator(fieldtype.Number, fieldtype.OpBetween) {
 		t.Fatalf("number must support between")

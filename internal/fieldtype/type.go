@@ -29,6 +29,10 @@ const (
 	// a duplex relation keep a mirror field and share the record_links edge table
 	// as their source of truth.
 	DuplexLink Type = "duplex_link"
+	// Lookup is the read-only lookup field of M2 ticket 09. It stores no cell:
+	// its value is resolved on read through one relation hop, so the type is
+	// server assigned and declares no value index.
+	Lookup Type = "lookup"
 )
 
 var m1Types = []Type{
@@ -81,6 +85,9 @@ const (
 	// KindLinkIDs is the stored shape of a duplex relation cell: an ordered, de-
 	// duplicated array of target record IDs.
 	KindLinkIDs ValueKind = "link_ids"
+	// KindLookup is the shape of a lookup cell: nothing is stored, the value is
+	// derived from the relation target on every read.
+	KindLookup ValueKind = "lookup"
 )
 
 // IndexKind is the expression-index strategy of a field type.
