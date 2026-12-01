@@ -40,13 +40,17 @@
 ## 4. 解码
 
 - 请求体一律 httpx.Decode(w, r, &dst)（w 只用于 413 的路由语义），它统一 UseNumber()：小数、大整数按精确值进入 any 目标，不会被 float64 舍入。
+- body 可选（如 `POST /v1/auth/logout`）用 `httpx.DecodeOptional`：空 body 视为「没有 body」，其余语义（UseNumber、单 JSON 值、413）与 `Decode` 完全一致；不要另写 `decodeOptional` 副本。
 - 因此凡是从 map[string]any 里读数字的生产代码，必须同时接受 json.Number。新增此类读取时用共用辅助函数，不要自己写类型断言。
 
 ## 5. 参数与分页
 
 - 路径参数用 httpx.PathParam(r, name)，不再直接写 chi.URLParam。
 - 分页解析用 pagination.Offset(...) 或 pagination.Keyset(...)，用哪个由该资源支持的形态决定。不支持 cursor 的资源收到 cursor 必须返回 422 pagination.cursor_unsupported，不得静默按 offset 处理。分页语义属于 pagination 包，httpx 不吸收它。
+- 同时支持两种形态的资源用 `pagination.ForBoth`：请求带 cursor 走 keyset 入口，否则走 offset 入口，两者同时出现仍是 422 `validation.invalid`。响应统一由 `pagination.NewOffsetPage` / `NewKeysetPage` / `NewBothPage` / `NewItemsPage` 构造，不手写 `pagination.Page` 字面量。
 
-## 6. 当前迁移状态
+## 6. 迁移状态（最终态）
 
-refactor-01-http-frame 正在按 data → records → query → views → identity → policy → configsvc → audit 的顺序迁移；未迁移的包在迁移前仍保留旧形状，新代码不要照抄旧形状。
+- 九个切片（identity、policy、data、records、query、views、collab、configsvc、audit）全部以 `Routes() []httpx.Route` 表驱动注册；`app.Runtime.Routes()` 汇总成唯一路由表，`server.New` 只按表挂载，不再有手写路由或 per-package `newServer`。
+- JSON 端点入口唯一：`httpx.Endpoint` 适配器；解码唯一：`httpx.Decode`（必填 body）与 `httpx.DecodeOptional`（可选 body，仅 logout）；路径参数唯一：`httpx.PathParam`。
+- 分页唯一：`pagination.Offset`、`pagination.Keyset` 与 `pagination.ForBoth`（同时支持两形态的资源）；响应统一用 `pagination.NewOffsetPage` / `NewKeysetPage` / `NewBothPage` / `NewItemsPage` 构造。
