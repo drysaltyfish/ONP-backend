@@ -2,6 +2,7 @@ package io_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
@@ -43,5 +44,11 @@ func TestMissingStagedUploadFailsTheJob(t *testing.T) {
 	}
 	if got := h.countRecords(); got != 0 {
 		t.Fatalf("records = %d, want 0", got)
+	}
+	// The attempt failed in the worker before it reached the write half. The
+	// business audit must say so: import.fail is the forensic fact of a failed
+	// import, wherever the failure happened.
+	if actions := h.auditActions(job.ID); !slices.Contains(actions, "import.fail") {
+		t.Fatalf("audit actions = %v, want an import.fail entry for the failed attempt", actions)
 	}
 }

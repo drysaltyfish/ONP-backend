@@ -2,12 +2,12 @@ package io
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/platform/jobs"
-	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 )
 
 // Filesystem failures of this slice are returned as they are: the HTTP edge and
@@ -66,15 +66,45 @@ func (s *Service) importRows(tenantID string) int64 {
 // now is the injected clock in UTC.
 func (s *Service) now() time.Time { return s.clock.Now().UTC() }
 
-// jobContext rebuilds the request context of a job from the job row: a worker
-// has no request, but every authorization decision below needs the tenant and
-// the actor that submitted the import.
-func jobContext(ctx context.Context, job jobs.Job) context.Context {
-	ctx = reqctx.WithTenantID(ctx, job.TenantID)
-	if job.CreatedBy != "" {
-		ctx = reqctx.WithUserID(ctx, job.CreatedBy)
+// stagedInput is the Staging handle of one import attempt. The uploaded bytes
+// belong to the attempt until its outcome is known: a failed attempt keeps them,
+// because POST /v1/jobs/{id}/retry re-runs the same file_path; a succeeded or
+// cancelled attempt removes them. The 24h sweep is the last resort for a job
+// whose process died before any outcome was recorded.
+type stagedInput struct {
+	svc  *Service
+	path string
+}
+
+// Release applies the terminal outcome to the staged bytes. The framework calls
+// it only after the terminal state was written by the owner of the row.
+func (in stagedInput) Release(ctx context.Context, outcome jobs.Outcome) error {
+	if outcome.Status == jobs.StatusFailed {
+		in.svc.log.InfoContext(ctx, "staged import kept for a retry", "path", in.path)
+		return nil
 	}
-	return ctx
+	return in.svc.removeStaged(ctx, in.path)
+}
+
+// guardImportRetry is the retry guard of jobs.KindImport: a retry re-runs the
+// original parameters, so the staged upload it names must still exist. The file
+// is touched so the staging sweep gives the new attempt a full window instead of
+// reclaiming an upload that is about to be consumed.
+func (s *Service) guardImportRetry(_ context.Context, job jobs.Job) error {
+	path := stringParam(job.Params, "file_path")
+	if path == "" || !s.underStaging(path) {
+		return errStagedFileMissing()
+	}
+	now := s.now()
+	if err := os.Chtimes(path, now, now); err != nil {
+		if os.IsNotExist(err) {
+			return errStagedFileMissing()
+		}
+		// The filesystem failure is returned as it is: the HTTP edge classifies
+		// an untyped error as internal.error (see the package note at the top).
+		return err
+	}
+	return nil
 }
 
 // safeSegment reports whether a server-minted identifier can be a path segment.
