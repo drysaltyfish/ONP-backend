@@ -1,9 +1,6 @@
 package query
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strings"
 
@@ -20,13 +17,9 @@ import (
 // prefixes; the method distinguishes the read routes from the write routes of
 // ticket 07.
 func (s *Service) Mount(r chi.Router) {
-	r.Get("/tables/{table_id}/records", s.handleList)
-	r.Post("/tables/{table_id}/records:query", s.handleQuery)
-	r.Get("/tables/{table_id}/records/{record_id}", s.handleGetRecord)
-}
-
-func (s *Service) fail(w http.ResponseWriter, r *http.Request, err error) {
-	errs.LogWrite(r.Context(), s.log, w, r, err)
+	r.Get("/tables/{table_id}/records", httpx.Endpoint(s.handleList))
+	r.Post("/tables/{table_id}/records:query", httpx.Endpoint(s.handleQuery))
+	r.Get("/tables/{table_id}/records/{record_id}", httpx.Endpoint(s.handleGetRecord))
 }
 
 // pageResponse is the list and query envelope. total is present in offset mode
@@ -37,36 +30,31 @@ type pageResponse struct {
 	NextCursor string           `json:"next_cursor,omitempty"`
 }
 
-func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	tenantID := reqctx.TenantID(r.Context())
 	params, err := pagination.Parse(r, s.limitProvider(), tenantID)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	page, err := s.Page(r.Context(), tableIDOf(r), Request{Limit: params.Limit, Offset: params.Offset, Cursor: params.Cursor})
+	page, err := s.Page(r.Context(), httpx.PathParam(r, "table_id"), Request{Limit: params.Limit, Offset: params.Offset, Cursor: params.Cursor})
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, pageResponse{Items: page.Items, Total: page.Total, NextCursor: page.NextCursor})
+	return httpx.Result{Status: http.StatusOK, Body: pageResponse{Items: page.Items, Total: page.Total, NextCursor: page.NextCursor}}, nil
 }
 
-func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
 	var body queryBody
-	if err := decodeQuery(w, r, &body); err != nil {
-		s.fail(w, r, err)
-		return
+	if err := httpx.Decode(w, r, &body); err != nil {
+		return httpx.Result{}, err
 	}
 	tenantID := reqctx.TenantID(r.Context())
 	params, err := pagination.Parse(r, s.limitProvider(), tenantID)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	if err := body.checkDuplicates(r); err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
 	req := Request{
 		Filter: body.Filter,
@@ -85,21 +73,19 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) {
 	if body.Cursor != nil {
 		req.Cursor = *body.Cursor
 	}
-	page, err := s.Page(r.Context(), tableIDOf(r), req)
+	page, err := s.Page(r.Context(), httpx.PathParam(r, "table_id"), req)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, pageResponse{Items: page.Items, Total: page.Total, NextCursor: page.NextCursor})
+	return httpx.Result{Status: http.StatusOK, Body: pageResponse{Items: page.Items, Total: page.Total, NextCursor: page.NextCursor}}, nil
 }
 
-func (s *Service) handleGetRecord(w http.ResponseWriter, r *http.Request) {
-	record, err := s.GetRecord(r.Context(), tableIDOf(r), chi.URLParam(r, "record_id"), fieldsParam(r))
+func (s *Service) handleGetRecord(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
+	record, err := s.GetRecord(r.Context(), httpx.PathParam(r, "table_id"), httpx.PathParam(r, "record_id"), fieldsParam(r))
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return httpx.Result{}, err
 	}
-	httpx.JSON(w, http.StatusOK, record)
+	return httpx.Result{Status: http.StatusOK, Body: record}, nil
 }
 
 // queryBody is the request body of records:query. Presence flags are pointers so
@@ -141,28 +127,6 @@ func (b queryBody) checkDuplicates(r *http.Request) error {
 	return nil
 }
 
-// decodeQuery decodes the query body keeping numbers as json.Number: a decimal
-// filter value must not be rounded through float64 before it reaches the
-// compiler.
-func decodeQuery(w http.ResponseWriter, r *http.Request, dst *queryBody) error {
-	decoder := json.NewDecoder(r.Body)
-	decoder.UseNumber()
-	if err := decoder.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
-			return errs.Invalid("request body is required")
-		}
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return errs.New("request.too_large", http.StatusRequestEntityTooLarge, "request body too large")
-		}
-		return errs.Invalid("invalid JSON body")
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return errs.Invalid("request body must contain a single JSON value")
-	}
-	return nil
-}
-
 // fieldsParam reads the explicit field selection of the single-record read. Both
 // ?fields=a&fields=b and ?fields=a,b are accepted.
 func fieldsParam(r *http.Request) []string {
@@ -184,8 +148,6 @@ func fieldsParam(r *http.Request) []string {
 	}
 	return out
 }
-
-func tableIDOf(r *http.Request) string { return chi.URLParam(r, "table_id") }
 
 // limitProvider adapts the injected page-size provider to pagination.Parse.
 func (s *Service) limitProvider() pagination.LimitProvider {

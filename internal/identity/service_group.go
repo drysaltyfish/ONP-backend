@@ -27,7 +27,7 @@ func (s *Service) CreateGroup(ctx context.Context, actor Actor, name string) (Gr
 			}
 			return err
 		}
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: actor.TenantID, Action: "group.create", ResourceType: "group", ResourceID: group.ID,
 			After: map[string]any{"name": group.Name},
 		}); err != nil {
@@ -98,7 +98,7 @@ func (s *Service) RenameGroup(ctx context.Context, actor Actor, groupID, name st
 			}
 			return err
 		}
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: actor.TenantID, Action: "group.rename", ResourceType: "group", ResourceID: updated.ID,
 			Before: before, After: map[string]any{"name": updated.Name},
 		}); err != nil {
@@ -141,7 +141,7 @@ func (s *Service) DeleteGroup(ctx context.Context, actor Actor, groupID string) 
 		if _, err := s.store.DeleteGroup(ctx, tx, group.ID); err != nil {
 			return err
 		}
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: actor.TenantID, Action: "group.delete", ResourceType: "group", ResourceID: group.ID,
 			Before: map[string]any{"name": group.Name},
 		}); err != nil {
@@ -223,7 +223,7 @@ func (s *Service) AddGroupMembers(ctx context.Context, actor Actor, groupID stri
 		if err != nil {
 			return err
 		}
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: actor.TenantID, Action: "group.member_add", ResourceType: "group", ResourceID: group.ID,
 			After: map[string]any{"user_ids": ids, "applied": applied},
 		}); err != nil {
@@ -264,7 +264,7 @@ func (s *Service) RemoveGroupMembers(ctx context.Context, actor Actor, groupID s
 		if err != nil {
 			return err
 		}
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: actor.TenantID, Action: "group.member_remove", ResourceType: "group", ResourceID: group.ID,
 			After: map[string]any{"user_ids": ids, "removed": removed},
 		}); err != nil {

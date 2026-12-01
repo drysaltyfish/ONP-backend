@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/platform/clock"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
@@ -69,7 +68,7 @@ type Service struct {
 	ids        idgen.Generator
 	signer     *Signer
 	hasher     *PasswordHasher
-	audit      ports.AuditSink
+	auditor    ports.Auditor
 	log        *slog.Logger
 	cache      *SessionCache
 	auth       *Authenticator
@@ -90,7 +89,7 @@ func New(d Deps) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	audit := ports.AuditOr(d.Audit, log)
+	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
 	ttl := d.CacheTTL
 	if ttl <= 0 {
 		ttl = CacheTTL
@@ -102,7 +101,7 @@ func New(d Deps) *Service {
 	}
 	return &Service{
 		pool: d.Pool, store: store, clock: clk, ids: ids, signer: d.Signer,
-		hasher: hasher, audit: audit, log: log, cache: cache, apps: d.Apps,
+		hasher: hasher, auditor: auditor, log: log, cache: cache, apps: d.Apps,
 		auth:       &Authenticator{signer: d.Signer, store: store, pool: d.Pool, cache: cache, clock: clk},
 		groupGuard: d.GroupGuard,
 		limits:     d.Limits,
@@ -225,31 +224,6 @@ func (s *Service) Bootstrap(ctx context.Context, username, email, password strin
 type BootstrapResult struct {
 	Created bool
 	UserID  string
-}
-
-// auditEvent appends one entry inside the caller's transaction. A non-nil
-// return must abort the business write: an audit append failure rolls the
-// change back instead of letting it commit unexplained.
-func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
-	if ev.TenantID == "" {
-		ev.TenantID = reqctx.TenantID(ctx)
-	}
-	if ev.ActorID == "" {
-		ev.ActorID = reqctx.UserID(ctx)
-	}
-	if ev.RequestID == "" {
-		ev.RequestID = reqctx.RequestID(ctx)
-	}
-	if ev.At.IsZero() {
-		ev.At = s.clock.Now()
-	}
-	if err := s.audit.Record(ctx, tx, ev); err != nil {
-		s.log.ErrorContext(ctx, "audit append rejected; rolling back the business write",
-			"action", ev.Action, "resource_type", ev.ResourceType,
-			"request_id", ev.RequestID, "error", err)
-		return errs.Internal(err)
-	}
-	return nil
 }
 
 // publishChange notifies peers that authentication state changed.

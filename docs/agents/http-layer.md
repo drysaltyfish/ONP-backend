@@ -39,7 +39,7 @@
 
 ## 4. 解码
 
-- 请求体一律 httpx.Decode(r, &dst)，它统一 UseNumber()：小数、大整数按精确值进入 any 目标，不会被 float64 舍入。
+- 请求体一律 httpx.Decode(w, r, &dst)（w 只用于 413 的路由语义），它统一 UseNumber()：小数、大整数按精确值进入 any 目标，不会被 float64 舍入。
 - 因此凡是从 map[string]any 里读数字的生产代码，必须同时接受 json.Number。新增此类读取时用共用辅助函数，不要自己写类型断言。
 
 ## 5. 参数与分页

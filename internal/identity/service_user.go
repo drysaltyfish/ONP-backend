@@ -55,7 +55,7 @@ func (s *Service) CreateUser(ctx context.Context, actor Actor, req CreateUserReq
 		if err := s.store.ReplaceUserGroups(ctx, tx, user.ID, tenantID, groupIDs, now); err != nil {
 			return err
 		}
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: tenantID, Action: "user.create", ResourceType: "user", ResourceID: user.ID,
 			After: map[string]any{"username": user.Username, "email": user.Email, "scopes": user.Scopes},
 		}); err != nil {
@@ -169,7 +169,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor Actor, userID string, re
 				return err
 			}
 		}
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: actor.TenantID, Action: "user.update", ResourceType: "user", ResourceID: user.ID,
 			Before: before, After: map[string]any{"email": user.Email, "status": user.Status, "scopes": user.Scopes},
 		}); err != nil {
@@ -221,7 +221,7 @@ func (s *Service) ResetPassword(ctx context.Context, actor Actor, userID, newPas
 		if err != nil {
 			return err
 		}
-		if err := s.auditEvent(ctx, tx, ports.AuditEvent{
+		if err := s.auditor.Record(ctx, tx, ports.AuditEvent{
 			TenantID: actor.TenantID, Action: "user.password_reset", ResourceType: "user", ResourceID: user.ID,
 			After: map[string]any{"revoked_refresh_tokens": revoked},
 		}); err != nil {

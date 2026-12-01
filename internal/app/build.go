@@ -1,0 +1,266 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/bitnp/onp-backend/internal/audit"
+	"github.com/bitnp/onp-backend/internal/collab"
+	"github.com/bitnp/onp-backend/internal/configsvc"
+	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/identity"
+	"github.com/bitnp/onp-backend/internal/link"
+	"github.com/bitnp/onp-backend/internal/platform/clock"
+	"github.com/bitnp/onp-backend/internal/platform/events"
+	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/server"
+	"github.com/bitnp/onp-backend/internal/policy"
+	"github.com/bitnp/onp-backend/internal/query"
+	"github.com/bitnp/onp-backend/internal/records"
+	"github.com/bitnp/onp-backend/internal/views"
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type retentionFunc func() int
+
+func (f retentionFunc) AuditRetentionDays() int { return f() }
+
+type usageFunc func(ctx context.Context, tenantID string) (configsvc.Usage, error)
+
+func (f usageFunc) Usage(ctx context.Context, tenantID string) (configsvc.Usage, error) {
+	return f(ctx, tenantID)
+}
+
+type limitsAdapter struct{ svc *configsvc.Service }
+
+func (a limitsAdapter) SetTenantLimits(ctx context.Context, actor identity.Actor, tenantID string, limits map[string]int) error {
+	_, err := a.svc.SetTenantLimits(ctx, configsvc.Actor{
+		UserID: actor.UserID, TenantID: actor.TenantID, Scopes: actor.Scopes,
+	}, tenantID, limits)
+	return err
+}
+
+// Deps is the service composition input. Pool is required; Log, Clock and IDs
+// fall back to each service's production default when left zero.
+type Deps struct {
+	Pool *pgxpool.Pool
+	Log  *slog.Logger
+	// Clock and IDs are passed through to every service that keeps time or
+	// mints identifiers.
+	Clock clock.Clock
+	IDs   idgen.Generator
+	// CursorSecret signs query cursors and JWTSecret signs session tokens.
+	CursorSecret []byte
+	JWTSecret    string
+}
+
+// Runtime is the assembled service graph. Build only wires services; starting
+// their background loops and mounting routes is the caller's job.
+type Runtime struct {
+	Audit   *audit.Service
+	Config  *configsvc.Service
+	Policy  *policy.Service
+	Data    *data.Service
+	Records *records.Service
+	Query   *query.Service
+	Views   *views.Service
+	Collab  *collab.Service
+	// Identity issues and validates sessions; callers need it for Bootstrap
+	// and for the public-path set.
+	Identity      *identity.Service
+	Bus           *events.Bus
+	Authenticator server.Authenticator
+	Mount         func(chi.Router)
+}
+
+// Build assembles the service graph. It performs no migration, no listener and
+// no signal handling, and it does not start background loops: the caller owns
+// Bus/Audit/Config startup and shutdown.
+func Build(ctx context.Context, d Deps) (*Runtime, error) {
+	if d.Pool == nil {
+		return nil, errors.New("app: Deps.Pool is required")
+	}
+	_ = ctx
+	pool, log, clk, ids := d.Pool, d.Log, d.Clock, d.IDs
+
+	// Audit retention and config reference each other: the audit service needs
+	// the effective retention value, the config service needs the audit sink.
+	// A lazy provider breaks the construction cycle without a second config
+	// store.
+	var cfgSvc *configsvc.Service
+	var dataSvc *data.Service
+	var collabSvc *collab.Service
+	auditSvc := audit.New(audit.Deps{
+		Pool:  pool,
+		Log:   log,
+		Clock: clk,
+		IDs:   ids,
+		Retention: retentionFunc(func() int {
+			if cfgSvc == nil {
+				return 180
+			}
+			return int(cfgSvc.Limits().Limit("", configsvc.KeyAuditRetentionDays))
+		}),
+	})
+	cfgSvc = configsvc.New(configsvc.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk,
+		Usage: usageFunc(func(ctx context.Context, tenantID string) (configsvc.Usage, error) {
+			if dataSvc == nil {
+				return configsvc.Usage{}, nil
+			}
+			usage, err := dataSvc.Usage(ctx, tenantID)
+			if err != nil {
+				return usage, err
+			}
+			if collabSvc != nil {
+				// Live collaboration connections are counted by the channel.
+				usage.CollabConnections = collabSvc.Connections(tenantID)
+			}
+			return usage, nil
+		}),
+	})
+	signer, err := identity.NewSigner([]byte(d.JWTSecret))
+	if err != nil {
+		return nil, err
+	}
+	checkers := data.NewCheckers(pool)
+	policySvc := policy.New(policy.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, CacheTTL: 5 * time.Second,
+		Fields: checkers, Resources: checkers,
+	})
+	// The link field type is registered through the public field type seam
+	// before the services that default to the process registry are built, so
+	// property validation, value normalization and the index strategy all see it.
+	if err := link.Install(); err != nil {
+		return nil, err
+	}
+	dataSvc = data.New(data.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
+		Policy: policySvc, Config: cfgSvc,
+	})
+	recordsSvc := records.New(records.Deps{
+		Pool: pool, Audit: auditSvc, Alert: auditSvc, Log: log, Clock: clk, IDs: ids,
+		Policy: policySvc, Config: cfgSvc, Tables: dataSvc,
+	})
+	// Link targets are validated against the database inside the write
+	// transaction (existence, deletion, tenant/application and row scope).
+	linkValidator := link.NewFieldValidator()
+	recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
+		Registry: fieldtype.Default(), Targets: recordsSvc,
+	}))
+	querySvc, err := query.New(query.Deps{
+		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc, CursorSecret: d.CursorSecret,
+		// Link cells are returned as {id,label,dangling} on every read path.
+		Decorator: link.NewDecorator(link.Deps{
+			Registry: fieldtype.Default(), Targets: recordsSvc, Querier: pool,
+		}),
+	})
+	if err != nil {
+		return nil, err
+	}
+	viewsSvc := views.New(views.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
+		Policy: policySvc, Config: cfgSvc, Records: querySvc,
+	})
+	// The data-model hooks are a struct of function fields: every slice fills its
+	// own member, so the view hooks and the link field validator coexist.
+	hooks := viewsSvc.Hooks()
+	hooks.ValidateField = linkValidator.ValidateField
+	dataSvc.SetHooks(hooks)
+	ident := identity.New(identity.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids, Signer: signer, Apps: dataSvc,
+		Limits: limitsAdapter{svc: cfgSvc},
+		GroupGuard: func(ctx context.Context, tenantID, groupID string) error {
+			bound, err := policySvc.GroupBound(ctx, tenantID, groupID)
+			if err != nil {
+				return err
+			}
+			if bound {
+				return policy.GroupBoundError()
+			}
+			return nil
+		},
+	})
+
+	// The collaboration channel reuses the record write path (ApplyCell) and
+	// the query snapshot entry; it owns only the WebSocket transport and the
+	// in-process fan-out. M1 broadcasts in-process only: a multi-instance
+	// deployment needs a different Publisher (see docs/api/collab-protocol.md).
+	collabSvc = collab.New(collab.Deps{
+		Pool: pool, Log: log, Clock: clk, IDs: ids, Config: cfgSvc,
+		Tables: dataSvc, Record: recordsSvc, Query: querySvc,
+		Auth: ident.Authenticator(), Alert: auditSvc,
+	})
+	recordsSvc.SetPublisher(collabSvc)
+
+	bus := events.NewBus(pool, log)
+	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
+	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
+	bus.Subscribe(policy.EventAuthChanged, policySvc.OnEvent)
+	bus.Subscribe(policy.EventAuthzChanged, policySvc.OnEvent)
+	bus.Subscribe(configsvc.EventConfigChanged, cfgSvc.OnEvent)
+	// Subscribed after the policy service so a revoked grant is already
+	// dropped from that cache when the channel re-decides a session.
+	bus.Subscribe(identity.EventAuthzChanged, collabSvc.OnEvent)
+	bus.Subscribe(identity.EventAuthChanged, collabSvc.OnEvent)
+
+	mount := func(v1 chi.Router) {
+		ident.Mount(v1)
+		policySvc.Mount(v1)
+		dataSvc.Mount(v1)
+		recordsSvc.Mount(v1)
+		querySvc.Mount(v1)
+		viewsSvc.Mount(v1)
+		collabSvc.Mount(v1)
+		cfgSvc.Mount(v1)
+		auditSvc.Mount(v1)
+	}
+
+	return &Runtime{
+		Audit:         auditSvc,
+		Config:        cfgSvc,
+		Policy:        policySvc,
+		Data:          dataSvc,
+		Records:       recordsSvc,
+		Query:         querySvc,
+		Views:         viewsSvc,
+		Collab:        collabSvc,
+		Identity:      ident,
+		Bus:           bus,
+		Authenticator: ident.Authenticator(),
+		Mount:         mount,
+	}, nil
+}
+
+// PublicPaths reports the requests that must skip bearer authentication:
+// the identity service's credential endpoints plus the collaboration
+// handshake, which authenticates itself so every failure answers 403 without
+// upgrading the connection.
+func (r *Runtime) PublicPaths() func(*http.Request) bool {
+	isPublic := r.Identity.PublicPaths()
+	return func(req *http.Request) bool {
+		if isPublic(req) {
+			return true
+		}
+		return req.Method == http.MethodGet && req.URL.Path == "/v1/collab"
+	}
+}
+
+// Close releases what Build created: the event bus and the config cache. It
+// does not close the pool, which the caller owns.
+func (r *Runtime) Close() {
+	if r == nil {
+		return
+	}
+	if r.Config != nil {
+		r.Config.Close()
+	}
+	if r.Bus != nil {
+		r.Bus.Close()
+	}
+}

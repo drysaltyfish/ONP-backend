@@ -12,100 +12,46 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bitnp/onp-backend/internal/audit"
-	"github.com/bitnp/onp-backend/internal/collab"
-	"github.com/bitnp/onp-backend/internal/configsvc"
-	"github.com/bitnp/onp-backend/internal/data"
-	"github.com/bitnp/onp-backend/internal/identity"
+	"github.com/bitnp/onp-backend/internal/app"
 	"github.com/bitnp/onp-backend/internal/platform/config"
-	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/server"
-	"github.com/bitnp/onp-backend/internal/policy"
-	"github.com/bitnp/onp-backend/internal/query"
-	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/bitnp/onp-backend/internal/testutil"
-	"github.com/bitnp/onp-backend/internal/views"
-	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 )
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
-type limitsAdapter struct{ svc *configsvc.Service }
-
-func (a limitsAdapter) SetTenantLimits(ctx context.Context, actor identity.Actor, tenantID string, limits map[string]int) error {
-	_, err := a.svc.SetTenantLimits(ctx, configsvc.Actor{UserID: actor.UserID, TenantID: actor.TenantID, Scopes: actor.Scopes}, tenantID, limits)
-	return err
-}
-
+// TestAuthTenantWiring exercises the production composition root end to end:
+// app.Build must preserve the service wiring order (link install, hooks,
+// publisher and bus subscriptions) that the HTTP, cache and WebSocket paths
+// depend on.
 func TestAuthTenantWiring(t *testing.T) {
 	pool := testutil.Pool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	auditSvc := audit.New(audit.Deps{Pool: pool, Log: log, Retention: audit.StaticRetention(180)})
-	auditSvc.Start(ctx)
-	defer auditSvc.Close()
-	cfgSvc := configsvc.New(configsvc.Deps{Pool: pool, Audit: auditSvc, Log: log})
-	cfgSvc.Start(ctx)
-	defer cfgSvc.Close()
-	signer, err := identity.NewSigner([]byte("01234567890123456789012345678901"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkers := data.NewCheckers(pool)
-	pol := policy.New(policy.Deps{Pool: pool, Audit: auditSvc, Log: log, CacheTTL: 5 * time.Second, Fields: checkers, Resources: checkers})
-	dataSvc := data.New(data.Deps{Pool: pool, Audit: auditSvc, Log: log, Policy: pol, Config: cfgSvc})
-	recordsSvc := records.New(records.Deps{Pool: pool, Audit: auditSvc, Alert: auditSvc, Log: log, Policy: pol, Config: cfgSvc, Tables: dataSvc})
-	querySvc, err := query.New(query.Deps{
-		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc,
-		CursorSecret: []byte("01234567890123456789012345678901"),
+	rt, err := app.Build(ctx, app.Deps{
+		Pool: pool, Log: log,
+		JWTSecret: testSecret, CursorSecret: []byte(testSecret),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewsSvc := views.New(views.Deps{Pool: pool, Audit: auditSvc, Log: log, Policy: pol, Config: cfgSvc, Records: querySvc})
-	dataSvc.SetHooks(viewsSvc.Hooks())
-	ident := identity.New(identity.Deps{Pool: pool, Signer: signer, Audit: auditSvc, Log: log, Apps: dataSvc, Limits: limitsAdapter{svc: cfgSvc}})
-	collabSvc := collab.New(collab.Deps{
-		Pool: pool, Log: log, Config: cfgSvc, Tables: dataSvc, Record: recordsSvc, Query: querySvc,
-		Auth: ident.Authenticator(), Alert: auditSvc,
-	})
-	recordsSvc.SetPublisher(collabSvc)
-	bus := events.NewBus(pool, log)
-	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
-	bus.Subscribe(identity.EventAuthzChanged, ident.OnEvent)
-	bus.Subscribe(policy.EventAuthChanged, pol.OnEvent)
-	bus.Subscribe(policy.EventAuthzChanged, pol.OnEvent)
-	bus.Subscribe(configsvc.EventConfigChanged, cfgSvc.OnEvent)
-	bus.Start(ctx)
-	defer bus.Close()
-	if _, err := ident.Bootstrap(ctx, "admin", "admin@example.com", "password-12345"); err != nil {
+	defer rt.Close()
+	rt.Bus.Start(ctx)
+	rt.Audit.Start(ctx)
+	defer rt.Audit.Close()
+	rt.Config.Start(ctx)
+	if _, err := rt.Identity.Bootstrap(ctx, "admin", "admin@example.com", "password-12345"); err != nil {
 		t.Fatal(err)
-	}
-	mount := func(v1 chi.Router) {
-		ident.Mount(v1)
-		pol.Mount(v1)
-		dataSvc.Mount(v1)
-		recordsSvc.Mount(v1)
-		querySvc.Mount(v1)
-		viewsSvc.Mount(v1)
-		collabSvc.Mount(v1)
-		cfgSvc.Mount(v1)
-		auditSvc.Mount(v1)
 	}
 	srv := server.New(server.Deps{
 		Config: config.Config{RequestTimeout: 10 * time.Second, MaxBodyBytes: 1 << 20}, Log: log, Pool: pool,
-		Authenticator: ident.Authenticator(),
-		PublicPaths: func(r *http.Request) bool {
-			if ident.PublicPaths()(r) {
-				return true
-			}
-			return r.Method == http.MethodGet && r.URL.Path == "/v1/collab"
-		},
-		Mount:           mount,
-		ExtraMiddleware: []func(http.Handler) http.Handler{cfgSvc.RateLimit()},
+		Authenticator:   rt.Authenticator,
+		PublicPaths:     rt.PublicPaths(),
+		Mount:           rt.Mount,
+		ExtraMiddleware: []func(http.Handler) http.Handler{rt.Config.RateLimit()},
 	})
 	ts := httptest.NewServer(srv.Handler)
 	defer ts.Close()

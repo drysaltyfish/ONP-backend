@@ -46,7 +46,7 @@ type Service struct {
 	pool     *pgxpool.Pool
 	clock    clock.Clock
 	ids      idgen.Generator
-	audit    ports.AuditSink
+	auditor  ports.Auditor
 	log      *slog.Logger
 	policy   *policy.Service
 	config   *configsvc.Service
@@ -62,13 +62,13 @@ func New(d Deps) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	audit := ports.AuditOr(d.Audit, log)
+	auditor := ports.NewAuditor(ports.AuditOr(d.Audit, log), clk, log)
 	registry := d.Registry
 	if registry == nil {
 		registry = fieldtype.Default()
 	}
 	return &Service{
-		pool: d.Pool, clock: clk, ids: ids, audit: audit, log: log,
+		pool: d.Pool, clock: clk, ids: ids, auditor: auditor, log: log,
 		policy: d.Policy, config: d.Config, hooks: d.Hooks, registry: registry,
 	}
 }
@@ -166,29 +166,6 @@ func normalizeDescription(raw *string) (*string, error) {
 }
 
 // --- auditing ---
-
-// auditEvent appends the structural audit row inside the caller's transaction.
-// A rejected audit write aborts the business transaction, so a committed
-// schema change always has its audit row (ticket 05 rule).
-func (s *Service) auditEvent(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
-	if ev.TenantID == "" {
-		ev.TenantID = reqctx.TenantID(ctx)
-	}
-	if ev.ActorID == "" {
-		ev.ActorID = reqctx.UserID(ctx)
-	}
-	if ev.RequestID == "" {
-		ev.RequestID = reqctx.RequestID(ctx)
-	}
-	if ev.At.IsZero() {
-		ev.At = s.clock.Now()
-	}
-	if err := s.audit.Record(ctx, tx, ev); err != nil {
-		s.log.ErrorContext(ctx, "audit sink rejected event", "action", ev.Action, "error", err)
-		return errs.Internal(err)
-	}
-	return nil
-}
 
 // completeIdempotency stores the response snapshot inside the caller's
 // transaction, so a crash after commit cannot re-run the creation.
