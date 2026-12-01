@@ -187,8 +187,8 @@ func (d *Decorator) alive(ctx context.Context, source data.Table, target string)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil {
-		return false, errs.Internal(err)
+	if _, err := db.One("table", tableDeleted, err); err != nil {
+		return false, err
 	}
 	return tableDeleted == nil && appDeleted == nil, nil
 }
@@ -198,25 +198,21 @@ func (d *Decorator) rows(ctx context.Context, tenantID, target string, ids []str
 	rows, err := d.q.Query(ctx,
 		"SELECT id, data FROM records WHERE table_id=$1 AND tenant_id=$2 AND deleted_at IS NULL AND id = ANY($3)",
 		target, tenantID, ids)
-	if err != nil {
-		return nil, errs.Internal(err)
+	if _, err := db.One("record", storedCell{}, err); err != nil {
+		return nil, err
 	}
 	defer rows.Close()
-	out := make(map[string]map[string]any, len(ids))
-	for rows.Next() {
-		var id string
-		var raw []byte
-		if err := rows.Scan(&id, &raw); err != nil {
-			return nil, errs.Internal(err)
-		}
-		var cellData map[string]any
-		if err := json.Unmarshal(raw, &cellData); err != nil {
-			return nil, errs.Internal(err)
-		}
-		out[id] = cellData
+	cells, err := db.Collect(rows, scanStoredCell)
+	if _, err := db.One("record", cells, err); err != nil {
+		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, errs.Internal(err)
+	out := make(map[string]map[string]any, len(ids))
+	for _, cell := range cells {
+		var cellData map[string]any
+		if err := json.Unmarshal(cell.raw, &cellData); err != nil {
+			return nil, errs.Internal(err)
+		}
+		out[cell.id] = cellData
 	}
 	return out, nil
 }

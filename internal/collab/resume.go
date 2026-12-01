@@ -1,8 +1,7 @@
 package collab
 
 import (
-	"context"
-
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/query"
 	"github.com/jackc/pgx/v5"
@@ -97,55 +96,52 @@ func (s *session) sendSnapshot(since, oldest int64) {
 		s.sendOpError("", err)
 		return
 	}
-	tx, err := s.svc.pool.BeginTx(s.ctx, pgx.TxOptions{
+	txErr := db.InTx(s.ctx, s.svc.pool, pgx.TxOptions{
 		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
-	})
-	if err != nil {
-		s.sendError("internal.error", "internal server error", "", nil)
-		return
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-
-	chunk := s.limits.SnapshotChunkRecords
-	if chunk < 1 {
-		chunk = DefaultSnapshotChunkRecords
-	}
-	offset := 0
-	total := -1
-	index := 0
-	for {
-		req := query.Request{Limit: chunk, Offset: &offset}
-		page, err := s.svc.query.SnapshotPage(s.ctx, tx, table, req)
-		if err != nil {
-			s.svc.log.ErrorContext(s.ctx, "collab snapshot page failed",
-				"table_id", s.tableID, "offset", offset, "error", err)
-			if typed, ok := errs.As(err); ok {
-				s.sendError(typed.Code, typed.Message, "", typed.Details)
-				return
+	}, func(tx pgx.Tx) error {
+		chunk := s.limits.SnapshotChunkRecords
+		if chunk < 1 {
+			chunk = DefaultSnapshotChunkRecords
+		}
+		offset := 0
+		total := -1
+		index := 0
+		for {
+			req := query.Request{Limit: chunk, Offset: &offset}
+			page, err := s.svc.query.SnapshotPage(s.ctx, tx, table, req)
+			if err != nil {
+				s.svc.log.ErrorContext(s.ctx, "collab snapshot page failed",
+					"table_id", s.tableID, "offset", offset, "error", err)
+				return err
 			}
-			s.sendError("internal.error", "internal server error", "", nil)
+			if total < 0 {
+				if page.Total != nil {
+					total = *page.Total
+				} else {
+					total = len(page.Items)
+				}
+			}
+			index++
+			totalChunks := (total + chunk - 1) / chunk
+			if totalChunks < 1 {
+				totalChunks = 1
+			}
+			s.enqueue(snapshotFrame{
+				Type: FrameSnapshot, Records: page.Items, Seq: page.Seq,
+				Chunk: index, TotalChunks: totalChunks,
+			})
+			offset += len(page.Items)
+			if len(page.Items) < chunk || offset >= total {
+				break
+			}
+		}
+		return nil
+	})
+	if txErr != nil {
+		if typed, ok := errs.As(txErr); ok {
+			s.sendError(typed.Code, typed.Message, "", typed.Details)
 			return
 		}
-		if total < 0 {
-			if page.Total != nil {
-				total = *page.Total
-			} else {
-				total = len(page.Items)
-			}
-		}
-		index++
-		totalChunks := (total + chunk - 1) / chunk
-		if totalChunks < 1 {
-			totalChunks = 1
-		}
-		s.enqueue(snapshotFrame{
-			Type: FrameSnapshot, Records: page.Items, Seq: page.Seq,
-			Chunk: index, TotalChunks: totalChunks,
-		})
-		offset += len(page.Items)
-		if len(page.Items) < chunk || offset >= total {
-			break
-		}
+		s.sendError("internal.error", "internal server error", "", nil)
 	}
-	_ = tx.Commit(context.Background())
 }

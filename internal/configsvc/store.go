@@ -107,19 +107,27 @@ func (s *store) allVersions(ctx context.Context) (map[string]int64, int64, error
 	return perTenant, global, rows.Err()
 }
 
+// configVersionRow is one immutable stored snapshot and the scope it belongs to.
+type configVersionRow struct {
+	scope    string
+	tenantID string
+	snapshot map[string]any
+}
+
 // versionRow loads one immutable snapshot.
-func (s *store) versionRow(ctx context.Context, version int64) (scope, tenantID string, snapshot map[string]any, err error) {
+func (s *store) versionRow(ctx context.Context, version int64) (configVersionRow, error) {
+	var row configVersionRow
 	var raw []byte
-	err = s.pool.QueryRow(ctx, `SELECT scope, tenant_id, snapshot FROM config_versions WHERE version = $1`, version).
-		Scan(&scope, &tenantID, &raw)
+	err := s.pool.QueryRow(ctx, `SELECT scope, tenant_id, snapshot FROM config_versions WHERE version = $1`, version).
+		Scan(&row.scope, &row.tenantID, &raw)
 	if err != nil {
-		return "", "", nil, err
+		return configVersionRow{}, err
 	}
-	snapshot = map[string]any{}
-	if err := json.Unmarshal(raw, &snapshot); err != nil {
-		return "", "", nil, fmt.Errorf("decode config snapshot: %w", err)
+	row.snapshot = map[string]any{}
+	if err := json.Unmarshal(raw, &row.snapshot); err != nil {
+		return configVersionRow{}, fmt.Errorf("decode config snapshot: %w", err)
 	}
-	return scope, tenantID, snapshot, nil
+	return row, nil
 }
 
 // history pages versions newest first.

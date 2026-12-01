@@ -5,12 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/jackc/pgx/v5"
@@ -222,43 +222,39 @@ func (s *Service) writeAlerts(ctx context.Context, items []alertItem) {
 		defer cancel()
 	}
 	groups := aggregateAlerts(items)
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		s.log.ErrorContext(ctx, "alert batch failed to start", "alerts", len(items), "error", err)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, group := range groups {
-		contextJSON := ""
-		if group.context != nil {
-			if raw, err := json.Marshal(group.context); err == nil {
-				contextJSON = string(raw)
-			} else {
-				contextJSON = `{"error":"context_not_serializable"}`
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		for _, group := range groups {
+			contextJSON := ""
+			if group.context != nil {
+				if raw, err := json.Marshal(group.context); err == nil {
+					contextJSON = string(raw)
+				} else {
+					contextJSON = `{"error":"context_not_serializable"}`
+				}
+			}
+			var contextArg any
+			if contextJSON != "" {
+				contextArg = contextJSON
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO alerts
+					(id, tenant_id, level, source, fingerprint, summary, context, window_start,
+					 event_count, first_seen_at, last_seen_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11)
+				ON CONFLICT (tenant_key, fingerprint, window_start) DO UPDATE
+				   SET event_count = alerts.event_count + EXCLUDED.event_count,
+				       first_seen_at = LEAST(alerts.first_seen_at, EXCLUDED.first_seen_at),
+				       last_seen_at = GREATEST(alerts.last_seen_at, EXCLUDED.last_seen_at)`,
+				s.ids.New(), nullableText(group.tenantID), group.level, group.source,
+				group.fingerprint, group.summary, contextArg, group.windowStart,
+				group.count, group.first, group.last); err != nil {
+				return err
 			}
 		}
-		var contextArg any
-		if contextJSON != "" {
-			contextArg = contextJSON
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO alerts
-				(id, tenant_id, level, source, fingerprint, summary, context, window_start,
-				 event_count, first_seen_at, last_seen_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11)
-			ON CONFLICT (tenant_key, fingerprint, window_start) DO UPDATE
-			   SET event_count = alerts.event_count + EXCLUDED.event_count,
-			       first_seen_at = LEAST(alerts.first_seen_at, EXCLUDED.first_seen_at),
-			       last_seen_at = GREATEST(alerts.last_seen_at, EXCLUDED.last_seen_at)`,
-			s.ids.New(), nullableText(group.tenantID), group.level, group.source,
-			group.fingerprint, group.summary, contextArg, group.windowStart,
-			group.count, group.first, group.last); err != nil {
-			s.log.ErrorContext(ctx, "alert batch write failed", "source", group.source, "error", err)
-			return
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.log.ErrorContext(ctx, "alert batch commit failed", "alerts", len(items), "error", err)
+		return nil
+	})
+	if txErr != nil {
+		s.log.ErrorContext(ctx, "alert batch write failed", "alerts", len(items), "error", txErr)
 	}
 }
 
@@ -380,30 +376,26 @@ func (s *Service) AckAlert(ctx context.Context, id string, actor AckActor) error
 	if id == "" {
 		return errs.NotFound("alert")
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var tenantKey string
-	if err := tx.QueryRow(ctx, "SELECT tenant_key FROM alerts WHERE id = $1 FOR UPDATE", id).Scan(&tenantKey); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+	txErr := db.InTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var tenantKey string
+		rowErr := tx.QueryRow(ctx, "SELECT tenant_key FROM alerts WHERE id = $1 FOR UPDATE", id).Scan(&tenantKey)
+		if _, err := db.One("alert", tenantKey, rowErr); err != nil {
+			return err
+		}
+		if !actor.Platform && tenantKey != actor.TenantID {
 			return errs.NotFound("alert")
 		}
-		return errs.Internal(err)
-	}
-	if !actor.Platform && tenantKey != actor.TenantID {
-		return errs.NotFound("alert")
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE alerts
-		   SET acknowledged_at = COALESCE(acknowledged_at, $2),
-		       acknowledged_by = COALESCE(acknowledged_by, $3)
-		 WHERE id = $1`, id, s.clock.Now().UTC(), nullableText(actor.UserID)); err != nil {
-		return errs.Internal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return errs.Internal(err)
+		if _, err := tx.Exec(ctx, `
+			UPDATE alerts
+			   SET acknowledged_at = COALESCE(acknowledged_at, $2),
+			       acknowledged_by = COALESCE(acknowledged_by, $3)
+			 WHERE id = $1`, id, s.clock.Now().UTC(), nullableText(actor.UserID)); err != nil {
+			return err
+		}
+		return nil
+	})
+	if _, err := db.One("alert", id, txErr); err != nil {
+		return err
 	}
 	return nil
 }
