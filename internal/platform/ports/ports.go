@@ -41,6 +41,14 @@ type AuditSink interface {
 	Record(ctx context.Context, tx pgx.Tx, ev AuditEvent) error
 }
 
+// AuditOr returns sink, or a LogAudit writing through log when sink is nil.
+func AuditOr(sink AuditSink, log *slog.Logger) AuditSink {
+	if sink == nil {
+		return LogAudit{Log: log}
+	}
+	return sink
+}
+
 // AlertEvent is emitted by any slice and persisted asynchronously.
 type AlertEvent struct {
 	TenantID string
