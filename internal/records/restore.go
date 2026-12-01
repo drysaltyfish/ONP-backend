@@ -366,6 +366,13 @@ func (s *Service) restorePointOf(ctx context.Context, table data.Table, in Resto
 			fieldDiagnostic("to_seq", "provide exactly one of to_seq or to_time"),
 		})
 	}
+	if in.RecordIDs != nil && len(in.RecordIDs) == 0 {
+		// An empty list would replay nothing; that is a client mistake, not an
+		// empty restore.
+		return restorePoint{}, errValidation("record_ids must not be empty", []map[string]any{
+			fieldDiagnostic("record_ids", "must name at least one record"),
+		})
+	}
 	window, err := s.historyWindowOf(ctx, table.TenantID, table.ID)
 	if err != nil {
 		return restorePoint{}, err
