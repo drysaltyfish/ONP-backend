@@ -75,6 +75,30 @@ export PATH="/d/Programs/msys2/ucrt64/bin:$PATH"
 go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...
 ```
 
+## 门禁矩阵（票 29 实测，2026-12-02）
+
+同一张表回答三件事：本地跑什么、CI 哪个 job 跑、以及能不能绕过。实测环境：Windows 11 + MSYS bash、16 核、Go 1.27.1（CI 用 Go 1.25）；`make` 不在 PATH 时按第二列的 recipe 原文跑。
+
+| 检查项 | 本地（recipe 原文） | 本分支实测 | CI job | 能否绕过 |
+|---|---|---|---|---|
+| OpenAPI 契约 | `python scripts/validate_openapi.py` | `paths=115 operations=168 schemas=46 refs=423` → OK | `spec`；`milestone` 再跑一次 | 否：operation / $ref 计数一变就红 |
+| gofmt | `gofmt -l .` | 无输出 | `test` 的 Gofmt 步骤；`milestone` 的 fmt-check | 否 |
+| 依赖整洁 | `go mod tidy -diff` | 无输出 | `test` 的 Module tidy；`milestone` 的 mod-check | 否 |
+| harness ratchet | `go run ./scripts/harnessmetrics` | support=114,231 B / 基线 153,600 B；seams 30/30、duplicates=0 → OK | `test` 的 Test harness ratchet；`milestone` 的 harness | 改文件名不再绕过（票 29 把 support 改成跨测试文件引用口径） |
+| 约定门禁 | `python scripts/check_conventions.py` | 18 条检查全 OK（docs-links 覆盖 57 个 md、0 断链） | `test` 的 Convention gate；`milestone` 的 conventions | 换标识符名不再绕过：3 条结构检查 + 同文件重复装配守门 |
+| 历史线性化 | `bash scripts/flatten-history.sh --check` | `graph_columns=10` → **红**（线性化是票 32 的收尾） | `history` job；`milestone` 的 history | 否：直接读 `git log --graph` |
+| vet | `go vet ./...` | 无输出 | `test` 的 Vet；`milestone` 的 vet | 否 |
+| 默认测试门禁 | `go test -timeout 30m ./...`（= `make test`） | 本票只跑受影响包（并行代理期间不跑全量）：`search` / `policy` / `jobs` / `io` / `app` 单包 `-count=1` 见票 29 回复 | `milestone` job（`make milestone-check` 的一步） | 否：不指定 `-p`，就是默认并发度 `GOMAXPROCS` |
+| race 测试门禁 | `make test-race` | 本机无 gcc，未跑（spec §13：CI 已有 `-race -p 1`，本轮不新增本地要求） | `test` 的 Test 步骤 | 否 |
+| 覆盖率 | `go tool cover -func=coverage.out` | 由 race 门禁产出 | `test` 的 Coverage gate（< 70% 红） | 否 |
+| lint | `golangci-lint run --timeout=5m`（v1.64.8） | 版本钉住；本机 Go 1.27 需 `GOTOOLCHAIN=go1.25.5` 才能跑（v1.64.8 内置 x/tools 读不了 1.27 的 export data） | `lint` job（`version: v1.64.8`） | 否：版本钉住；迁 v2 另开票 |
+| Docker 镜像 | `make image` | 本机无 Docker，未跑 | `image` job | 是：仓库没有 Dockerfile 时自动跳过 |
+| 文档链接 | `check_conventions.py` 的 `docs-links` | 57 个 md、0 断链 | `test` / `milestone` | 否：全部 md（以前只查 8 个） |
+
+**触发范围**：`.github/workflows/ci.yml` 的 `push` 不再过滤分支，集成分支的每个提交都会跑；`pull_request` 保留。以前只有 `push: [main]`，`m2-integration` 这类集成分支从未跑过 CI——「门禁守不住质量」的第一层原因就在这里。
+
+**历史 job 现在红是预期的**：本分支 `graph_columns=10`，线性化是票 32 的收尾工作；票 29 保证这一步真的在 CI 里（以前完全不在），票 32 之后转绿。
+
 ## 覆盖率门禁
 
 CI 用 `go tool cover` 汇总，低于 70% 失败；新增包不得低于 60%，否则在 PR 中说明原因。

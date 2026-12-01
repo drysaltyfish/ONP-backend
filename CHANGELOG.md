@@ -29,7 +29,8 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 - 关联写路径改为「边表 → 派生」：`records.data` 的关联值不再是第二事实源。
 - 导入语义从「分批提交且可回滚整次」改为「整次单事务，失败/取消整体回滚」。
 - 产物下载统一为 `GET /v1/artifacts/{id}/content`（不再有按业务资源的下载 URL）；审计导出新增异步形态。
-- `make milestone-check` 聚合 spec / harness ratchet / conventions / history / vet，作为 milestone 收尾闸门。
+- `make milestone-check` 聚合 spec / harness ratchet / conventions / history / fmt / mod / vet / test，作为 milestone 收尾闸门。
+- 门禁（refactor-07 票 29）：CI 的 `push` 覆盖所有分支并新增独立的 `history` job 与一条 `make milestone-check` job；golangci-lint 钉在 v1.64.8（v2 迁移另开票）并补 `errcheck` / `errorlint` / `staticcheck`；`scripts/check_conventions.py` 新增三条结构检查（裸 `http.HandlerFunc`、`pagination.Page` 字面量、`tx.Rollback` 归属）与「同文件同类构造点」守门，扫描根扩到 `cmd/` 与 `scripts/`，`docs-links` 覆盖全部 57 个 md；`harnessmetrics` 的 support 改为「被同包 ≥2 个其他测试文件引用的顶层非 Test 声明」，与文件名解耦。
 - harness ratchet 在 M2 收尾按实测重新冻结：support 153,600 B（实测 153,015 B）、construction seams 32（实测 32）。
 - 规格裁决：F-COL-002 原先「`base_version` 落后 → 返回 `conflict` 并附当前值、不覆盖」的验收被 F-COL-006 取代（最后写入者胜），`conflict` 帧只保留 `record_deleted` 与 `base_version_ahead`；客户端改用 `op_applied.previous_value` 与审计前值提示覆盖（见 FEATURES §11 F-COL-002 的裁决句）。
 - 规格口径统一（refactor-07 票 28）：FEATURES §5.5 与 §11 F-COL-006 现在是**同一句**——REST 更新是乐观锁（版本不匹配返回 409 `record.version_conflict`），协同 `base_version` 落后是后写胜（不返回 `conflict`，`op_applied.overwritten=true` 并带前值）；此后改这条语义要同时改两处。
@@ -41,6 +42,7 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 ### Fixed
 
 - 视图分组配置引用已删字段/主体时按降级 + warning 处理，不再让整张视图不可读。
+- 门禁回归（refactor-07 票 29）：集成分支上 `harnessmetrics` 红的两项收回到基线内——support 156,048 B → 114,231 B（改口径后实测）、construction sites 31 → 30（`jobs_test` 与 `cancel_ownership_test` 的两个裸 `jobs.Service` 装配合并成 `harness.bareService()`），`duplicates` 2 → 0；票 00 残余的「一次性累计窗口 / 固定预算」统一为 base × GOMAXPROCS 并在每次读前重新 arm（`internal/search/collab_test.go`、`internal/app/wiring_test.go`、`internal/platform/jobs` 租约用例、`internal/policy` 缓存 TTL、`internal/io` 的 50k 导入导出）。
 - 搜索在分词模型不一致时返回 409 而不是给出与索引不同空间的结果。
 - 文档校准：协同断线补齐上限统一为 10,000（= `collab.DefaultResumeMaxOps`）、harness support 实测统一为 153,015 B、FEATURES §5.3 的限额分类补上 413/422 的 7 个码、openapi 视图创建描述去掉 M1 口径并把从未返回过的 `validation.view_config_unsupported` 换成 422 `validation.invalid` + `details.fields[]`、README 的契约门禁措辞收窄为「挂载与认证不漂移」。
 - 文档校准（refactor-07 票 28）：§21 里程碑矩阵按 `x-milestone` 回填（`GET /admin/usage` 归 M2；通知最小收件箱归 M2，订阅/Webhook/汇总留 M4）、F-CLB-006 的 API 行拆出 M2 部分并指回 F-CLB-003、§5.3 补齐 15 个已实现但全库无登记的错误码与 `limit.mention_count_exceeded`、§6.1 补 `limit.view_count`（默认 50）并把表级恢复与每记录评论数两行标成编译期常量、ARCHITECTURE §5 合并 `internal/link` 重复行、docs/testing.md 的契约门禁改为「已强制」、docs/api/overview.md 把 `GET /jobs/{job_id}` 归回 `none`、GLOSSARY 补评论/通知/表单/提及/共享令牌/presence/抑制广播七个 M2 名词、openapi 的 `mentions` 补 `maxItems: 50` 与 comments/notifications:read 的两处 422 限额码、`/admin/search:reindex` 的 `requestBody.required` 改为 `true`。
