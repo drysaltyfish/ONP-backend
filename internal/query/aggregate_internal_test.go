@@ -18,7 +18,7 @@ func TestAggregateStatementKeepsValuesParameterized(t *testing.T) {
 	stage := ulid.Make().String()
 	amount := ulid.Make().String()
 	label := ulid.Make().String()
-	cat := newCatalog([]data.Field{
+	cat := newTestCatalog([]data.Field{
 		{ID: stage, Type: fieldtype.SingleSelect},
 		{ID: amount, Type: fieldtype.Number},
 		{ID: label, Type: fieldtype.Text},
@@ -76,7 +76,7 @@ func TestAggregateCompileRefusesLookupAndFormula(t *testing.T) {
 	lookup := ulid.Make().String()
 	formula := ulid.Make().String()
 	amount := ulid.Make().String()
-	cat := newCatalog([]data.Field{
+	cat := newTestCatalog([]data.Field{
 		{ID: lookup, Type: fieldtype.Type("lookup")},
 		{ID: formula, Type: fieldtype.Type("formula")},
 		{ID: amount, Type: fieldtype.Number},
@@ -102,7 +102,7 @@ func TestAggregateCompileRefusesLookupAndFormula(t *testing.T) {
 // every row instead of widening the scope.
 func TestAggregateScopeTreatsAnUnevaluablePredicateAsNoRows(t *testing.T) {
 	stage := ulid.Make().String()
-	cat := newCatalog([]data.Field{{ID: stage, Type: fieldtype.SingleSelect}})
+	cat := newTestCatalog([]data.Field{{ID: stage, Type: fieldtype.SingleSelect}})
 	_, err := cat.scopeClause(nil, map[string]any{"field": ulid.Make().String(), "op": "eq", "value": "x"})
 	if !errors.Is(err, errPredicateUnevaluable) {
 		t.Fatalf("scope error = %v, want errPredicateUnevaluable", err)

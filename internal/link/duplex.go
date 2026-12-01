@@ -1,7 +1,6 @@
 package link
 
 import (
-	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,24 +22,20 @@ const (
 	maxDuplexMembers = fieldtype.MaxMembers
 )
 
-// RegisterDuplexFieldType registers the bidirectional relation type in reg.
-// Registering the same type twice is an error: a duplicated registration is a
-// composition bug.
+// DuplexFieldType returns the declaration of the bidirectional relation type.
 //
 // The type is multi-value (an ordered, de-duplicated array of target record
 // ids) and declares itself neither primary, unique nor comparable, so the
 // generic field-definition checks reject those flags without a special case.
-func RegisterDuplexFieldType(reg *fieldtype.Registry) error {
-	if reg == nil {
-		return errors.New("link: a field type registry is required")
-	}
-	return reg.Register(fieldtype.Registration{
+func DuplexFieldType() fieldtype.Registration {
+	return fieldtype.Registration{
 		Type:  fieldtype.DuplexLink,
 		Label: DuplexTypeLabel,
 		Kind:  fieldtype.KindLinkIDs,
 		// A duplex cell is an id array: the GIN index on the stored value serves
-		// the membership filters without a per-type expression.
-		Index:      fieldtype.IndexGIN,
+		// the membership filters without a per-type expression. Migration 0012
+		// also indexes it for grouping.
+		Index:      fieldtype.IndexSpec{Kind: fieldtype.IndexGIN, Grouped: true},
 		Comparable: false,
 		Operators: []string{
 			fieldtype.OpEq, fieldtype.OpNeq, fieldtype.OpIsEmpty, fieldtype.OpIsNotEmpty,
@@ -52,7 +47,7 @@ func RegisterDuplexFieldType(reg *fieldtype.Registry) error {
 		Default:           map[string]any{},
 		NormalizeProperty: normalizeDuplexProperty,
 		NormalizeValue:    normalizeDuplexValue,
-	})
+	}
 }
 
 // SymmetryOf returns the mirror field of a bidirectional relation field.

@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -24,14 +22,23 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// TestMain installs link in the process registry exactly like the composition
-// root does, before any service is built.
+// TestMain starts the shared database. The relation types are no longer
+// installed into a process registry here: the composition root builds the one
+// registry of the application, and the tests that need a standalone one call
+// stackRegistry.
 func TestMain(m *testing.M) {
-	if err := link.Install(); err != nil {
-		fmt.Fprintln(os.Stderr, "install link field type:", err)
-		os.Exit(1)
-	}
 	testutil.Main(m)
+}
+
+// stackRegistry is the declaration set the application is built with: the M1
+// types plus the relation types this slice declares.
+func stackRegistry(tb testing.TB) *fieldtype.Registry {
+	tb.Helper()
+	reg, err := fieldtype.New(append(fieldtype.M1Registrations(), link.Registrations()...)...)
+	if err != nil {
+		tb.Fatalf("build field type registry: %v", err)
+	}
+	return reg
 }
 
 var testIDs = idgen.Or(nil)
@@ -110,7 +117,7 @@ func newHarnessWith(t *testing.T, opts testutil.StackOptions) *harness {
 	// the counted querier, so the statement-count assertions observe the real
 	// read path instead of a rebuilt service.
 	s.Runtime.Query.SetDecorator(link.NewDecorator(link.Deps{
-		Registry: fieldtype.Default(), Targets: s.Runtime.Records, Querier: counter,
+		Registry: stackRegistry(t), Targets: s.Runtime.Records, Querier: counter,
 	}))
 	return &harness{t: t, Stack: s, seed: s.Seed(), counter: counter}
 }

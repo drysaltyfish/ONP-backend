@@ -9,12 +9,12 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
-// newRegistry registers the link type in an empty registry so the unit tests
+// newRegistry builds a registry from the link declaration so the unit tests
 // never depend on the process registry being wired.
 func newRegistry(t *testing.T) *fieldtype.Registry {
 	t.Helper()
-	reg := fieldtype.NewRegistry()
-	if err := link.RegisterFieldType(reg); err != nil {
+	reg, err := fieldtype.New(link.FieldType())
+	if err != nil {
 		t.Fatalf("register link: %v", err)
 	}
 	return reg
@@ -47,8 +47,9 @@ func TestRegisterFieldTypeDeclaresLink(t *testing.T) {
 	if registration.System || registration.ServerAssigned {
 		t.Error("link is a client-writable field")
 	}
-	if registration.Index != fieldtype.IndexBTreeText {
-		t.Errorf("index = %q, want %q", registration.Index, fieldtype.IndexBTreeText)
+	wantIndex := fieldtype.IndexSpec{Kind: fieldtype.IndexBTreeText, Grouped: true}
+	if registration.Index != wantIndex {
+		t.Errorf("index = %+v, want %+v", registration.Index, wantIndex)
 	}
 	if len(registration.Conversions) != 0 {
 		t.Errorf("link must not convert to anything, got %v", registration.Conversions)
@@ -65,8 +66,7 @@ func TestRegisterFieldTypeDeclaresLink(t *testing.T) {
 }
 
 func TestRegisterFieldTypeTwiceFails(t *testing.T) {
-	reg := newRegistry(t)
-	if err := link.RegisterFieldType(reg); err == nil {
+	if _, err := fieldtype.New(link.FieldType(), link.FieldType()); err == nil {
 		t.Fatal("a duplicate registration must be an error")
 	}
 }
@@ -149,10 +149,7 @@ func TestLinkValueNormalization(t *testing.T) {
 }
 
 func TestLinkTypeIsOutsideTheConversionWhitelist(t *testing.T) {
-	reg := fieldtype.M1()
-	if err := link.RegisterFieldType(reg); err != nil {
-		t.Fatalf("register link: %v", err)
-	}
+	reg := stackRegistry(t)
 	for _, source := range reg.Types() {
 		if source == fieldtype.Link {
 			continue

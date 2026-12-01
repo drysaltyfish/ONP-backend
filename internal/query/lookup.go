@@ -142,8 +142,7 @@ func (s *Service) resolveLookupTarget(ctx context.Context, cat *catalog, field d
 
 // predicateClause compiles the row predicate of one resolved read scope.
 func (s *Service) predicateClause(scope records.ReadScope) (clause, error) {
-	cat := newCatalog(scope.Fields)
-	cat.registry = s.registry
+	cat := newCatalog(scope.Fields, s.registry)
 	return cat.compileFilter(scope.Desc.RowPredicate, compileOptions{})
 }
 
