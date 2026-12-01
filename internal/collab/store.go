@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -37,11 +37,12 @@ func (st *store) tenantStatus(ctx context.Context, tenantID string) (string, err
 		return "", nil
 	}
 	var status string
-	if err := st.pool.QueryRow(ctx, "SELECT status FROM tenants WHERE id=$1", tenantID).Scan(&status); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "missing", nil
-		}
-		return "", errs.Internal(err)
+	scanErr := st.pool.QueryRow(ctx, "SELECT status FROM tenants WHERE id=$1", tenantID).Scan(&status)
+	if errors.Is(scanErr, pgx.ErrNoRows) {
+		return "missing", nil
+	}
+	if _, err := db.One("tenant", status, scanErr); err != nil {
+		return "", err
 	}
 	return status, nil
 }
@@ -59,11 +60,11 @@ func (st *store) lookupClientOp(ctx context.Context, tableID, actorID, opID stri
 			"FROM operations WHERE table_id=$1 AND actor_id=$2 AND client_op_id=$3",
 		tableID, actorID, opID)
 	op, err := scanStoredOp(row)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return storedOp{}, false, nil
-		}
-		return storedOp{}, false, errs.Internal(err)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storedOp{}, false, nil
+	}
+	if _, err := db.One("operation", op, err); err != nil {
+		return storedOp{}, false, err
 	}
 	return op, true, nil
 }
@@ -78,20 +79,18 @@ func (st *store) opsSince(ctx context.Context, tableID string, sinceSeq int64, l
 			"before_value, after_value, COALESCE(client_op_id,''), created_at "+
 			"FROM operations WHERE table_id=$1 AND seq>$2 ORDER BY seq LIMIT $3",
 		tableID, sinceSeq, limit)
-	if err != nil {
-		return nil, errs.Internal(err)
+	if _, err := db.One("operation", storedOp{}, err); err != nil {
+		return nil, err
 	}
 	defer rows.Close()
-	out := make([]storedOp, 0, limit)
-	for rows.Next() {
-		op, err := scanStoredOp(rows)
-		if err != nil {
-			return nil, errs.Internal(err)
-		}
-		out = append(out, op)
+	out, err := db.Collect(rows, func(row pgx.Rows) (storedOp, error) {
+		return scanStoredOp(row)
+	})
+	if _, err := db.One("operation", out, err); err != nil {
+		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, errs.Internal(err)
+	if out == nil {
+		out = make([]storedOp, 0)
 	}
 	return out, nil
 }
@@ -103,10 +102,11 @@ func (st *store) oldestRetainedSeq(ctx context.Context, tableID string, cutoff t
 		return 0, nil
 	}
 	var oldest *int64
-	if err := st.pool.QueryRow(ctx,
+	scanErr := st.pool.QueryRow(ctx,
 		"SELECT min(seq) FROM operations WHERE table_id=$1 AND created_at >= $2",
-		tableID, cutoff).Scan(&oldest); err != nil {
-		return 0, errs.Internal(err)
+		tableID, cutoff).Scan(&oldest)
+	if _, err := db.One("operation", oldest, scanErr); err != nil {
+		return 0, err
 	}
 	if oldest == nil {
 		return 0, nil
