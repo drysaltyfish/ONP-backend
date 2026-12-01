@@ -319,7 +319,7 @@ func TestSequenceIsContiguousAcrossManyWrites(t *testing.T) {
 	}
 	collect := func(c *client) []int64 {
 		seqs := make([]int64, 0, writes)
-		deadline := time.Now().Add(20 * time.Second)
+		deadline := time.Now().Add(wait)
 		for len(seqs) < writes {
 			if time.Now().After(deadline) {
 				t.Fatalf("timed out after %d frames: %v", len(seqs), seqs)
@@ -370,7 +370,7 @@ func TestFiftyConnectionsKeepOneSequence(t *testing.T) {
 	// Every connection observes the same, hole-free sequence.
 	for _, c := range clients {
 		seen := make([]int64, 0, connections)
-		deadline := time.Now().Add(30 * time.Second)
+		deadline := time.Now().Add(wait)
 		for len(seen) < connections {
 			if time.Now().After(deadline) {
 				t.Fatalf("connection saw %d of %d frames", len(seen), connections)
