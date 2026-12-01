@@ -63,7 +63,7 @@ func TestDefaultPublisherIsNoop(t *testing.T) {
 	// A service with an explicit no-op publisher discards the events but still
 	// marks the operations broadcast, so the pending backlog stays meaningful.
 	// seam: records 变体实例：Nop publisher 验证事件丢弃但操作仍标记广播
-	nop, err := records.New(records.Deps{
+	nop, err := newRecordsService(records.Deps{
 		Pool: h.pool, Audit: h.audit, Alert: h.audit,
 		Policy: h.policy, Config: h.config, Tables: h.data,
 		Registry:  h.data.Registry(),
