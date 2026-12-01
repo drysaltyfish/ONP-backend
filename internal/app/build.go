@@ -253,6 +253,10 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
 		Limits: cfgSvc.Limits(), Dir: d.ArtifactDir,
 	})
+	// The table-level history restore runs on the job framework: the record
+	// slice queues the job and the handler below executes it (ticket 08).
+	recordsSvc.SetJobs(jobsSvc)
+	registerRestoreJob(jobsSvc, recordsSvc)
 
 	bus := events.NewBus(pool, log)
 	bus.Subscribe(identity.EventAuthChanged, ident.OnEvent)
