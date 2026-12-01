@@ -131,7 +131,7 @@ func (h *MirrorHooks) PurgeRelations(ctx context.Context, tx pgx.Tx, tableIDs []
 // are unique per table and case-insensitive, so the check is too.
 func mirrorFieldName(ctx context.Context, q db.Querier, tableID, base string) (string, error) {
 	rows, err := q.Query(ctx, "SELECT lower(name) FROM fields WHERE table_id=$1 AND deleted_at IS NULL", tableID)
-	if _, err := db.One("field", []string{}, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return "", err
 	}
 	defer rows.Close()
@@ -140,7 +140,7 @@ func mirrorFieldName(ctx context.Context, q db.Querier, tableID, base string) (s
 		err := r.Scan(&name)
 		return name, err
 	})
-	if _, err := db.One("field", taken, err); err != nil {
+	if err := db.Classify(err); err != nil {
 		return "", err
 	}
 	known := make(map[string]struct{}, len(taken))
