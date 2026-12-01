@@ -33,9 +33,9 @@ func (s *Service) CreateTenant(ctx context.Context, actor Actor, req CreateTenan
 	if err := ValidatePassword(req.AdminPassword); err != nil {
 		return Tenant{}, err
 	}
-	hash, err := s.hasher.Hash(req.AdminPassword)
+	hash, err := s.hashPassword(req.AdminPassword)
 	if err != nil {
-		return Tenant{}, errs.Internal(err)
+		return Tenant{}, err
 	}
 	now := s.clock.Now()
 	tenant := Tenant{
