@@ -134,6 +134,12 @@ func CursorUnsupported(param string) *errs.Error {
 
 // resolveLimit is the single page-size resolver behind Offset and Keyset:
 // protocol cap, default size, tenant override that may only lower the cap.
+//
+// The default page size is a server value, not a request: it converges to the
+// effective cap (min of DefaultSize and the cap) instead of being judged
+// against it. A tenant that lowers limit.page_size must keep every list request
+// without ?limit working; only a limit the request carries can exceed the cap,
+// and that stays a 422.
 func resolveLimit(q url.Values, provider LimitProvider, tenantID string) (int, error) {
 	effective := ProtocolMax
 	if provider != nil {
@@ -142,15 +148,18 @@ func resolveLimit(q url.Values, provider LimitProvider, tenantID string) (int, e
 		}
 	}
 	limit := DefaultSize
+	if limit > effective {
+		limit = effective
+	}
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
 			return 0, limitError("limit must be a positive integer")
 		}
+		if n > effective {
+			return 0, PageSizeExceeded(n, effective)
+		}
 		limit = n
-	}
-	if limit > effective {
-		return 0, PageSizeExceeded(limit, effective)
 	}
 	return limit, nil
 }
