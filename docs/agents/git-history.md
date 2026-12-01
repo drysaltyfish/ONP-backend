@@ -49,6 +49,19 @@ diff <(git log --no-merges pre-flatten/<date> --format='%an|%ad|%s' | sort) \
      <(git log --no-merges HEAD --format='%an|%ad|%s' | sort)
 ```
 
+## milestone 收尾清单（强制执行）
+
+milestone 的最后一个 feature 合入后，按顺序执行；任何一步失败都不得宣布 milestone 完成：
+
+1. 所有工单合入、CI 绿、`.scratch/<feature>/` 已清理、稳定约定已沉淀。
+2. `make milestone-check` 全绿（OpenAPI 校验 + harness ratchet + 机械约定门禁 + 历史列数 + vet）。
+3. 备份：`git tag -a pre-flatten/<date> <tip>`、`git branch history/pre-flatten <tip>`。
+4. 在镜像 clone 演练后运行 `scripts/flatten-history.sh`；确认 tree 一致、提交身份集合无差异、列数 ≤3。
+5. 把被消除的 merge 与被重新锚定的提交写入 `docs/retro/<date>-<milestone>.md`。
+6. 移动里程碑分支与集成分支引用，保留 backup tag/branch；推送需团队确认。
+
+`make history` 只做列数检查，可随时运行；`make milestone-check` 是收尾闸门。
+
 ## 触发点
 
 - milestone 最后一个工单合入后；
