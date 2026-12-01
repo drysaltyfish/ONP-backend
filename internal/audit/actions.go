@@ -172,6 +172,13 @@ func DefaultRegistry() *Registry {
 		ActionSpec{Name: "view.create", ResourceType: "view", Fields: []string{"table_id", "name", "type"}},
 		ActionSpec{Name: "view.update", ResourceType: "view", Fields: []string{"table_id", "name"}},
 		ActionSpec{Name: "view.delete", ResourceType: "view", Fields: []string{"table_id", "name"}},
+		// M2 ticket 07 appends the comment actions here; the merge into
+		// m2-integration re-sorts the registry as a whole. The body itself is
+		// never summarized: "body" is a sensitive key and the summary keeps only
+		// the identifiers of the discussion.
+		ActionSpec{Name: "comment.create", ResourceType: "comment", Fields: []string{"table_id", "record_id", "parent_id", "field_id"}},
+		ActionSpec{Name: "comment.update", ResourceType: "comment", Fields: []string{"table_id", "record_id", "resolved", "body_changed"}},
+		ActionSpec{Name: "comment.delete", ResourceType: "comment", Fields: []string{"table_id", "record_id"}},
 		// The job framework writes its events from background workers and the
 		// maintenance sweep, which have no request context, so every job action
 		// accepts a tenantless event.

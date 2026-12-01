@@ -207,7 +207,9 @@ def main():
     else:
         print('ok   errs-internal-budget (errs.Internal(err): %d <= %d)' % (len(internal_errors), budgets))
     total_internal = hits(prod, r'errs\.Internal\(')
-    print('info errs-internal-total (%d occurrences; ratchet at 30)' % len(total_internal))
+    # Informational only: the enforced budget above is the ratchet. The total
+    # moves with every slice that adds a filesystem/codec/port classification.
+    print('info errs-internal-total (%d occurrences; not enforced)' % len(total_internal))
 
     if FAILURES:
         print('FAILED %d convention check(s)' % len(FAILURES))

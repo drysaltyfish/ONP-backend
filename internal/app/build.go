@@ -10,6 +10,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/audit"
 	"github.com/bitnp/onp-backend/internal/collab"
+	"github.com/bitnp/onp-backend/internal/comments"
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
@@ -68,14 +69,15 @@ type Deps struct {
 // Runtime is the assembled service graph. Build only wires services; starting
 // their background loops and mounting routes is the caller's job.
 type Runtime struct {
-	Audit   *audit.Service
-	Config  *configsvc.Service
-	Policy  *policy.Service
-	Data    *data.Service
-	Records *records.Service
-	Query   *query.Service
-	Views   *views.Service
-	Collab  *collab.Service
+	Audit    *audit.Service
+	Config   *configsvc.Service
+	Policy   *policy.Service
+	Data     *data.Service
+	Records  *records.Service
+	Query    *query.Service
+	Views    *views.Service
+	Comments *comments.Service
+	Collab   *collab.Service
 	// Jobs is the asynchronous task framework (import, export, restore,
 	// reindex). Its worker pool is started by the composition root.
 	Jobs *jobs.Service
@@ -167,6 +169,12 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	recordsSvc.SetFieldValidator(link.NewValueValidator(link.Deps{
 		Registry: fieldtype.Default(), Targets: recordsSvc,
 	}))
+	// Comments reuse the record read seam for visibility and the table action
+	// family for authorization; they never write records.
+	commentsSvc := comments.New(comments.Deps{
+		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
+		Policy: policySvc, Records: recordsSvc,
+	})
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfgSvc.Limits(), Records: recordsSvc, CursorSecret: d.CursorSecret,
 		// Link cells are returned as {id,label,dangling} on every read path.
@@ -238,6 +246,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 		Records:       recordsSvc,
 		Query:         querySvc,
 		Views:         viewsSvc,
+		Comments:      commentsSvc,
 		Collab:        collabSvc,
 		Jobs:          jobsSvc,
 		Identity:      ident,
@@ -269,6 +278,7 @@ func (r *Runtime) Routes() httpx.Routes {
 		r.Records.Routes,
 		r.Query.Routes,
 		r.Views.Routes,
+		r.Comments.Routes,
 		r.Collab.Routes,
 		r.Config.Routes,
 		r.Audit.Routes,

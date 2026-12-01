@@ -33,7 +33,7 @@ func equalStrings(a, b []string) bool {
 func TestActionRegistry(t *testing.T) {
 	want := map[policy.ResourceType][]string{
 		policy.ResourceApp:    {"manage", "read"},
-		policy.ResourceTable:  {"create", "delete", "manage", "read", "update"},
+		policy.ResourceTable:  {"comment:create", "comment:manage", "create", "delete", "manage", "read", "update"},
 		policy.ResourceView:   {"manage", "read"},
 		policy.ResourceRecord: {"create", "delete", "read", "update"},
 		policy.ResourceRole:   {"manage"},
@@ -56,6 +56,11 @@ func TestActionRegistry(t *testing.T) {
 		{policy.ResourceRecord, policy.ActionManage, true},
 		{policy.ResourceRecord, policy.ActionUpdate, true},
 		{policy.ResourceRole, policy.ActionRead, false},
+		// Comments are a table action family, not a resource family of their
+		// own: a record never declares comment:create.
+		{policy.ResourceTable, policy.ActionCommentCreate, true},
+		{policy.ResourceTable, policy.ActionCommentManage, true},
+		{policy.ResourceRecord, policy.ActionCommentCreate, false},
 	} {
 		if got := policy.IsRegistered(tc.rt, tc.a); got != tc.accept {
 			t.Fatalf("IsRegistered(%s, %s) = %v, want %v", tc.rt, tc.a, got, tc.accept)
@@ -83,27 +88,27 @@ func TestSystemRoleDefinitions(t *testing.T) {
 	}{
 		{"owner", policy.SystemRolePermissions(policy.SystemOwner), map[string][]string{
 			"app":    {"manage", "read"},
-			"table":  {"create", "delete", "manage", "read", "update"},
+			"table":  {"comment:create", "comment:manage", "create", "delete", "manage", "read", "update"},
 			"view":   {"manage", "read"},
 			"record": {"create", "delete", "read", "update"},
 			"role":   {"manage"},
 		}},
 		{"admin", policy.SystemRolePermissions(policy.SystemAdmin), map[string][]string{
 			"app":    {"read"},
-			"table":  {"create", "delete", "manage", "read", "update"},
+			"table":  {"comment:create", "comment:manage", "create", "delete", "manage", "read", "update"},
 			"view":   {"manage", "read"},
 			"record": {"create", "delete", "read", "update"},
 			"role":   {"manage"},
 		}},
 		{"editor", policy.SystemRolePermissions(policy.SystemEditor), map[string][]string{
 			"app":    {"read"},
-			"table":  {"create", "read", "update"},
+			"table":  {"comment:create", "comment:manage", "create", "read", "update"},
 			"view":   {"manage", "read"},
 			"record": {"create", "read", "update"},
 		}},
 		{"reader", policy.SystemRolePermissions(policy.SystemReader), map[string][]string{
 			"app":    {"read"},
-			"table":  {"read"},
+			"table":  {"comment:create", "read"},
 			"view":   {"read"},
 			"record": {"read"},
 		}},
@@ -162,4 +167,58 @@ func TestValidatePermissions(t *testing.T) {
 			t.Fatalf("%s: got %v, want validation.invalid", tc.name, err)
 		}
 	}
+}
+
+// Comments are a table action family: comment:create and comment:manage are
+// declared on the table resource, manage implies both, and a custom role may
+// name them explicitly. Comment is not a binding resource type, so there is no
+// separate family to declare them on.
+func TestCommentActionsAreTableActions(t *testing.T) {
+	if got := policy.PermTableCommentCreate.String(); got != "table:comment:create" {
+		t.Fatalf("comment create permission = %q", got)
+	}
+	if got := policy.PermTableCommentManage.String(); got != "table:comment:manage" {
+		t.Fatalf("comment manage permission = %q", got)
+	}
+
+	implied := actionNames(policy.ImpliedActions(policy.ResourceTable,
+		[]policy.Action{policy.ActionManage}))
+	if !containsName(implied, "comment:create") || !containsName(implied, "comment:manage") {
+		t.Fatalf("manage does not imply the comment actions: %v", implied)
+	}
+	// manage on another family never reaches the table comment actions.
+	viewImplied := actionNames(policy.ImpliedActions(policy.ResourceView,
+		[]policy.Action{policy.ActionManage}))
+	if containsName(viewImplied, "comment:create") || containsName(viewImplied, "comment:manage") {
+		t.Fatalf("view manage leaks the table comment actions: %v", viewImplied)
+	}
+
+	parsed, err := policy.ParsePermissions(map[string][]string{
+		"table": {"read", "comment:create", "comment:manage"},
+	})
+	if err != nil {
+		t.Fatalf("comment actions are not declarable: %v", err)
+	}
+	if got := actionNames(parsed[policy.ResourceTable]); !equalStrings(got,
+		[]string{"comment:create", "comment:manage", "read"}) {
+		t.Fatalf("parsed table actions = %v", got)
+	}
+	// A role that names only comment:create cannot manage comments.
+	createOnly, err := policy.ParsePermissions(map[string][]string{"table": {"comment:create"}})
+	if err != nil {
+		t.Fatalf("comment:create alone is not declarable: %v", err)
+	}
+	if containsName(actionNames(createOnly[policy.ResourceTable]), "comment:manage") {
+		t.Fatalf("comment:create implies comment:manage: %v", createOnly)
+	}
+}
+
+// containsName reports whether names holds want.
+func containsName(names []string, want string) bool {
+	for _, name := range names {
+		if name == want {
+			return true
+		}
+	}
+	return false
 }
