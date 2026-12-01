@@ -48,6 +48,10 @@ type Deps struct {
 	// same deployment key the query slice uses; a nil key still signs and
 	// verifies, so a single-slice composition keeps working.
 	CursorSecret []byte
+	// PageLimits resolves the tenant page cap of the audit and alert lists.
+	// Nil keeps the protocol maximum, which is what a composition without the
+	// configuration service gets.
+	PageLimits pagination.LimitProvider
 }
 
 // Service implements ports.AuditSink and ports.AlertSink.
@@ -61,6 +65,7 @@ type Service struct {
 	purgeBatch     int
 	exportMaxRows  int
 	exportMaxBytes int64
+	pageLimits     pagination.LimitProvider
 	codec          pagination.Codec
 
 	queue      chan alertItem
@@ -99,6 +104,7 @@ func New(d Deps) *Service {
 		purgeBatch:     d.PurgeBatch,
 		exportMaxRows:  d.ExportMaxRows,
 		exportMaxBytes: d.ExportMaxBytes,
+		pageLimits:     d.PageLimits,
 		queue:          make(chan alertItem, queueSize),
 		alertBatch:     batch,
 		codec:          pagination.NewCodec(d.CursorSecret),

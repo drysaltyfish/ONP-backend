@@ -10,6 +10,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/platform/clock"
 	"github.com/bitnp/onp-backend/internal/platform/events"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
+	"github.com/bitnp/onp-backend/internal/platform/pagination"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/platform/server"
@@ -47,6 +48,9 @@ type Deps struct {
 	// Limits maps tenant limit overrides onto the configuration slice. Nil
 	// keeps the pre-configuration placeholder error.
 	Limits LimitsWriter
+	// PageLimits resolves the tenant page cap of the list endpoints. Nil keeps
+	// the protocol maximum, which is what a single-slice composition gets.
+	PageLimits pagination.LimitProvider
 }
 
 // LimitsWriter applies tenant limit overrides through the config slice.
@@ -75,6 +79,7 @@ type Service struct {
 	apps       AppLister
 	groupGuard func(ctx context.Context, tenantID, groupID string) error
 	limits     LimitsWriter
+	pageLimits pagination.LimitProvider
 }
 
 // New builds the service.
@@ -113,6 +118,7 @@ func New(d Deps) *Service {
 		auth:       &Authenticator{signer: d.Signer, store: store, pool: d.Pool, cache: cache, clock: clk},
 		groupGuard: d.GroupGuard,
 		limits:     d.Limits,
+		pageLimits: d.PageLimits,
 	}
 }
 
