@@ -2,8 +2,10 @@ package query_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -174,5 +176,86 @@ func TestRecordQuery100kP95(t *testing.T) {
 		if p95 > 200*time.Millisecond {
 			t.Fatalf("%s p95 = %s, want at most 200ms", shape.name, p95)
 		}
+	}
+}
+
+// aggregateRequest is the two dimension aggregate of the performance target:
+// the select stage and the date, a row count and the sum of the number field.
+func (f perfFixture) aggregateRequest() query.AggregateRequest {
+	return query.AggregateRequest{
+		GroupBy: []string{f.choice, f.date},
+		Metrics: []query.Metric{{Fn: "count"}, {Field: f.number, Fn: "sum"}},
+	}
+}
+
+// aggregateBuckets is the number of buckets the seeded table has: two stages
+// times the 365 days the seed spreads over.
+const aggregateBuckets = 2 * 365
+
+// BenchmarkAggregate100k measures the two dimension aggregate over 100k rows.
+func BenchmarkAggregate100k(b *testing.B) {
+	fx := seedPerfTable(b)
+	req := fx.aggregateRequest()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, err := fx.service.Aggregate(fx.ctx, fx.table, req)
+		if err != nil || len(res.Buckets) != aggregateBuckets || res.Truncated {
+			b.Fatalf("aggregate = %d buckets, truncated %v, err %v", len(res.Buckets), res.Truncated, err)
+		}
+	}
+}
+
+// TestAggregate100kP95 keeps the performance target of ticket 03 measured: the
+// two dimension aggregate over 100k rows must stay under 400 ms at p95. The
+// benchmark above reports the same path under -bench.
+func TestAggregate100kP95(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the 100k row performance check needs the full suite")
+	}
+	fx := seedPerfTable(t)
+	req := fx.aggregateRequest()
+	// The seed writes (i % 1000) as the number over 100k rows, so every residue
+	// appears 100 times: the buckets must add up to 100 * sum(0..999) and to the
+	// row count, which is the hand tally the performance run is checked against.
+	res, err := fx.service.Aggregate(fx.ctx, fx.table, req)
+	if err != nil {
+		t.Fatalf("aggregate: %v", err)
+	}
+	totalCount := 0
+	totalSum := 0.0
+	for _, bucket := range res.Buckets {
+		value, ok := bucket.Metrics["count"].(int64)
+		if !ok {
+			t.Fatalf("count = %v, want an integer", bucket.Metrics["count"])
+		}
+		totalCount += int(value)
+		raw, ok := bucket.Metrics["sum:"+fx.number].(json.Number)
+		if !ok {
+			t.Fatalf("sum = %v, want a decimal number", bucket.Metrics["sum:"+fx.number])
+		}
+		parsed, err := strconv.ParseFloat(raw.String(), 64)
+		if err != nil {
+			t.Fatalf("sum %q: %v", raw.String(), err)
+		}
+		totalSum += parsed
+	}
+	if totalCount != benchRows || totalSum != 100*499500 {
+		t.Fatalf("buckets add up to %d rows and %v, want %d and %d", totalCount, totalSum, benchRows, 100*499500)
+	}
+	const iterations = 20
+	durations := make([]time.Duration, 0, iterations)
+	for i := 0; i < iterations; i++ {
+		start := time.Now()
+		res, err := fx.service.Aggregate(fx.ctx, fx.table, req)
+		if err != nil || len(res.Buckets) != aggregateBuckets {
+			t.Fatalf("aggregate = %d buckets, err %v", len(res.Buckets), err)
+		}
+		durations = append(durations, time.Since(start))
+	}
+	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+	p95 := durations[(len(durations)*95)/100]
+	t.Logf("aggregate 2dim p95 = %s (median %s)", p95, durations[len(durations)/2])
+	if p95 > 400*time.Millisecond {
+		t.Fatalf("aggregate p95 = %s, want at most 400ms", p95)
 	}
 }
