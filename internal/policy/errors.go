@@ -2,6 +2,7 @@ package policy
 
 import (
 	"net/http"
+	"sort"
 
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 )
@@ -68,6 +69,23 @@ func errPermissionScope() *errs.Error {
 		errs.FieldError("resource_type", "scoped roles must be bound to a table"),
 	}}
 	return e
+}
+
+// FieldForbidden is the single origin of the field-level rejection: the caller
+// may not read or write the named fields. The code is fixed by the
+// specification; every slice asks policy for the envelope and passes only data.
+func FieldForbidden(fields []string) *errs.Error {
+	ids := append([]string(nil), fields...)
+	sort.Strings(ids)
+	e := errs.Forbidden(CodeFieldForbidden, "the caller may not access these fields")
+	e.Details = map[string]any{"fields": ids}
+	return e
+}
+
+// RowForbidden is the single origin of the row-level rejection: the record is
+// outside the caller's writable row scope.
+func RowForbidden() *errs.Error {
+	return errs.Forbidden(CodeRowForbidden, "the record is outside the writable row scope")
 }
 
 // ErrorFor converts a denied decision into the envelope error. Allowed

@@ -9,6 +9,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/policy"
 )
 
 // Mode is what a caller of the record write path chooses. The four record
@@ -264,7 +265,7 @@ func (sess *writeSession) apply(ctx context.Context, req writeRequest) (writeRes
 		sess.injectSystemValues(merged, autoNumber)
 	}
 	if !sess.matchesRow(merged) {
-		return out, errRowForbidden()
+		return out, policy.RowForbidden()
 	}
 
 	// 8. The unique values. A preview reads them, a write replaces them.
@@ -431,7 +432,7 @@ func (sess *writeSession) checkCellField(fieldID string) error {
 		return errReadOnlyField([]string{fieldID})
 	}
 	if _, ok := sess.writable[fieldID]; !ok {
-		return errFieldForbidden([]string{fieldID})
+		return policy.FieldForbidden([]string{fieldID})
 	}
 	return nil
 }
@@ -506,7 +507,7 @@ func (sess *writeSession) deleteOne(ctx context.Context, recordID string, expect
 		return Record{}, false, errVersionConflict(*expected, record.Version, recordSummary(record))
 	}
 	if !sess.matchesRow(record.Data) {
-		return Record{}, false, errRowForbidden()
+		return Record{}, false, policy.RowForbidden()
 	}
 	oldVersion := record.Version
 	record.Version = oldVersion + 1
@@ -553,7 +554,7 @@ func (sess *writeSession) restoreOne(ctx context.Context, recordID string) (Reco
 		return Record{}, false, errs.NotFound("record")
 	}
 	if !sess.matchesRow(record.Data) {
-		return Record{}, false, errRowForbidden()
+		return Record{}, false, policy.RowForbidden()
 	}
 	if err := sess.restoreUnique(ctx, record); err != nil {
 		return Record{}, false, err
@@ -593,7 +594,7 @@ func (sess *writeSession) normalize(ctx context.Context, writes map[string]any) 
 		return nil, errReadOnlyField(sortedCopy(out.ReadOnly))
 	}
 	if len(out.Forbidden) > 0 {
-		return nil, errFieldForbidden(sortedCopy(out.Forbidden))
+		return nil, policy.FieldForbidden(sortedCopy(out.Forbidden))
 	}
 	if len(out.Diagnostics) > 0 {
 		return nil, errValidation("record is invalid", out.Diagnostics)

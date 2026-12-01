@@ -51,9 +51,9 @@ func (s *Service) ValidateWrite(ctx context.Context, tableID string, in RecordWr
 		result.Errors[len(result.Errors)-1]["details"] = map[string]any{"fields": ids}
 	}
 	if len(normalized.Forbidden) > 0 {
-		ids := sortedCopy(normalized.Forbidden)
-		add("field.forbidden", "the caller may not write these fields", nil)
-		result.Errors[len(result.Errors)-1]["details"] = map[string]any{"fields": ids}
+		forbidden := policy.FieldForbidden(sortedCopy(normalized.Forbidden))
+		add(forbidden.Code, forbidden.Message, nil)
+		result.Errors[len(result.Errors)-1]["details"] = forbidden.Details
 	}
 	if len(normalized.Diagnostics) > 0 {
 		add("validation.invalid", "record is invalid", normalized.Diagnostics)
@@ -84,7 +84,8 @@ func (s *Service) ValidateWrite(ctx context.Context, tableID string, in RecordWr
 	}
 	if len(normalized.Diagnostics) == 0 && len(normalized.ReadOnly) == 0 && len(normalized.Forbidden) == 0 {
 		if !matchesPredicate(s.registry, set.byID, cellData, desc.RowPredicate) {
-			add("perm.row_forbidden", "the record is outside the writable row scope", nil)
+			rowForbidden := policy.RowForbidden()
+			add(rowForbidden.Code, rowForbidden.Message, nil)
 		}
 		for fieldID, value := range normalized.Values {
 			field, known := set.byID[fieldID]

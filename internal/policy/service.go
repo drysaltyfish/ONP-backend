@@ -123,15 +123,6 @@ func (s *Service) Describe(ctx context.Context, sub Subject, res Resource, field
 	return DescribeGrants(grants, sub, res, fields), nil
 }
 
-// CheckField answers the field-level question for one field.
-func (s *Service) CheckField(ctx context.Context, sub Subject, res Resource, fieldID string, mode FieldMode) (Decision, error) {
-	grants, err := s.grantsFor(ctx, sub, res)
-	if err != nil {
-		return Decision{}, err
-	}
-	return CheckField(grants, sub, res, fieldID, mode), nil
-}
-
 // grantsFor loads (or caches) the grants of one subject on one resource.
 func (s *Service) grantsFor(ctx context.Context, sub Subject, res Resource) ([]Grant, error) {
 	if sub.UserID == "" {

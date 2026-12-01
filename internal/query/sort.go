@@ -6,6 +6,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
+	"github.com/bitnp/onp-backend/internal/policy"
 )
 
 // SortKey is one requested sort key of the query body.
@@ -85,7 +86,7 @@ func (c *catalog) compileSort(keys []SortKey) (sortSpec, error) {
 		}
 		field, known := c.byID[key.Field]
 		if !known || !c.isReadable(key.Field) {
-			return sortSpec{}, errFieldForbidden([]string{key.Field})
+			return sortSpec{}, policy.FieldForbidden([]string{key.Field})
 		}
 		if !sortableField(field) {
 			return sortSpec{}, errSortNotSupported(field.ID)
