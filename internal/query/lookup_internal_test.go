@@ -42,7 +42,6 @@ func lookupFixtureCatalog(targetType fieldtype.Type) *catalog {
 var (
 	lookupTestField  = fid(21)
 	lookupRelation   = fid(20)
-	lookupTestTarget = fid(91)
 	lookupTestTable  = fid(80)
 	lookupTestTenant = fid(81)
 )
