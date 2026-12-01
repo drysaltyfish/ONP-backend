@@ -153,6 +153,12 @@ func (sess *writeSession) applyCell(ctx context.Context, req ApplyCellRequest, m
 	if err := updateRecordRow(ctx, sess.tx, record); err != nil {
 		return ApplyCellResult{}, err
 	}
+	// The collaboration channel is not a second write path: the rendered text a
+	// CRDT merge writes into records.data reaches the search index here, and the
+	// index never reads text_crdt (spec D5.5).
+	if err := sess.maintainSearchIndex(ctx, record); err != nil {
+		return ApplyCellResult{}, err
+	}
 	overwritten := mode == CellLWW && req.BaseVersion != oldVersion &&
 		!valuesEqual(sess.s.registry, field, previous, value)
 	sess.addOp(Operation{
