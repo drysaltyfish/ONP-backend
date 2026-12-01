@@ -8,6 +8,7 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/jackc/pgx/v5"
 )
@@ -54,8 +55,8 @@ func (v *FieldValidator) ValidateField(ctx context.Context, tx pgx.Tx, table dat
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errTargetProperty("target table does not exist in this application")
 	}
-	if err != nil {
-		return errs.Internal(err)
+	if _, err := db.One("table", tableDeleted, err); err != nil {
+		return err
 	}
 	if tableDeleted != nil {
 		return errTargetProperty("target table is deleted")

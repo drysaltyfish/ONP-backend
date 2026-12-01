@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/jackc/pgx/v5"
 )
@@ -60,11 +61,9 @@ func (s *Service) Snapshot(ctx context.Context, tx pgx.Tx, table data.Table) (in
 
 func tableSeqInTx(ctx context.Context, tx pgx.Tx, tenantID, tableID string) (int64, error) {
 	var seq int64
-	if err := tx.QueryRow(ctx, "SELECT seq FROM tables WHERE id=$1 AND tenant_id=$2", tableID, tenantID).Scan(&seq); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, errs.NotFound("table")
-		}
-		return 0, errs.Internal(err)
+	scanErr := tx.QueryRow(ctx, "SELECT seq FROM tables WHERE id=$1 AND tenant_id=$2", tableID, tenantID).Scan(&seq)
+	if _, err := db.One("table", seq, scanErr); err != nil {
+		return 0, err
 	}
 	return seq, nil
 }
