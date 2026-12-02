@@ -39,6 +39,10 @@ import (
 // count suggests or for a hand-picked -p:
 //
 //	ONP_COLLAB_WAIT_TIMEOUT=2m go test ./internal/collab -count=1
+//
+// collabWaitFloor is the smallest frame budget any machine gets.
+const collabWaitFloor = 2 * time.Minute
+
 func waitBudget(base time.Duration) time.Duration {
 	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
 		parsed, err := time.ParseDuration(raw)
@@ -51,7 +55,13 @@ func waitBudget(base time.Duration) time.Duration {
 	if concurrency < 1 {
 		concurrency = 1
 	}
-	return base * time.Duration(concurrency)
+	// A CI runner has two cores, so scaling by GOMAXPROCS alone gives 20s there:
+	// slower disks, slower embedded-postgres start and -race all land inside the
+	// same window. Floor the budget instead of scaling it down.
+	if d := base * time.Duration(concurrency); d > collabWaitFloor {
+		return d
+	}
+	return collabWaitFloor
 }
 
 // wait is the budget of one frame, or of one write that becomes observable.
