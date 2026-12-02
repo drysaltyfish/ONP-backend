@@ -34,7 +34,7 @@ vet:
 # 版本由 CI 钉住（golangci-lint v1.64.8，spec D13）。本地装同一版本再跑，
 # 否则规则集可能不同。迁 v2 需要整体重写 .golangci.yml，另开票。
 lint:
-	golangci-lint run --timeout=5m
+	golangci-lint run --timeout=10m
 
 # 测试门禁：本地与 CI 共用同一条命令行。CI 的 Test 步骤直接执行 make test-race，
 # 不再复制一份 go test 参数（两处参数曾经漂移：本地默认 -p、CI 是 -p 1）。
