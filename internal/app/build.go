@@ -295,10 +295,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	viewsSvc := views.New(views.Deps{
+	viewsSvc, err := views.New(views.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
 		Policy: policySvc, Config: cfgSvc, Records: querySvc, Registry: registry,
 	})
+	if err != nil {
+		return nil, err
+	}
 	// The data-model hooks are a struct of function fields: every slice fills its
 	// own member and the finished set is installed exactly once. A partial
 	// install would be a schema change that silently skips the slices which

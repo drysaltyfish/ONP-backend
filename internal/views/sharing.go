@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -231,9 +230,6 @@ func (s *Service) RevokeShareToken(ctx context.Context, viewID, tokenID string) 
 // needs view:read and the record pipeline still applies the row predicate and
 // the field trimming of the caller (D2.7/D8.3).
 func (s *Service) RecordsByToken(ctx context.Context, token string, form pagination.Form) (Page, error) {
-	if s.records == nil {
-		return Page{}, errs.Internal(errors.New("views: the record read pipeline is not configured"))
-	}
 	sub, err := s.subject(ctx)
 	if err != nil {
 		return Page{}, err

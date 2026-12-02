@@ -80,7 +80,22 @@ type Service struct {
 }
 
 // New builds the service with production defaults for anything omitted.
-func New(d Deps) *Service {
+//
+// The three seams the request path dereferences without a fallback are
+// required: the policy service, the record read pipeline and the field type
+// registry. All three are constructor input and none closes a dependency
+// cycle, so a missing one fails here, while the graph is assembled, instead of
+// becoming a request-time 500 (ticket 39).
+func New(d Deps) (*Service, error) {
+	if d.Policy == nil {
+		return nil, errors.New("views: the policy service is required")
+	}
+	if d.Records == nil {
+		return nil, errors.New("views: the record read pipeline is required")
+	}
+	if d.Registry == nil {
+		return nil, errors.New("views: a field type registry is required")
+	}
 	clk := clock.Or(d.Clock)
 	ids := idgen.Or(d.IDs)
 	log := d.Log
@@ -91,8 +106,8 @@ func New(d Deps) *Service {
 	return &Service{
 		pool: d.Pool, log: log, clock: clk, ids: ids, auditor: auditor,
 		policy: d.Policy, config: d.Config, records: d.Records, sink: d.Sink,
-		registry: fieldtype.Require(d.Registry),
-	}
+		registry: d.Registry,
+	}, nil
 }
 
 // Page is one page of a view read plus the degradations it reported and, for a
@@ -598,9 +613,6 @@ func (s *Service) Records(ctx context.Context, viewID string, form pagination.Fo
 // action, the row predicate, the field trimming and the pagination of the
 // caller, so a share token can never widen what the caller may read.
 func (s *Service) readPage(ctx context.Context, located viewContext, form pagination.Form) (Page, error) {
-	if s.records == nil {
-		return Page{}, errs.Internal(errors.New("views: the record read pipeline is not configured"))
-	}
 	plan := EffectiveRead(located.fields, located.view.Type, located.view.Config, s.registry)
 	// A whitelist entry whose principal was deleted degrades the view to its
 	// surviving audience; the read keeps working and reports what to repair.
@@ -647,9 +659,6 @@ func (s *Service) readPage(ctx context.Context, located viewContext, form pagina
 // --- helpers ---
 
 func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
-	if s.policy == nil {
-		return policy.Subject{}, errs.Internal(errors.New("views: the policy service is not configured"))
-	}
 	return s.policy.SubjectFrom(ctx)
 }
 
@@ -705,9 +714,6 @@ func (s *Service) checkView(ctx context.Context, sub policy.Subject, located vie
 }
 
 func (s *Service) decide(ctx context.Context, sub policy.Subject, res policy.Resource, perm policy.Permission) error {
-	if s.policy == nil {
-		return errs.Internal(errors.New("views: the policy service is not configured"))
-	}
 	decision, err := s.policy.Decide(ctx, sub, res, perm)
 	if err != nil {
 		return err
