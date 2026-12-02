@@ -181,9 +181,6 @@ func (s *Service) recordMentions(ctx context.Context, tx pgx.Tx, comment Comment
 	if len(deliver) == 0 {
 		return nil
 	}
-	if s.notifications == nil {
-		return errNotConfigured("notification sink")
-	}
 	return s.notifications.Deliver(ctx, tx, deliver)
 }
 
@@ -193,9 +190,6 @@ func (s *Service) recordMentions(ctx context.Context, tx pgx.Tx, comment Comment
 // never surfaced to the author); any other failure aborts the comment instead of
 // silently dropping a notification.
 func (s *Service) canReadRecordAs(ctx context.Context, tenantID, userID, tableID, recordID string) (bool, error) {
-	if s.records == nil {
-		return false, errNotConfigured("record read pipeline")
-	}
 	as := reqctx.WithTenantID(ctx, tenantID)
 	as = reqctx.WithUserID(as, userID)
 	_, err := s.records.GetRecord(as, tableID, recordID)
@@ -224,12 +218,6 @@ func errMentionLimit(current, limit int64) *errs.Error {
 	e := errs.New("limit.mention_count_exceeded", http.StatusUnprocessableEntity, "mention count limit exceeded")
 	e.Details = map[string]any{"resource": configsvc.KeyMentionsPerComment, "current": current, "limit": limit}
 	return e
-}
-
-// errNotConfigured is the single internal error of the slice: a missing service
-// dependency is a programming error, not a request failure.
-func errNotConfigured(what string) *errs.Error {
-	return errs.Internal(errors.New("comments: " + what + " is not configured"))
 }
 
 // mentionableUser reports whether one identity user is a mentionable principal:
