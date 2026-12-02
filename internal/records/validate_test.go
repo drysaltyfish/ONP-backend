@@ -181,3 +181,32 @@ func TestValidateRejectsSystemField(t *testing.T) {
 		t.Fatalf("code = %v", entry["code"])
 	}
 }
+
+// TestValidateAlwaysReportsTheWarningsMember pins the shape of the dry-run
+// answer: warnings is always present, and a table without relation fields is
+// one the dry run can answer completely, so it reports none. The relation gap
+// itself is covered by the duplex and link fixtures in internal/link.
+func TestValidateAlwaysReportsTheWarningsMember(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	user := h.user(tenant, "alice")
+	_, tableID := h.newApp(tenant, user, "app")
+	title := h.fieldByName(tenant, user, tableID, "标题")
+
+	res := h.post("/v1/tables/"+tableID+"/records:validate",
+		map[string]any{"data": map[string]any{title.ID: "hello"}}, tenant, user)
+	if res.status != http.StatusOK {
+		t.Fatalf("status = %d body %s", res.status, res.raw)
+	}
+	raw, present := res.body["warnings"]
+	if !present {
+		t.Fatalf("the response has no warnings member: %s", res.raw)
+	}
+	warnings, ok := raw.([]any)
+	if !ok {
+		t.Fatalf("warnings = %T, want an array: %s", raw, res.raw)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v, want none for a table without relation fields", warnings)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 )
 
@@ -41,9 +42,34 @@ func (s *Service) prepareRelations(ctx context.Context, table data.Table, fields
 
 // maintainRelations runs the relation maintenance of one record write and
 // returns the derived cell values, which replace the submitted ones.
+//
+// It is the write transaction that makes the result knowable: Apply reads and
+// writes the edge table, so it only ever runs on the real write path, where
+// sess.tx is the transaction that holds the table row lock. The dry run skips
+// step 6 of apply altogether (ModePreview writes no edge) and reports the gap
+// in the response warnings instead.
 func (sess *writeSession) maintainRelations(ctx context.Context, recordID string, values map[string]any) (map[string]any, error) {
 	if sess.relations == nil || len(values) == 0 {
 		return nil, nil
 	}
 	return sess.relations.Apply(ctx, sess.tx, sess.table, recordID, sess.now, values)
+}
+
+// hasRelationFields reports whether the table stores any cell derived from the
+// relation edge table, which is the condition under which the dry run cannot
+// answer the derived value.
+//
+// The test is the stored value kind, not the field type name: a link cell holds
+// one target id and a duplex cell an ordered id array, and those are the kinds
+// the link slice registers for its two types. records cannot import that slice
+// (link imports this package), so it classifies cells by the kinds the
+// predicate engine already uses for relation values.
+func (sess *writeSession) hasRelationFields() bool {
+	for _, field := range sess.set.list {
+		switch sess.s.registry.Kind(field.Type) {
+		case fieldtype.KindLinkID, fieldtype.KindLinkIDs:
+			return true
+		}
+	}
+	return false
 }
