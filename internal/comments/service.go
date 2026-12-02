@@ -2,6 +2,7 @@ package comments
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -73,7 +74,23 @@ type Service struct {
 }
 
 // New builds the service with production defaults for anything omitted.
-func New(d Deps) *Service {
+//
+// The policy service, the record read pipeline and the notification sink are
+// required. All three are constructor input and none closes a dependency cycle,
+// so a missing one fails here, while the graph is assembled, instead of
+// becoming a request-time 500 (ticket 39). Config keeps its documented default
+// (the registered mention cap) because it is the one seam with a correct
+// fallback.
+func New(d Deps) (*Service, error) {
+	if d.Policy == nil {
+		return nil, errors.New("comments: the policy service is required")
+	}
+	if d.Records == nil {
+		return nil, errors.New("comments: the record read pipeline is required")
+	}
+	if d.Notifications == nil {
+		return nil, errors.New("comments: the notification sink is required")
+	}
 	clk := clock.Or(d.Clock)
 	ids := idgen.Or(d.IDs)
 	log := d.Log
@@ -85,7 +102,7 @@ func New(d Deps) *Service {
 		pool: d.Pool, log: log, clock: clk, ids: ids, auditor: auditor,
 		policy: d.Policy, records: d.Records, config: d.Config,
 		notifications: d.Notifications, directory: identity.NewStore(d.Pool),
-	}
+	}, nil
 }
 
 // Create publishes one comment on a record. The caller must read the record,
@@ -360,9 +377,6 @@ func hiddenComment(err error) error {
 // --- helpers ---
 
 func (s *Service) subject(ctx context.Context) (policy.Subject, error) {
-	if s.policy == nil {
-		return policy.Subject{}, errNotConfigured("policy service")
-	}
 	return s.policy.SubjectFrom(ctx)
 }
 
@@ -407,9 +421,6 @@ func (s *Service) decide(ctx context.Context, sub policy.Subject, target recordT
 // caller's read scope and row predicate, otherwise the answer is the 403/404
 // the record read already produces.
 func (s *Service) readable(ctx context.Context, target recordTarget, recordID string) error {
-	if s.records == nil {
-		return errNotConfigured("record read pipeline")
-	}
 	_, err := s.records.GetRecord(ctx, target.TableID, recordID)
 	return err
 }

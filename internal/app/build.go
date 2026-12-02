@@ -276,10 +276,13 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	// family for authorization; they never write records. Mentions reuse the same
 	// read seam for every mentioned principal, so a notification exists only for
 	// a user who could already open the record.
-	commentsSvc := comments.New(comments.Deps{
+	commentsSvc, err := comments.New(comments.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
 		Policy: policySvc, Records: recordsSvc, Notifications: notificationsSvc, Config: cfgSvc,
 	})
+	if err != nil {
+		return nil, err
+	}
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfgSvc, Records: recordsSvc, CursorSecret: d.CursorSecret,
 		Registry: registry,
