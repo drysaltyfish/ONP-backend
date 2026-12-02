@@ -68,3 +68,24 @@ milestone 的最后一个 feature 合入后，按顺序执行；任何一步失�
 - milestone 最后一个工单合入后；
 - 发布（打 tag）前；
 - 团队约定的大型重构收尾（例如 refactor-01…06 这一类跨多个切片的改造）。
+
+## 分支归位（线性化之后必须做）
+
+线性化会重写整条历史，所以「里程碑分支」与「集成分支」必须**在同一轮里一起归位**，否则两个分支不再共享祖先（refactor-07 收尾时 `m2-integration..refactor-07/integration` 一度是 564 / 319）。
+
+```bash
+# 1. 集成分支已在原地被改写；先确认它就是新 tip
+git -C <集成 worktree> log --oneline -1
+# 2. 在主线分支的 checkout 里归位（工作树必须干净）
+git -C <主线 worktree> status --porcelain    # 必须为空
+git -C <主线 worktree> reset --hard refactor-07/integration
+# 3. 两边必须指向同一个 commit
+git rev-parse m2-integration refactor-07/integration
+```
+
+规矩：
+
+- 归位只动**本地** ref；不 push，force-push 属团队决定。
+- 旧 tip 由 `pre-flatten/<date>` tag 与 `refactor-07/pre-flatten-<date>` 分支双保险保留，归位前先确认两者存在。
+- 归位后重跑 `bash scripts/flatten-history.sh --check`（应 ≤3 列）与 `go build ./...`。
+- `.scratch/` 等未跟踪文件不受 `reset --hard` 影响，别用它来「清理」工作目录。

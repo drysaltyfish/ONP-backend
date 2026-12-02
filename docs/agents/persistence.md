@@ -63,3 +63,13 @@
   再要连接，等于「一个补齐会话占两个连接」；并发接近池容量时全部互相等待（票 24 的 P2）。
 - 这与写路径的既有约定同源（`records` 在事务外解析授权，见 `records/session.go`）：
   **不要在事务里发起第二条池查询**。新增读事务入口时照此形状办。
+
+## 8. 后置绑定：什么时候允许「运行期判空」
+
+判定顺序（refactor-07 票 08 + 票 39 的结论）：
+
+1. **能进构造函数的，一律进构造函数**：`New(Deps) (*Service, error)`，缺项在构造期返回点名错误，`app.Build` 原样上抛。票 39 实测那 14 处 `is not configured` 全是构造输入，**没有一处是真环**；把它们留在调用点等于「每个请求重复验证一个只可能在装配期出错的前提」。
+2. **只有真环才允许 `Bind*` + `Ready()`**：目前只有两处真环 —— `records→collab`（发布者）与 `records→link`（字段校验器）。它们由 `BindPublisher`/`BindFieldValidator` 后置绑定，`records.Ready()` 在 `app.Build` 末尾统一校验。
+3. **`Ready()` 只回答「装配是否完整」**，不回答「依赖是否健康」；健康检查不要塞进来。
+4. **运行期判空只在有正确默认值时合法**：可选的广播 sink、缺席即取协议上限的 config、零值即「原样返回」的 decorator，以及按写会话准备的 relations/fieldCheck/summary。这些不是装配检查，不要给它们套 `Ready()`。
+5. **不得用 `//nolint` 或 `errNotConfigured` 之类的统一 helper 掩盖**：`grep -rn 'is not configured' internal/` 应只剩热配置文案（`platform/jobs` 的两处），不是服务守卫。
