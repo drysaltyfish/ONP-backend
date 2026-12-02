@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -768,6 +769,16 @@ func (c *client) send(v any) {
 	}
 }
 
+// dumpStacks prints every goroutine stack when a frame never arrives. A budget
+// timeout on CI is either a slow machine or a blocked server path; without the
+// stacks the log only says "i/o timeout" and the next round is another guess.
+func dumpStacks(t testing.TB, why string) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	t.Logf("%s; goroutine stacks (%d bytes):\n%s", why, n, buf[:n])
+}
+
 // next reads one frame, transparently answering the server's pings.
 func (c *client) next(d time.Duration) (frame, error) {
 	_ = c.conn.SetReadDeadline(time.Now().Add(d))
@@ -799,6 +810,7 @@ func (c *client) waitFor(typ string, d time.Duration) frame {
 		}
 		f, err := c.next(left)
 		if err != nil {
+			dumpStacks(c.t, "waiting for "+typ+": "+err.Error())
 			c.t.Fatalf("waiting for %q: %v (frames so far: %v)", typ, err, c.frames())
 		}
 		if f.str("type") == typ {
@@ -823,6 +835,7 @@ func (c *client) waitOp(opID string, d time.Duration) frame {
 		}
 		f, err := c.next(left)
 		if err != nil {
+			dumpStacks(c.t, "waiting for op "+opID+": "+err.Error())
 			c.t.Fatalf("waiting for op %q: %v (frames: %v)", opID, err, c.frames())
 		}
 		if f.str("type") != collab.FrameOpApplied || f.str("op_id") != opID {
