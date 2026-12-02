@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/bitnp/onp-backend/internal/app"
@@ -34,6 +35,24 @@ func TestBuildAssemblesServicesFromPoolOnly(t *testing.T) {
 	}
 	if rt.Mount == nil {
 		t.Fatal("Build must expose the route mount")
+	}
+}
+
+// TestBuildPropagatesAConstructionError: the composition root returns the
+// constructor's error unchanged, so a seam the graph is missing is a start-up
+// failure that names it instead of a request-time 500 (ticket 39). The cursor
+// secret is the reachable trigger: query.New refuses a key shorter than its
+// documented minimum.
+func TestBuildPropagatesAConstructionError(t *testing.T) {
+	pool := testutil.Pool(t)
+	_, err := app.Build(context.Background(), app.Deps{
+		Pool: pool, JWTSecret: testSecret, CursorSecret: []byte("too-short"),
+	})
+	if err == nil {
+		t.Fatal("Build with a too-short cursor secret must fail")
+	}
+	if !strings.Contains(err.Error(), "CURSOR_SECRET") {
+		t.Fatalf("Build error = %v, want it to name the missing CursorSecret", err)
 	}
 }
 
