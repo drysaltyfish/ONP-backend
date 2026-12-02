@@ -23,9 +23,6 @@ import (
 // through the read pipeline before the job is submitted, so a refused request
 // never leaves a task behind and never reaches a worker.
 func (s *Service) handleSubmit(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	if s.jobs == nil {
-		return httpx.Result{}, errInternal("the job framework is not configured")
-	}
 	plan := exportPlan{TableID: httpx.PathParam(r, "table_id")}
 	var in ExportInput
 	if err := httpx.Decode(w, r, &in); err != nil {
@@ -65,9 +62,6 @@ func (s *Service) handleSubmit(w http.ResponseWriter, r *http.Request) (httpx.Re
 // handleGet reports one export task. The id is a job id, but only an export job
 // is addressable here: /v1/exports is not a second /v1/jobs.
 func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	if s.jobs == nil {
-		return httpx.Result{}, errInternal("the job framework is not configured")
-	}
 	job, err := s.jobs.Get(r.Context(), httpx.PathParam(r, "export_id"))
 	if err != nil {
 		return httpx.Result{}, err
@@ -99,9 +93,6 @@ func errExportNotFound() *errs.Error {
 
 // handleList pages the export tasks of one table, newest first.
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) (httpx.Result, error) {
-	if s.jobs == nil {
-		return httpx.Result{}, errInternal("the job framework is not configured")
-	}
 	tableID := httpx.PathParam(r, "table_id")
 	// Resolving the read scope is what makes the list of another tenant's table
 	// a 404 instead of a leak of its task history; the scope also supplies the

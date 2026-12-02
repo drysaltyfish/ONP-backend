@@ -356,12 +356,15 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	// record write path (BulkCreate/BulkValidate) and owns only the upload
 	// transport, the header mapping and the report artifact. The asynchronous
 	// audit export is installed on the task framework the same way.
-	ioSvc := io.New(io.Deps{
+	ioSvc, err := io.New(io.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids,
 		Records: recordsSvc, Imports: recordsSvc, Query: querySvc, Views: viewsSvc,
 		Jobs: jobsSvc, Limits: cfgSvc.Limits(),
 		Config: cfgSvc, Audit: auditSvc, Dir: d.ArtifactDir, Registry: registry,
 	})
+	if err != nil {
+		return nil, err
+	}
 	auditExport := auditSvc.AsyncExport(jobsSvc)
 
 	// The table-level history restore runs on the job framework: the record
