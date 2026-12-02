@@ -86,9 +86,15 @@ const (
 
 // ValidateResult is the response of records:validate. A dry run never persists
 // anything, so it always answers 200 and reports validity in the body.
+//
+// Warnings are not validation results: they say what the dry run could not
+// evaluate, so a client can tell "acceptable" from "acceptable and fully
+// checked". The list is always present and empty for a table the dry run can
+// answer completely (docs/records.md, 干跑与真写的差异).
 type ValidateResult struct {
-	Valid  bool             `json:"valid"`
-	Errors []map[string]any `json:"errors"`
+	Valid    bool             `json:"valid"`
+	Errors   []map[string]any `json:"errors"`
+	Warnings []map[string]any `json:"warnings"`
 }
 
 // Operation kinds of the operations log.
