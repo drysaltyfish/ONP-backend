@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -273,17 +274,32 @@ func TestWorkerFailsAJobWithoutAHandler(t *testing.T) {
 // the handler is stopped through its context and the job only becomes
 // cancelled after the handler returned, so a rolled-back transaction is never
 // recorded as a cancelled job with committed data.
+//
+// The intermediate state is observed while the test still owns the handler. The
+// handler parks after it saw the cancellation and the test releases it only
+// after reading cancelling; the cancel response is read back from the row, so a
+// handler that is free to return at that moment races the worker's own terminal
+// write and makes the response say cancelled. Parking the handler turns
+// "winding down" into a state the test decides, not a timing window.
 func TestRunningJobIsCancelledCooperatively(t *testing.T) {
 	h := newHarness(t)
 	started := make(chan struct{})
-	stopped := make(chan struct{})
+	windingDown := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	h.svc.Register(jobs.KindImport, func(ctx context.Context, run *jobs.Run) (map[string]any, error) {
 		close(started)
 		<-ctx.Done()
-		close(stopped)
+		close(windingDown)
+		<-release
 		return nil, ctx.Err()
 	})
 	h.start()
+	// Registered after h.start, so it runs before the worker is stopped: a failed
+	// assertion can never leave the handler parked inside a cleanup that waits
+	// for it.
+	t.Cleanup(unblock)
 	job := h.submit(jobs.SubmitInput{Type: jobs.KindImport})
 	h.waitStatus(job.ID, jobs.StatusRunning)
 	<-started
@@ -296,10 +312,21 @@ func TestRunningJobIsCancelledCooperatively(t *testing.T) {
 		t.Fatalf("phase = %q, want cancelling while the handler winds down", phase)
 	}
 	select {
-	case <-stopped:
+	case <-windingDown:
 	case <-time.After(waitBudget(5 * time.Second)):
 		t.Fatal("the handler never observed the cancellation")
 	}
+	// The handler is in its wind-down and only this test can end it, so the
+	// stored phase has to stay cancelling: the terminal write belongs to the
+	// handler's return, not to the cancel request.
+	parked, err := h.svc.Get(h.ctx(), job.ID)
+	if err != nil {
+		t.Fatalf("get job %s: %v", job.ID, err)
+	}
+	if parked.Status != jobs.StatusRunning || parked.Phase != "cancelling" {
+		t.Fatalf("job while the handler winds down = %s/%s, want running/cancelling", parked.Status, parked.Phase)
+	}
+	unblock()
 	cancelled := h.waitStatus(job.ID, jobs.StatusCancelled)
 	if cancelled.Error != nil {
 		t.Fatalf("a cancelled job is not a failed one: %+v", cancelled.Error)
