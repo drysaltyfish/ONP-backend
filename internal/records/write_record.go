@@ -233,11 +233,16 @@ func (sess *writeSession) apply(ctx context.Context, req writeRequest) (writeRes
 
 	// 6. Relation derivation: a relation value is a cache of the edge table, so
 	// the derived value replaces the submitted one before anything reads it.
+	//
+	// A dry run stops here: the derived value is what the edges say after the
+	// edge writes, and a preview writes nothing (keeping it out of the edge
+	// table is what makes it a dry run). The gap is not hidden: the caller
+	// reports it in warnings[] and docs/records.md documents the difference.
 	recordID := req.RecordID
 	if creating && !preview {
 		recordID = sess.s.newID()
 	}
-	if len(touched) > 0 {
+	if len(touched) > 0 && !preview {
 		derived, err := sess.maintainRelations(ctx, recordID, touched)
 		if err != nil {
 			return out, err
