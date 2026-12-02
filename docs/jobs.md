@@ -173,3 +173,9 @@ type Lease interface {
   文件仍在（失败后 24h 内）；否则先重新上传。
 - 多实例部署（M2 之外）：当前租约与取消依赖「同一进程」，跨实例需要共享发布者与分布式
   队列；本里程碑不提供。
+
+## 已知窗口：进度写入会盖掉 `cancelling`
+
+任务在取消请求之后、真正退出之前若仍调用 `run.Progress`，那条 `UPDATE jobs … WHERE ownedRunning` 会把 `phase` 覆盖回进度阶段，于是长收尾任务对外看不到「取消中」。当前用例覆盖的是 handler 停在收尾、不再上报进度的形态；要彻底消掉这个窗口，需要在 `setProgress` 的 UPDATE 里排除 `phase='cancelling'`（或让进度写入判断当前 phase）。
+
+同理，`cancelJob` 的 200 响应是对同一行的回读：worker 的终态写若抢在 `markCancelling` 之前提交，做 owner 谓词就会命中 0 行而返回 409。这两个窗口同源（取消、终态、回读三者竞争），修复要一起做。
