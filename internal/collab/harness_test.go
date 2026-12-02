@@ -146,7 +146,10 @@ func newHarnessWith(t testing.TB, opts harnessOptions) *harness {
 	logBuf := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelError}))
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
-	auditSvc := audit.New(audit.Deps{Pool: pool, Log: log, Clock: clk, IDs: ids})
+	auditSvc, err := audit.New(audit.Deps{Pool: pool, Log: log, Clock: clk, IDs: ids})
+	if err != nil {
+		t.Fatalf("audit service: %v", err)
+	}
 	checkers := data.NewCheckers(pool)
 	// seam: collab 豁免（spec D13/R5）：固定时钟/告警捕获/固定 signer 与连接生命周期，保留自定义 harness
 	policySvc := policy.New(policy.Deps{

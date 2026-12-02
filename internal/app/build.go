@@ -132,10 +132,12 @@ type Runtime struct {
 //
 // The construction order is a consequence of the Deps types, not of a comment:
 // a service that needs another one receives it as constructor input, so no step
-// relies on a Set* call made later. The only post-construction bindings are the
-// two real dependency cycles (records→collab and records→link's validator) and
-// the data-model hook set; records.Ready verifies the former before Build
-// returns, and the hook set is composed and installed exactly once.
+// relies on a Set* call made later. Each constructor also refuses a missing
+// required seam, so a graph that forgets one fails here, naming it, instead of
+// serving a request-time 500 (ticket 39). The only post-construction bindings
+// are the two real dependency cycles (records→collab and records→link's
+// validator) and the data-model hook set; records.Ready verifies the former
+// before Build returns, and the hook set is composed and installed exactly once.
 func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -152,7 +154,7 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	var cfgSvc *configsvc.Service
 	var dataSvc *data.Service
 	var collabSvc *collab.Service
-	auditSvc := audit.New(audit.Deps{
+	auditSvc, err := audit.New(audit.Deps{
 		Pool:         pool,
 		Log:          log,
 		Clock:        clk,
@@ -171,6 +173,9 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 			return cfgSvc.Limits().PageLimit(tenantID)
 		}),
 	})
+	if err != nil {
+		return nil, err
+	}
 	cfgSvc = configsvc.New(configsvc.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk,
 		Usage: usageFunc(func(ctx context.Context, tenantID string) (configsvc.Usage, error) {
