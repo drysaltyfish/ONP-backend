@@ -22,8 +22,12 @@ func TestSnapshotStopsFeedingAFullQueue(t *testing.T) {
 	for i := 0; i < 16; i++ {
 		h.createRecord(tableID, map[string]any{field.ID: big}, token)
 	}
+	// QueueBytes is smaller than one chunk on purpose: a frame that cannot fit
+	// is an overflow by definition, so the alert does not depend on whether the
+	// socket buffer happens to block (Linux autotuning absorbs megabytes, Windows
+	// does not, and a CI runner sits somewhere in between).
 	h.setLimits(collab.Limits{
-		QueueMessages: 1, QueueBytes: 8 << 20,
+		QueueMessages: 1, QueueBytes: 1024,
 		SnapshotChunkRecords: 1, ResumeMaxOps: 1,
 	})
 	c := h.dial(tableID, token)
