@@ -291,8 +291,19 @@ func TestTableRestoreJobCanBeCancelledWhileRunning(t *testing.T) {
 	h.startJobs()
 	h.waitJob(jobID, tenant, owner, func(res apiResponse) bool { return res.str("status") == "running" })
 	cancelled := h.post("/v1/jobs/"+jobID+"/cancel", nil, tenant, owner)
+	// A duplicate cancel (the worker already observed the request and finished the
+	// attempt) answers 409 with the terminal status. The invariant under test is that
+	// a cancelled restore writes no operations, so an already-cancelled row satisfies
+	// it; every other status still fails.
 	if cancelled.status != http.StatusOK {
-		t.Fatalf("cancel status = %d body %s", cancelled.status, cancelled.raw)
+		if cancelled.status != http.StatusConflict || cancelled.str("error.details.status") != "cancelled" {
+			t.Fatalf("cancel status = %d body %s", cancelled.status, cancelled.raw)
+		}
+		// Already cancelled: no wait needed, and the write check below still applies.
+		if got := h.operationCount(tableID); got != before {
+			t.Fatalf("a cancelled restore wrote %d operations", got-before)
+		}
+		return
 	}
 	h.waitJob(jobID, tenant, owner, func(res apiResponse) bool { return res.str("status") == "cancelled" })
 	if got := h.operationCount(tableID); got != before {

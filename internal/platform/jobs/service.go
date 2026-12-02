@@ -306,12 +306,17 @@ func (s *Service) cancelJob(ctx context.Context, job Job) (Job, error) {
 	case StatusRunning:
 		// Ownership is decided before anything is written: a cancel this process
 		// cannot deliver must not leave a phase behind on a row it does not run.
-		att := s.attemptFor(job.ID)
+		// A claim commits status=running before the worker registers its attempt, so a
+		// cancel landing in that window used to answer 409 "already finished" with the
+		// stale status the caller had just seen. Wait for the registration, then decide
+		// on the row that is there now.
+		att := s.waitAttempt(ctx, job.ID, cancelAttemptWait)
 		if att == nil {
-			// The job runs under another process (or its lease already lapsed).
-			// Only the worker holding the attempt can stop the execution.
+			// The job runs under another process, or it reached a terminal state
+			// between the read above and here. Only the worker holding the attempt can
+			// stop the execution, so re-read the row instead of naming a stale status.
 			s.log.WarnContext(ctx, "cancel requested for a job this worker does not own", "job_id", job.ID)
-			return Job{}, errJobNotCancellable(job.Status)
+			return s.redecideCancel(ctx, job)
 		}
 		// Stop the handler first: the phase below is only the operator-visible
 		// half of the request, and it is written through the same owner predicate
@@ -322,7 +327,20 @@ func (s *Service) cancelJob(ctx context.Context, job Job) (Job, error) {
 			return Job{}, err
 		}
 		if !owned {
-			return Job{}, errJobNotCancellable(job.Status)
+			// The owner predicate missed: the attempt wrote its terminal state (or
+			// another writer moved the phase) after the read above. Answer with the
+			// status that is there now, and treat an already-cancelling row as done.
+			current, err := getJob(ctx, s.pool, tenantOf(ctx), job.ID)
+			if err != nil {
+				return Job{}, err
+			}
+			if current.Status != job.Status {
+				return s.cancelJob(ctx, current)
+			}
+			if current.Phase == phaseCancelling {
+				return s.decorate(ctx, current), nil
+			}
+			return Job{}, errJobNotCancellable(current.Status)
 		}
 		reloaded, err := getJob(ctx, s.pool, tenantOf(ctx), job.ID)
 		if err != nil {
@@ -331,6 +349,26 @@ func (s *Service) cancelJob(ctx context.Context, job Job) (Job, error) {
 		return s.decorate(ctx, reloaded), nil
 	default:
 		return Job{}, errJobNotCancellable(job.Status)
+	}
+}
+
+// cancelAttemptWait bounds how long a cancel waits for a claim to register its// in-process attempt. The window is the gap between the claim commit and// s.track, so it is microseconds in practice; the bound only keeps a foreign// process from turning a cancel into a long poll.
+const cancelAttemptWait = 250 * time.Millisecond
+
+// phaseCancelling is the operator-visible half of a cancel request.
+const phaseCancelling = "cancelling"
+
+// waitAttempt polls for the in-process attempt of one job.
+func (s *Service) waitAttempt(ctx context.Context, id string, limit time.Duration) *attempt {
+	deadline := time.Now().Add(limit)
+	for {
+		if att := s.attemptFor(id); att != nil {
+			return att
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 

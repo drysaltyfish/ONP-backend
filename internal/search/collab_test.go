@@ -143,5 +143,11 @@ func waitBudget(base time.Duration) time.Duration {
 	if concurrency < 1 {
 		concurrency = 1
 	}
-	return base * time.Duration(concurrency)
+	// Same floor as the collab harness: multiplication alone gives a two-core
+	// runner 20s, and the frame budget is a failure detector, not a performance
+	// target.
+	if d := base * time.Duration(concurrency); d > 2*time.Minute {
+		return d
+	}
+	return 2 * time.Minute
 }
