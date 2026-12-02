@@ -69,9 +69,6 @@ type SearchResult struct {
 // field trimming as a list page, so a search can never return a row or a cell
 // the caller may not read (spec D7.2/D8.1).
 func (s *Service) Search(ctx context.Context, tableID string, in SearchQuery) (SearchResult, error) {
-	if s.searcher == nil {
-		return SearchResult{}, errs.Internal(errors.New("query: the search seam is not configured"))
-	}
 	scope, err := s.records.ReadScope(ctx, tableID)
 	if err != nil {
 		return SearchResult{}, err

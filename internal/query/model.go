@@ -57,8 +57,8 @@ type Deps struct {
 	Decorator ResultDecorator
 	// Searcher is the token space and readiness gate of the full-table search
 	// (ticket 17). It has no dependency cycle (search does not import this
-	// package), so it is constructor input; leaving it nil keeps the search
-	// endpoint answering 500 instead of scanning the table.
+	// package), so it is required constructor input: a nil one fails here
+	// instead of leaving the endpoint answering a request-time 500.
 	Searcher Searcher
 }
 
@@ -93,6 +93,9 @@ func New(d Deps) (*Service, error) {
 	}
 	if d.Registry == nil {
 		return nil, errors.New("query: a field type registry is required")
+	}
+	if d.Searcher == nil {
+		return nil, errors.New("query: the search seam is required")
 	}
 	log := d.Log
 	if log == nil {

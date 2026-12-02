@@ -23,11 +23,9 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/identity"
 	"github.com/bitnp/onp-backend/internal/platform/clock"
-	"github.com/bitnp/onp-backend/internal/platform/db"
 	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/httpx"
 	"github.com/bitnp/onp-backend/internal/platform/idgen"
-	"github.com/bitnp/onp-backend/internal/platform/jobs"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
 	"github.com/bitnp/onp-backend/internal/policy"
@@ -187,6 +185,7 @@ func newHarnessWith(t testing.TB, opts harnessOptions) *harness {
 	querySvc, err := query.New(query.Deps{
 		Pool: pool, Log: log, Config: cfg, Records: recordsSvc, Registry: registry,
 		CursorSecret: []byte("collab-test-cursor-secret-0123456789"),
+		Searcher:     collabNoSearcher{},
 	})
 	if err != nil {
 		t.Fatalf("query service: %v", err)
@@ -966,34 +965,4 @@ func (f frame) obj(key string) map[string]any {
 func (f frame) list(key string) []any {
 	v, _ := f.body[key].([]any)
 	return v
-}
-
-// The three acyclic record seams are explicit no-ops here (ticket 08): this
-// harness hand-assembles the collaboration graph, which exercises neither
-// relation derivation, nor the job framework, nor the search index. Leaving the
-// seams nil would make the record service refuse construction.
-type collabNoRelations struct{}
-
-func (collabNoRelations) Prepare(context.Context, data.Table, []data.Field) (records.RelationMaintenance, error) {
-	return nil, nil
-}
-
-type collabNoJobs struct{}
-
-func (collabNoJobs) Submit(context.Context, jobs.SubmitInput) (jobs.Job, error) {
-	return jobs.Job{}, errors.New("collab harness: no job framework")
-}
-
-type collabNoSearch struct{}
-
-func (collabNoSearch) IndexRecord(context.Context, db.Querier, string, string, []data.Field, map[string]any, time.Time) error {
-	return nil
-}
-
-func (collabNoSearch) DropRecord(context.Context, db.Querier, string, string) error { return nil }
-
-type collabNoValidator struct{}
-
-func (collabNoValidator) Prepare(context.Context, data.Table, []data.Field) (records.FieldValueCheck, error) {
-	return nil, nil
 }
