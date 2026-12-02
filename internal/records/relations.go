@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bitnp/onp-backend/internal/data"
+	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/platform/db"
 )
 
@@ -41,9 +42,38 @@ func (s *Service) prepareRelations(ctx context.Context, table data.Table, fields
 
 // maintainRelations runs the relation maintenance of one record write and
 // returns the derived cell values, which replace the submitted ones.
+//
+// It is the write transaction that makes the result knowable: Apply reads and
+// writes the edge table, so it only ever runs on the real write path, where
+// sess.tx is the transaction that holds the table row lock. The dry run skips
+// step 6 of apply altogether (ModePreview writes no edge) and reports the gap
+// in the response warnings instead.
 func (sess *writeSession) maintainRelations(ctx context.Context, recordID string, values map[string]any) (map[string]any, error) {
 	if sess.relations == nil || len(values) == 0 {
 		return nil, nil
 	}
 	return sess.relations.Apply(ctx, sess.tx, sess.table, recordID, sess.now, values)
+}
+
+// relationValueKinds are the stored value kinds whose cell is a cache of the
+// relation edge table: a link cell holds one target id, a duplex cell an
+// ordered id array. They are the kinds the link slice registers for its field
+// types; records names them because it cannot import that slice (link imports
+// this package), and the predicate engine already classifies relation cells by
+// the same kinds.
+var relationValueKinds = []fieldtype.ValueKind{fieldtype.KindLinkID, fieldtype.KindLinkIDs}
+
+// hasRelationFields reports whether the table stores any cell derived from the
+// relation edge table, which is the condition under which the dry run cannot
+// answer the derived value.
+func (sess *writeSession) hasRelationFields() bool {
+	for _, field := range sess.set.list {
+		kind := sess.s.registry.Kind(field.Type)
+		for _, relation := range relationValueKinds {
+			if kind == relation {
+				return true
+			}
+		}
+	}
+	return false
 }

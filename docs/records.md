@@ -75,6 +75,31 @@
 干跑报的就是真写会做的那份 diff（批量干跑 `BulkValidate` 与 `POST .../records:validate` 因此与真实写入同一判定，含 `limit.record_count`）。资源上限类错误不走 200-envelope：它们按真写的 typed 错误原样返回（例如 `409 limit.record_count_exceeded`），只有字段级校验问题进 200 的 `errors[]`。
 删除与「撤销删除」是记录生命周期转换，不是单元格写入，留在 `deleteOne` / `restoreOne`。
 
+### 干跑与真写的差异
+
+干跑（`ModePreview`）与真写共用同一条 `apply`，所以字段校验、必填、唯一值、行谓词与
+`limit.record_count` 的判定一致。差的是**只有真写才存在的事实**：
+
+| 事实 | 真写 | 干跑 |
+|---|---|---|
+| 关系派生值 | 事务内先维护边表 `record_links`，再从边表派生并替换提交值 | 不派生：干跑不写边表，派生值无从得到 |
+| 自动编号 | 事务内按批预留连续块 | 不分配 |
+| 序号 | 事务内一次分配 | 不占用 |
+
+不派生是刻意的：关系值是边表的缓存，边表才是真值来源，干跑一旦写边表就不再是干跑。这条缺口
+在响应里如实报出，而不是让 `valid` 读起来像「已经全部检查过」：
+
+- `POST /v1/tables/{id}/records:validate` 的 200 body 固定带 `warnings[]`：没有未覆盖项时是空数组，
+  所以客户端对每张表读同一个形状。
+- 表含关系字段（`link` / `duplexLink`）时给一条 `warning.relation_values_not_previewed`，说明
+  「派生关系值不预览」。它与导入报告的 `warning.duplicate_header` 是同一个 `warnings[]` 概念：
+  只陈述覆盖范围，不改变 `valid`，也不是错误条目；被拒的记录同样带这条 warning。
+- 由此**派生值相关的约束不在干跑覆盖范围内**：行谓词读关系单元格时，干跑读提交值、真写读派生值；
+  任何以派生结果为准的判定（例如按关系字段收窄的行级可见性）只有真写能给出最终答案。
+  干跑说「可创建」指的是真写会接受这条输入，不是「派生之后仍然通过」。
+- 批量干跑（`BulkValidate`，导入预检）走同一个 `ModePreview`，因此同样不派生；它的报告是
+  已检查/无效计数，没有逐行的 `warnings[]` 通道。
+
 ## 序号与自动编号
 
 - `tables.seq` 与 `operations.seq` 单调递增，事务内一次分配，不逐条更新同一行。
@@ -299,5 +324,6 @@ type FieldValueCheck interface {
 - 恢复记录不重新校验 `limit.record_count`（工单未要求；06 的恢复路径会校验）。
 - 广播标记在提交后的独立语句里完成；若该语句失败只记日志，操作停留在 `pending`，由管理端发现。
 - 干跑（`ModePreview`，`BulkValidate` / `POST .../records:validate`）不派生关系值、也不分配自动编号：行谓词在干跑里
-  读提交值、在真写里读派生值；谓词读自动编号时干跑按「尚未分配」处理。
+  读提交值、在真写里读派生值；谓词读自动编号时干跑按「尚未分配」处理。关系字段的这条缺口由
+  `records:validate` 的 `warnings[]` 报出，见上文「干跑与真写的差异」。
 - 删除与撤销删除（`deleteOne` / `restoreOne`）不是单元格写入，不经过 `writeRecord` 的四种 mode。
