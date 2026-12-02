@@ -7,7 +7,6 @@ import (
 
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/platform/db"
-	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/platform/idempotency"
 	"github.com/bitnp/onp-backend/internal/platform/ports"
 	"github.com/bitnp/onp-backend/internal/platform/reqctx"
@@ -177,10 +176,6 @@ func (s *Service) writeContext(ctx context.Context, tableID string, perm policy.
 	sub, err := s.subject(ctx)
 	if err != nil {
 		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{}, err
-	}
-	if s.tables == nil {
-		return policy.Subject{}, data.Table{}, fieldSet{}, policy.Description{},
-			errs.Internal(errors.New("records: table store is not configured"))
 	}
 	row, rowErr := tableForRead(ctx, s.pool, sub.TenantID, tableID)
 	table, err := db.One("table", row, rowErr)

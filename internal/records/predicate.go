@@ -320,9 +320,6 @@ func NormalizeOperand(registry *fieldtype.Registry, field data.Field, rule Opera
 	if !rule.TakesValue() {
 		return nil, "", true
 	}
-	if registry == nil {
-		return nil, "the field type registry is not configured", false
-	}
 	kind := registry.Kind(field.Type)
 	switch rule.prim {
 	case PrimCompare:
