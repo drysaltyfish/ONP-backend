@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -237,7 +238,21 @@ func newHarnessWith(t testing.TB, opts harnessOptions) *harness {
 		})
 	})
 	viewsSvc.SetEventSink(harnessViewSink{collab: cs})
-	h.bs = httptest.NewServer(h.router())
+	// A small write buffer makes the socket block once a test streams more than a
+	// few kilobytes at a client that stopped reading. Without it the backpressure
+	// tests depended on the kernel: Linux autotunes megabytes into the socket and
+	// the queue never overflowed, Windows blocked after a few KB. A 32 KiB buffer
+	// keeps every other test (frames are tiny) unaffected.
+	h.bs = httptest.NewUnstartedServer(h.router())
+	h.bs.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		if state != http.StateNew {
+			return
+		}
+		if tcp, ok := c.(*net.TCPConn); ok {
+			_ = tcp.SetWriteBuffer(32 << 10)
+		}
+	}
+	h.bs.Start()
 	t.Cleanup(func() {
 		h.bs.Close()
 		cs.Close()
@@ -768,6 +783,16 @@ func (c *client) send(v any) {
 	}
 }
 
+// dumpStacks prints every goroutine stack when a frame never arrives. A budget
+// timeout on CI is either a slow machine or a blocked server path; without the
+// stacks the log only says "i/o timeout" and the next round is another guess.
+func dumpStacks(t testing.TB, why string) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	t.Logf("%s; goroutine stacks (%d bytes):\n%s", why, n, buf[:n])
+}
+
 // next reads one frame, transparently answering the server's pings.
 func (c *client) next(d time.Duration) (frame, error) {
 	_ = c.conn.SetReadDeadline(time.Now().Add(d))
@@ -799,6 +824,7 @@ func (c *client) waitFor(typ string, d time.Duration) frame {
 		}
 		f, err := c.next(left)
 		if err != nil {
+			dumpStacks(c.t, "waiting for "+typ+": "+err.Error())
 			c.t.Fatalf("waiting for %q: %v (frames so far: %v)", typ, err, c.frames())
 		}
 		if f.str("type") == typ {
@@ -823,6 +849,7 @@ func (c *client) waitOp(opID string, d time.Duration) frame {
 		}
 		f, err := c.next(left)
 		if err != nil {
+			dumpStacks(c.t, "waiting for op "+opID+": "+err.Error())
 			c.t.Fatalf("waiting for op %q: %v (frames: %v)", opID, err, c.frames())
 		}
 		if f.str("type") != collab.FrameOpApplied || f.str("op_id") != opID {
