@@ -55,6 +55,11 @@ jobs:
       # 同一条命令（参数定义只有 Makefile 一处）。
       - name: Test
         if: steps.probe.outputs.skip == 'false'
+        env:
+          # The runner is two shared vCPUs: frame waits are failure detectors, not
+          # performance targets, so the CI budget is explicit here instead of baked
+          # into the tests (docs/testing.md).
+          ONP_COLLAB_WAIT_TIMEOUT: 5m
         run: make test-race
       - name: Coverage gate
         if: steps.probe.outputs.skip == 'false'
@@ -90,6 +95,8 @@ jobs:
           if [ ! -f go.mod ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; else echo 'skip=false' >> "$GITHUB_OUTPUT"; fi
       - name: make milestone-check
         if: steps.probe.outputs.skip == 'false'
+        env:
+          ONP_COLLAB_WAIT_TIMEOUT: 5m
         run: make milestone-check
 
   # Independent job on purpose (spec §10.4): the history gate used to live outside
@@ -118,16 +125,18 @@ jobs:
         id: probe
         run: |
           if [ ! -f go.mod ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; else echo 'skip=false' >> "$GITHUB_OUTPUT"; fi
-      # Pinned (spec D13). $version: latest made the job follow upstream: the v2
-      # rewrite of .golangci.yml would have turned a green branch red in the
-      # config-loading step, with no code change to point at. The v2 migration is
-      # its own ticket; until then this job runs the v1 line.
-      - uses: golangci/golangci-lint-action@v6
+      # Pinned (spec D13), but built with THIS toolchain rather than downloaded: the
+      # published v1.64.8 binary is built with Go 1.24, and Go refuses to load a
+      # config whose target (go.mod says 1.25) is newer than the tool that parses it
+      # ("can't load config: the Go language version (go1.24) ... is lower than the
+      # targeted Go version (1.25)"). goinstall compiles the same pinned version
+      # with the setup-go toolchain, so the pin holds and the version check passes.
+      - name: Install pinned golangci-lint
         if: steps.probe.outputs.skip == 'false'
-        with:
-          version: v1.64.8
-          args: --timeout=5m
-
+        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+      - name: Run golangci-lint
+        if: steps.probe.outputs.skip == 'false'
+        run: $(go env GOPATH)/bin/golangci-lint run --timeout=10m
   image:
     name: Docker build
     runs-on: ubuntu-latest
