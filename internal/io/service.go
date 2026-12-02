@@ -16,6 +16,7 @@ package io
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"github.com/bitnp/onp-backend/internal/configsvc"
@@ -132,10 +133,20 @@ type Service struct {
 	registry *fieldtype.Registry
 }
 
-// New builds the export service and registers its job handler. A nil job
-// framework keeps the service usable for the pure encoding seam: the endpoints
-// then fail at submit instead of leaving an unrunnable job behind.
-func New(d Deps) *Service {
+// New builds the export service and registers its job handler.
+//
+// The job framework and the field type registry are required: the endpoints of
+// this slice exist only to queue and run tasks, and the header mapping and the
+// write path normalize with the same declarations as the record service. Both
+// are constructor input and neither closes a dependency cycle, so a missing one
+// fails here instead of becoming a request-time 500 (ticket 39).
+func New(d Deps) (*Service, error) {
+	if d.Jobs == nil {
+		return nil, errors.New("io: the job framework is required")
+	}
+	if d.Registry == nil {
+		return nil, errors.New("io: a field type registry is required")
+	}
 	log := d.Log
 	if log == nil {
 		log = slog.Default()
@@ -146,17 +157,15 @@ func New(d Deps) *Service {
 		jobs: d.Jobs, limits: d.Limits, config: d.Config,
 		auditor:  ports.NewAuditor(ports.AuditOr(d.Audit, log), clock.Or(d.Clock), log),
 		dir:      jobs.ArtifactDir(d.Dir),
-		registry: fieldtype.Require(d.Registry),
+		registry: d.Registry,
 	}
-	if d.Jobs != nil {
-		// The handlers are registered here, not by the composition root: the
-		// endpoint and the worker are one capability, and a process that mounts
-		// an endpoint without its handler only accepts jobs it can never run.
-		d.Jobs.Register(jobs.KindExport, s.runExport)
-		d.Jobs.Register(jobs.KindImport, s.runImport)
-		d.Jobs.GuardRetry(jobs.KindImport, s.guardImportRetry)
-	}
-	return s
+	// The handlers are registered here, not by the composition root: the
+	// endpoint and the worker are one capability, and a process that mounts
+	// an endpoint without its handler only accepts jobs it can never run.
+	d.Jobs.Register(jobs.KindExport, s.runExport)
+	d.Jobs.Register(jobs.KindImport, s.runImport)
+	d.Jobs.GuardRetry(jobs.KindImport, s.guardImportRetry)
+	return s, nil
 }
 
 // Routes describes the export endpoints. The download itself is the artifact
