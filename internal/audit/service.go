@@ -11,6 +11,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -79,7 +80,15 @@ type Service struct {
 }
 
 // New builds the service with production defaults for anything omitted.
-func New(d Deps) *Service {
+//
+// The database pool is required: every append, query and export of the slice
+// writes through it, and the pool is constructor input with no dependency
+// cycle, so a missing one fails here instead of becoming a request-time 500
+// (ticket 39). The remaining Deps fields keep their documented defaults.
+func New(d Deps) (*Service, error) {
+	if d.Pool == nil {
+		return nil, errors.New("audit: a database pool is required")
+	}
 	log := d.Log
 	if log == nil {
 		log = slog.Default()
@@ -118,7 +127,7 @@ func New(d Deps) *Service {
 	if s.exportMaxBytes <= 0 {
 		s.exportMaxBytes = DefaultExportMaxBytes
 	}
-	return s
+	return s, nil
 }
 
 // Start runs the alert consumer and the daily retention job. It is safe to
@@ -153,9 +162,6 @@ func (s *Service) Close() {
 func (s *Service) Record(ctx context.Context, tx pgx.Tx, ev ports.AuditEvent) error {
 	if tx == nil {
 		return fmt.Errorf("audit: caller transaction is required")
-	}
-	if s.pool == nil {
-		return fmt.Errorf("audit: database pool is not configured")
 	}
 	if ev.Action == "" {
 		return fmt.Errorf("audit: action is required")
