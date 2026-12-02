@@ -539,6 +539,10 @@ func (p *m2TextPeer) next(types ...string) map[string]any {
 // frame), and scaling it by GOMAXPROCS makes it track the gate's own load.
 //
 // ONP_COLLAB_WAIT_TIMEOUT overrides it for a slower machine or a hand-picked -p.
+// m2FrameFloor mirrors the collab floor: a two-core runner must still get a
+// budget large enough for embedded-postgres plus -race.
+const m2FrameFloor = 2 * time.Minute
+
 func m2FrameBudget(base time.Duration) time.Duration {
 	if raw := os.Getenv("ONP_COLLAB_WAIT_TIMEOUT"); raw != "" {
 		parsed, err := time.ParseDuration(raw)
@@ -547,7 +551,10 @@ func m2FrameBudget(base time.Duration) time.Duration {
 		}
 		return parsed
 	}
-	return base * time.Duration(max(1, runtime.GOMAXPROCS(0)))
+	if d := base * time.Duration(max(1, runtime.GOMAXPROCS(0))); d > m2FrameFloor {
+		return d
+	}
+	return m2FrameFloor
 }
 
 // absorb integrates the text delta of an op broadcast into the local document.

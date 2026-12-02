@@ -41,7 +41,7 @@
 
 约定：
 
-1. **等帧预算按 `GOMAXPROCS` 缩放**：`base × GOMAXPROCS`，`base = 10s`（16 核上 160s）。实现在 `internal/collab/handshake_test.go` 的 `waitBudget`（`var wait`）与 `internal/app/m2_harness_test.go` 的 `m2FrameBudget` —— **同一个数字、同一个解释**；测试文件不能被别的包 import，所以是两个文件里的一份规则，不是两份规则。断言不变，被放大的只有「失败前等多久」。`base` 取 10s 是因为尾延迟可以到空闲时的 ~70 倍（实测单个 `op_applied` > 80s），不是 2–3 倍。
+1. **等帧预算按 `GOMAXPROCS` 缩放，且有 2 分钟下限**：`max(base × GOMAXPROCS, 2m)`，`base = 10s`（16 核上 160s；2 核 CI runner 上取 2m）。下限是 2026-12-02 加的：CI 只有两个核，只按核数缩放会把预算压到 20s，而同一时间窗口里还要塞下更慢的磁盘、embedded-postgres 启动与 `-race`，于是 `milestone` job 在 `internal/collab` 里红了三个用例。实现在 `internal/collab/handshake_test.go` 的 `waitBudget`（`var wait`）与 `internal/app/m2_harness_test.go` 的 `m2FrameBudget` —— **同一个数字、同一个解释**；测试文件不能被别的包 import，所以是两个文件里的一份规则，不是两份规则。断言不变，被放大的只有「失败前等多久」。`base` 取 10s 是因为尾延迟可以到空闲时的 ~70 倍（实测单个 `op_applied` > 80s），不是 2–3 倍。
 2. **socket 读预算必须每次读前重新 arm**：`Dial` 时设一次 `SetReadDeadline` 等于给整条连接一个累计窗口，后续步骤（op 写入、REST 读取、重连）会把预算吃光——`internal/app` 的协同验收就是这么红的。等帧就一次读一次 arm。
 3. **覆盖开关**：`ONP_COLLAB_WAIT_TIMEOUT=2m` 可显式覆盖该预算，用于更慢的机器或手工调整 `-p`；覆盖值非法（不是正数 `time.Duration`）会直接 panic，不会静默退回缩放值。
 4. **不靠 `-p 1` 掩护**：默认测试门禁不指定 `-p`（见下节），`-p 1` 只出现在 race 门禁；也不通过放宽或删除断言换绿色。
