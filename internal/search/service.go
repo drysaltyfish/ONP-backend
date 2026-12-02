@@ -93,6 +93,9 @@ func New(d Deps) (*Service, error) {
 	if d.Config == nil {
 		return nil, errors.New("search: the configuration service is required")
 	}
+	if d.Jobs == nil {
+		return nil, errors.New("search: the job framework is required")
+	}
 	log := d.Log
 	if log == nil {
 		log = slog.Default()
@@ -114,9 +117,9 @@ func New(d Deps) (*Service, error) {
 		alert:   alert,
 		pending: make(map[string]string),
 	}
-	if d.Jobs != nil {
-		d.Jobs.Register(jobs.KindSearchReindex, svc.handleRebuildJob)
-	}
+	// The rebuild is a task like every other bulk operation: the endpoint and
+	// the worker are one capability, so the handler is registered here.
+	d.Jobs.Register(jobs.KindSearchReindex, svc.handleRebuildJob)
 	return svc, nil
 }
 
@@ -211,9 +214,6 @@ func (s *Service) submitReindex(ctx context.Context, tenantID, actor, reason str
 	if job, found := s.liveJob(ctx, tenantID); found {
 		return job, nil
 	}
-	if s.jobs == nil {
-		return jobs.Job{}, errors.New("search: the job framework is not configured")
-	}
 	if actor == "" {
 		actor = systemActor
 	}
@@ -256,7 +256,7 @@ func (s *Service) liveJob(ctx context.Context, tenantID string) (jobs.Job, bool)
 	s.mu.Lock()
 	id := s.pending[tenantID]
 	s.mu.Unlock()
-	if id == "" || s.jobs == nil {
+	if id == "" {
 		return jobs.Job{}, false
 	}
 	job, err := s.jobs.Get(reqctx.WithTenantID(ctx, tenantID), id)
@@ -287,9 +287,6 @@ func (s *Service) recentJob(ctx context.Context, tenantID string) (bool, error) 
 // waiting for the first search of that tenant (spec D7.3). It never fails the
 // composition: a database that cannot be read is logged by the caller.
 func (s *Service) StartupCheck(ctx context.Context) error {
-	if s.jobs == nil {
-		return nil
-	}
 	rows, err := s.pool.Query(ctx, `SELECT t.id FROM tenants t
 		JOIN configs c ON c.scope = $2 AND c.tenant_id = t.id AND c.key = $3
 		WHERE t.status = $4 AND c.value <> to_jsonb($1::text) ORDER BY t.id LIMIT $5`,
