@@ -1269,11 +1269,28 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [valid, errors, warnings]
                 properties:
                   valid: { type: boolean }
                   errors:
                     type: array
                     items: { $ref: '#/components/schemas/ErrorResponse' }
+                  warnings:
+                    type: array
+                    description: >-
+                      干跑覆盖范围的说明，不影响 valid 的判定；没有未覆盖项时为空数组。
+                      表含关系字段时给出一条 warning.relation_values_not_previewed
+                      （派生关系值不预览，依赖派生值的约束不在干跑覆盖范围）
+                    items:
+                      type: object
+                      required: [code, message]
+                      properties:
+                        code: { type: string, example: warning.relation_values_not_previewed }
+                        message: { type: string }
+      description: >-
+        干跑与真写是同一个写入函数（ModePreview）：校验、唯一值、行谓词、上限判定一致，
+        但不落库、不占序号、不写操作与审计。干跑不派生关系值（不写边表就给不出真值），
+        因此响应在 warnings 里报告这个缺口，而不是静默声称「完全检查过」。
   /tables/{table_id}/views:
     parameters:
       - $ref: '#/components/parameters/TableId'
