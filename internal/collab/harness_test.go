@@ -201,10 +201,13 @@ func newHarnessWith(t testing.TB, opts harnessOptions) *harness {
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Signer: signer,
 	})
 	// seam: 视图配置协同（spec D2.9）：view_op 广播与可见性过滤需要真实 views 服务，Stack 不暴露 collab 接缝
-	viewsSvc := views.New(views.Deps{
+	viewsSvc, err := views.New(views.Deps{
 		Pool: pool, Log: log, Clock: clk, IDs: ids, Audit: auditSvc,
 		Policy: policySvc, Config: cfg, Records: querySvc, Registry: registry,
 	})
+	if err != nil {
+		t.Fatalf("views service: %v", err)
+	}
 	h := &harness{
 		t: t, pool: pool, clk: clk, ids: ids, log: log, audit: auditSvc, policy: policySvc,
 		data: dataSvc, records: recordsSvc, query: querySvc, config: cfg,
