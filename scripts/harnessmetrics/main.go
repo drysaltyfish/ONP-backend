@@ -47,11 +47,18 @@ const (
 	// Only a later commit that removes harness code may lower it further.
 	//
 	// Refactor ticket 29 changed the unit from "declarations in *harness*_test.go
-	// files" to "declarations two test files of the same package mention". The
-	// number is measured over the smaller, filename-independent surface, but the
-	// 153,600 B ceiling is kept as-is: the gate must never become easier to pass
-	// by redefining what it counts (spec §10.1).
-	supportBaseline = 153600
+	// files" to "declarations two test files of the same package mention" and kept
+	// the 153,600 B ceiling: the gate must never become easier to pass by
+	// redefining what it counts (spec §10.1).
+	//
+	// M2-20a froze the baseline to the measured surface, no rounding up: the
+	// branch measured 116,507 B, and the tickets that landed before it (20c view
+	// scope, 20h restore evidence) added test support, so the measured surface at
+	// the merge is 116,749 B. The 60 KiB target stays the goal; until the surface
+	// reaches it, the measured size is the binding limit. scripts/check_ratchets.py
+	// fails any commit that raises this number, so a later ticket that removes
+	// harness code lowers it here in the same commit.
+	supportBaseline = 116749
 	// ctorExemptBaseline is the measured number of legitimate construction
 	// seams. It may only shrink; raising it requires a review of the reason.
 	//
@@ -65,6 +72,9 @@ const (
 	// Refactor ticket 29 merged the two bare jobs.Service assemblies (jobs_test and
 	// cancel_ownership_test) into one harness helper, so the measured count is 30
 	// and the baseline is back at the measured value instead of above it.
+	//
+	// M2-20a re-measured it at 29 with zero headroom and froze it there;
+	// scripts/check_ratchets.py fails any commit that raises this number.
 	ctorExemptBaseline = 29
 )
 

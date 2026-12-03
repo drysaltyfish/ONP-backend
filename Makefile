@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: help spec harness conventions history milestone-check fmt fmt-check mod-check vet lint test test-race perf cover ci image
+.PHONY: help spec harness conventions history milestone-check fmt fmt-check mod-check vet lint test test-race gate perf cover ci image
 
 help:
 	@grep -E '^[a-zA-Z_-]+:' $(MAKEFILE_LIST) | awk -F: '{printf "%-14s\n", $$1}'
@@ -14,8 +14,11 @@ harness:
 history:
 	bash scripts/flatten-history.sh --check
 
+# 约定门禁 + 棘轮守卫。第二个脚本读父提交比较五个冻结基线，只允许不升高；
+# 因此 CI 的 conventions 步骤需要能读到 HEAD^（fetch-depth: 2）。
 conventions:
 	$(PYTHON) scripts/check_conventions.py
+	$(PYTHON) scripts/check_ratchets.py
 
 milestone-check: spec harness conventions history fmt-check mod-check vet test
 
@@ -47,6 +50,12 @@ test:
 
 test-race:
 	go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...
+
+# 合并门禁：没有 .gate/last-green 就跑全量，有就只测自那以后改过的包。
+# 合并前必跑（docs/agents/agent-delegation.md 的合并协议）；本机无 make 时
+# 执行同一行：bash scripts/gate.sh。
+gate:
+	bash scripts/gate.sh
 
 perf:
 	ONP_PERF=1 go test ./internal/query -run 'P95' -count=1 -v

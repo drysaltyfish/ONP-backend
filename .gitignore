@@ -5,6 +5,9 @@
 .DS_Store
 Thumbs.db
 
+# 本地合并门禁的上次全绿点（只在本机有意义，不进仓库）
+.gate/
+
 # 测试覆盖率产物
 cover.out
 cover.tmp
