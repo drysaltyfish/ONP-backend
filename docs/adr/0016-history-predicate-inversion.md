@@ -109,7 +109,7 @@ type RowScopeCompiler interface {
 ### 4. 索引与成本
 
 - 删掉 `recordHistories` 的分组扫描（每张表 180 天 `operations` 上的一次 `count(*)` + `array_agg(DISTINCT field_id)`），这是净收益；
-  20d 的 ADR（ADR-0015，`docs/adr/0015-table-restore-batching.md`）把「一次性读三份集合」列为单事务的代价之一，本决定把它降为两份
+  20d 的 [ADR-0015](0015-table-restore-batching.md) 把「一次性读三份集合」列为单事务的代价之一，本决定把它降为两份
   （记录行 + 回放读），不改 20d 已冻结的单事务与取消语义。
 - `replayStates` 保留。`(table_id, seq)` 与 `(table_id, record_id, field_id, result_version DESC, seq DESC)` 让 `to_seq` 形态的
   `DISTINCT ON` 分组键命中索引前缀，不必重排整表；`to_time` 形态（`created_at <= t` + `ORDER BY record_id, field_id, seq DESC`）
@@ -137,7 +137,7 @@ type RowScopeCompiler interface {
   且与列表 / 聚合 / 导出用同一份编译产物。
 - 与 ADR-0012 决定 7 的关系：规则不变（不许把「没有保留写入」读成空），变的是判据从代理指标变成精确判据。
 - 与 ADR-0014 决定 4 的关系：仍然「用能不能答判断前置条件」，只是粒度从记录降到单元格。
-- 与 20d（ADR-0015，`docs/adr/0015-table-restore-batching.md`）的关系：不分批、单事务、取消全量回滚、10,000 上限与
+- 与 20d（[ADR-0015](0015-table-restore-batching.md)）的关系：不分批、单事务、取消全量回滚、10,000 上限与
   `RestoreProgress` 契约全部不变；本决定只改判据与行集来源，并把该 ADR 记下的「三份集合」降到两份。
 
 ## 备选与否决理由
@@ -190,7 +190,7 @@ type RowScopeCompiler interface {
    现有 `(table_id, created_at DESC)` 不匹配排序键，可能落到大排序。加 `(table_id, record_id, field_id, created_at DESC)`、
    还是只在基准上接受，由实现票用 1e5 行基准定夺。
 2. 表级恢复仍把谓词内的行连同 `data` 一次读进内存；谓词进 SQL 只缩小了集合，没有改变「全量读」的形态。
-   20d 已经裁决 M2 不分批（ADR-0015，`docs/adr/0015-table-restore-batching.md`）：整段恢复是一个事务、集合一次读完。
+   20d 已经裁决 M2 不分批（[ADR-0015](0015-table-restore-batching.md)）：整段恢复是一个事务、集合一次读完。
    改成流式读属于上限抬高之后的既定路线（ADR-0015 备选 A），不在本票范围。
 3. `warnings` 截断上限 100（`restoreWarningLimit`）与逐单元格告警的交互：10,000 记录的表可能远超 100 条，
    `WarningTotal` 仍报真实数；要不要按记录聚合展示是产品口径，留给实现票与前端。
