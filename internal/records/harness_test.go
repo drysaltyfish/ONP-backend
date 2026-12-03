@@ -395,6 +395,14 @@ func (r apiResponse) details() map[string]any {
 	return details
 }
 
+// errorStatus reads the status a conflict names in error.details, such as the
+// terminal status job.not_cancellable reports for a job that already finished.
+// str only reads top-level keys, so a dotted path through it is always empty.
+func (r apiResponse) errorStatus() string {
+	status, _ := r.details()["status"].(string)
+	return status
+}
+
 func (r apiResponse) str(key string) string {
 	value, _ := r.body[key].(string)
 	return value
