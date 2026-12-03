@@ -14,8 +14,11 @@ harness:
 history:
 	bash scripts/flatten-history.sh --check
 
+# 约定门禁 + 棘轮守卫。第二个脚本读父提交比较五个冻结基线，只允许不升高；
+# 因此 CI 的 conventions 步骤需要能读到 HEAD^（fetch-depth: 2）。
 conventions:
 	$(PYTHON) scripts/check_conventions.py
+	$(PYTHON) scripts/check_ratchets.py
 
 milestone-check: spec harness conventions history fmt-check mod-check vet test
 
