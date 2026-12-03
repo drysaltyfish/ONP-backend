@@ -386,6 +386,21 @@ go test ./internal/views  -run '^$' -bench BenchmarkViewGrouped100k -benchtime=1
 - **导入/导出**：单次导入行数上限 100,000、文件上限 50 MiB；产物 7 天过期（410），任务记录 30 天。
 - **未实现（M3–M5）**：公开表单、公式引擎、工作流、仪表盘、完整通知中心、附件字段、AI、页面、OIDC。
 
+## 遗留与后续（M2 未收口项）
+
+M2 的 19 张票与九条端到端用例全部完成，但 refactor-07 收尾（[retro](retro/2026-12-02-refactor-07.md) §8/§11）移交的开放项没有随里程碑关闭。它们属于 M2 的债，按 M2 跟踪（`M2-20`，票面在 `.scratch/m2-presentation/issues/20-m2-leftovers.md`），不并入 M3 的新功能范围。
+
+| 项 | 现状 | 处置 |
+|---|---|---|
+| 审计/告警游标 | 已签名并按 `(created_at, id)` 定序，但 payload 不绑定资源与筛选：`/admin/alerts` 的游标可在 `/admin/audit` 或换了筛选后被接受 | M2-20b：payload 加资源 + 筛选指纹，不匹配 422（兑现 FEATURES §5.4） |
+| 视图取数 | 视图侧已解析可见性与字段裁剪后，`query` 又从 tableID 解一次 `records.ReadScope` | M2-20c：照 `0818784` 的先例把已解析的 scope 传下去 |
+| 表级恢复 | 仍是单事务，10,000 条上限只为把事务压小；取消 = 全量回滚 | M2-20d：分批 + `jobs` 进度/租约，先裁决取消语义 |
+| 表级历史行谓词 | `completeSince` + `cellsCovered` 是记录级 + 字段级的保守判据 | M2-20e：`records → query` 依赖倒置（spec A3），先写 ADR |
+| 门禁棘轮 | support 116,507 B（基线 153,600、目标 61,440）、构造点 29/29、`db.One` 值无关调用 87/87（零余量） | M2-20a：冻结到实测，加 `make gate` 与抬基线守卫 |
+| lint | 钉 v1.64.8（spec D13），v2 迁移另开票 | M2-20f |
+
+已核销、不再跟踪：关系字段干跑 panic（`37f44a9`）、14 处 not-configured 守卫（refactor-08）、`m2-integration` 与 `main` 不同源（现同一 commit `544cb6d`）；不缓冲 body 的幂等指纹已作为已知限制写在 [api/overview.md](api/overview.md)。
+
 ## 与 M1 的差异
 
 | 维度 | M1 | M2 |
