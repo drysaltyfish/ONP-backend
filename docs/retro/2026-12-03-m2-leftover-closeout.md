@@ -45,7 +45,7 @@
 
 ## 4. 复盘项（按严重度）
 
-1. **并行全量套件会让门禁假红**（自动化检查／工具经济）。同机两个代理同时跑全量时，`internal/collab` 在某次 gate 里 i/o timeout 335s 失败，空载 141s 绿。已落地：`scripts/gate.sh` 用 `mkdir` 原子锁保证同一台机器同时只有一次 gate，锁被占时 exit 2 并打印持有者 pid；无主/死进程的锁自动清理。
+1. **并行全量套件会让门禁假红**（自动化检查／工具经济）。同机两个代理同时跑全量时，`internal/collab` 在某次 gate 里 i/o timeout 335s 失败，空载 141s 绿。已落地：`scripts/gate.sh` 用 `mkdir` 原子锁保证同一台机器同时只有一次 gate，锁被占时 exit 2 并打印持有者 pid；无主/死进程的锁自动清理。收口当天再复现一次（镜像 clone 演练与全量套件同时跑）：`TestResumeWindowCountBoundary` 162s 失败，演练结束、机器空载后复跑 32 包全绿——同一个形态，说明锁只守得住 `gate.sh`，守不住「顺手再起一份测试」。
 2. **棘轮基线只在合并态测量**（自动化检查）。已落地在 `docs/agents/agent-delegation.md` 的「环境事实」：分支上的实测值会被先合入的票改掉，合并方负责在合并态重测并在合并提交说明里写清来源。
 3. **票面「现状」必须可复算**（编码标准→机械检查）。本轮有三条现状叙述被证伪（20c 的「解析两遍」、20e 的「spec 候选 A3」、20h 的失败注入不可达）。已落地在 `docs/agents/issue-tracker.md`：写 `file:line`／命令输出／会失败的用例，派单前自己跑一遍。
 4. **派单必须给 `.scratch` 绝对路径**（信息可达性）。worktree 是干净检出，`.scratch/` 被 gitignore，代理在 worktree 里读不到票面。已落地在派单模板的「环境事实」。
@@ -96,4 +96,5 @@
 - 校验：`git rev-parse HEAD^{tree} pre-flatten/2026-12-03^{tree}` 一致；`--no-merges` 的 `an|ad|s` 多重集 diff 为空；含 committer 全字段（`an|ae|aD|cn|ce|cD|s`）的多重集 diff 也为空；`flatten-history.sh --check` = 2 列。
 - 本次没有「被消除的 merge」可列：10 张票的合入都带第二父侧提交，102 个 merge 全部按原 merge 树重建；`conflicts=1` 的那一个提交的 patch hunk 有重锚定（tree 一致保证内容等价）。
 - 分支归位：`main` = `m2-integration` = `4599696`；`origin/main` 仍是旧历史。**未 push**，force-push 属团队决定。本留档的补记提交都在新历史之上，`--check` 仍为 2 列。
+- 线性化后复跑：`go test ./... -count=1` → 32 个包 ok、0 FAIL；`harnessmetrics`/`check_conventions`/`check_ratchets`/`validate_openapi`/`gofmt`/`go mod tidy -diff`/`go vet` 全部 OK；`bash scripts/gate.sh` 在 `b2a2060` 绿。
 
