@@ -295,6 +295,11 @@ func Build(ctx context.Context, d Deps) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The table-level restore compiles its stored row predicate through the
+	// query slice's SQL adapter (ADR-0016): query imports records, so the
+	// compiler is bound after construction like the publisher and the link
+	// validator, and Ready below refuses a graph that serves without it.
+	recordsSvc.BindRowScopeCompiler(querySvc)
 	viewsSvc, err := views.New(views.Deps{
 		Pool: pool, Audit: auditSvc, Log: log, Clock: clk, IDs: ids,
 		Policy: policySvc, Config: cfgSvc, Records: querySvc, Registry: registry,

@@ -35,9 +35,10 @@ type TableStore interface {
 // The relation maintenance, the job framework and the search index have no
 // dependency cycle (search does not import this package; the maintainer only
 // needs the field type registry and an id generator), so they are fields. The
-// two seams that do close a cycle — the collaboration fan-out and link's
-// database-backed value validator, which both import this package — are bound
-// after construction with BindPublisher / BindFieldValidator and verified by
+// three seams that do close a cycle — the collaboration fan-out, link's
+// database-backed value validator and the query slice's row predicate compiler,
+// which all import this package — are bound after construction with
+// BindPublisher / BindFieldValidator / BindRowScopeCompiler and verified by
 // Ready.
 type Deps struct {
 	Pool  *pgxpool.Pool
@@ -94,6 +95,42 @@ type Service struct {
 	jobs JobService
 	// search is the derived full-table search index of ticket 17.
 	search SearchIndex
+	// rowScope is the late-bound compiler of a stored row predicate into SQL
+	// (ADR-0016). The query slice imports this package, so the seam cannot be
+	// constructor input.
+	rowScope RowScopeCompiler
+}
+
+// ScopeClause is one parameterized SQL fragment over the records table.
+//
+// It is what a RowScopeCompiler returns: the caller ANDs SQL onto the WHERE
+// clause of a statement whose outer relation is named records, and appends Args
+// in the same order. Placeholders are numbered from the firstArg the compiler
+// was called with, so the fragment can be appended after the caller's own
+// arguments without renumbering.
+type ScopeClause struct {
+	SQL  string
+	Args []any
+}
+
+// RowScopeCompiler compiles a stored row predicate into SQL. query implements
+// it; records holds it as a late-bound seam because query imports records.
+//
+// The contract of RowScopeClause:
+//
+//   - The fragment is only ever an AND term; the outer relation must be named
+//     records (a lookup fragment correlates on records.id, and its inner data
+//     refers to the target-row alias t).
+//   - Values travel as parameters only; placeholders start at firstArg and Args
+//     is in placeholder order.
+//   - A predicate whose Restricts() is false yields an empty fragment (no AND
+//     term), exactly like the read path.
+//   - A predicate that cannot be evaluated (unknown field, operator not
+//     applicable, malformed comparison value) compiles to FALSE, never to an
+//     empty fragment and never to a 500: an empty fragment would let every row
+//     through, which is the opposite of what the stored boundary means.
+type RowScopeCompiler interface {
+	RowScopeClause(ctx context.Context, scope ReadScope, firstArg int) (ScopeClause, error)
 }
 
 // New builds the service. Every constructor input is required: a composition
@@ -145,10 +182,18 @@ func (s *Service) BindPublisher(p Publisher) { s.publisher = p }
 // be constructor input; Ready refuses a graph that serves without it.
 func (s *Service) BindFieldValidator(v FieldValueValidator) { s.fieldValues = v }
 
-// Ready reports the composition facts New cannot check for itself: the two
+// BindRowScopeCompiler installs the compiler of a stored row predicate into SQL
+// (ADR-0016). The query slice imports this package, so the seam cannot be
+// constructor input; Ready refuses a graph that serves without it, because the
+// table-level restore would otherwise read every row of the table instead of the
+// rows the caller's authorization scopes in.
+func (s *Service) BindRowScopeCompiler(c RowScopeCompiler) { s.rowScope = c }
+
+// Ready reports the composition facts New cannot check for itself: the three
 // cycle-bound seams. The composition root calls it once before the graph
 // serves, so a forgotten binding is a start-up failure instead of a write that
-// quietly stops broadcasting or stops validating link targets.
+// quietly stops broadcasting, stops validating link targets or a table restore
+// that reads rows the caller's row predicate hides.
 func (s *Service) Ready() error {
 	var missing []string
 	if s.publisher == nil {
@@ -156,6 +201,9 @@ func (s *Service) Ready() error {
 	}
 	if s.fieldValues == nil {
 		missing = append(missing, "field value validator")
+	}
+	if s.rowScope == nil {
+		missing = append(missing, "row scope compiler")
 	}
 	if len(missing) == 0 {
 		return nil

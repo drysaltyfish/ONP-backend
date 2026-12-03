@@ -57,6 +57,12 @@ func (wiringValidator) Prepare(context.Context, data.Table, []data.Field) (recor
 	return nil, nil
 }
 
+type wiringRowScope struct{}
+
+func (wiringRowScope) RowScopeClause(context.Context, records.ReadScope, int) (records.ScopeClause, error) {
+	return records.ScopeClause{}, nil
+}
+
 // wiringDeps is the smallest complete construction input: every required seam
 // is present with an explicit stand-in, so a case can remove exactly one and
 // attribute the failure.
@@ -95,11 +101,12 @@ func TestNewRejectsAMissingAcyclicSeam(t *testing.T) {
 	}
 }
 
-// TestReadyRejectsUnboundCycleSeams: the collaboration channel and link's value
-// validator both import this package, so they cannot be constructor input. They
-// are bound after New, and Ready is the start-up gate the composition root
-// calls: a graph that never binds them fails before it serves, instead of
-// degrading the first write.
+// TestReadyRejectsUnboundCycleSeams: the collaboration channel, link's value
+// validator and the query slice's row predicate compiler all import this
+// package, so they cannot be constructor input. They are bound after New, and
+// Ready is the start-up gate the composition root calls: a graph that never
+// binds them fails before it serves, instead of degrading the first write (or,
+// for the compiler, reading rows the caller's row predicate hides).
 func TestReadyRejectsUnboundCycleSeams(t *testing.T) {
 	svc, err := newRecordsService(wiringDeps())
 	if err != nil {
@@ -117,7 +124,15 @@ func TestReadyRejectsUnboundCycleSeams(t *testing.T) {
 		t.Fatal("a service without a field value validator must fail the start-up gate")
 	}
 	svc.BindFieldValidator(wiringValidator{})
+	err = svc.Ready()
+	if err == nil {
+		t.Fatal("a service without a row scope compiler must fail the start-up gate")
+	}
+	if !strings.Contains(err.Error(), "row scope compiler") {
+		t.Fatalf("Ready = %v, want it to name the missing row scope compiler", err)
+	}
+	svc.BindRowScopeCompiler(wiringRowScope{})
 	if err := svc.Ready(); err != nil {
-		t.Fatalf("Ready after both bindings = %v, want nil", err)
+		t.Fatalf("Ready after all bindings = %v, want nil", err)
 	}
 }
