@@ -8,13 +8,18 @@ import (
 	"github.com/bitnp/onp-backend/internal/fieldtype"
 	"github.com/bitnp/onp-backend/internal/policy"
 	"github.com/bitnp/onp-backend/internal/query"
+	"github.com/bitnp/onp-backend/internal/records"
 )
 
 // stubRecordReader is the record read pipeline of the construction case: the
 // constructor only stores it, so the methods are never called.
 type stubRecordReader struct{}
 
-func (stubRecordReader) Page(context.Context, string, query.Request) (query.Page, error) {
+func (stubRecordReader) PrepareScope(context.Context, string) (records.ReadScope, error) {
+	return records.ReadScope{}, nil
+}
+
+func (stubRecordReader) PageInScope(context.Context, records.ReadScope, query.Request) (query.Page, error) {
 	return query.Page{}, nil
 }
 
