@@ -149,6 +149,14 @@ func extendLease(ctx context.Context, q db.Querier, id, workerID string, until, 
 
 // setProgress records the progress of a job the worker still owns. It reports
 // false once the row stopped being this worker's.
+//
+// A stored cancel request outranks the progress phase (ADR-0015 decision 6):
+// the row keeps phase=cancelling until the handler returned, so a long-running
+// attempt that keeps reporting progress still shows "cancelling" to the
+// operator instead of covering it with the progress phase. The update still
+// writes the progress and the owner predicate still decides whether this
+// worker may write at all; a row that matches is this worker's, so a zero row
+// count means the lease was lost, never that the phase was left alone.
 func setProgress(ctx context.Context, q db.Querier, id, workerID string, percent int, phase string) (bool, error) {
 	if percent < 0 {
 		percent = 0
@@ -156,7 +164,7 @@ func setProgress(ctx context.Context, q db.Querier, id, workerID string, percent
 	if percent > 100 {
 		percent = 100
 	}
-	tag, err := q.Exec(ctx, `UPDATE jobs SET progress=$3, phase=$4 WHERE `+ownedRunning,
+	tag, err := q.Exec(ctx, `UPDATE jobs SET progress=$3, phase = CASE WHEN phase='cancelling' THEN phase ELSE $4 END WHERE `+ownedRunning,
 		id, workerID, percent, phase)
 	if err != nil {
 		return false, err
