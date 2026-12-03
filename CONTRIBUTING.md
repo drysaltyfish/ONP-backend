@@ -42,7 +42,7 @@ go test ./... -count=1              # 波次/合并前跑全量
 | `make history` | `git log --graph` 并行轨道数检查（≤3） |
 | `make fmt-check` / `make mod-check` | `gofmt -l` 与 `go mod tidy -diff` 必须无输出 |
 | `make vet` / `make test` / `make test-race` | vet / 默认并发度全量测试 / `-race -p 1`（CI 的 Test 步骤就是它） |
-| `make lint` | golangci-lint；版本由 CI 钉在 v1.64.8（spec D13），本地装同一版本 |
+| `make lint` | golangci-lint v2.5.0（spec D13）；CI 的 lint job 钉同一版本并直接跑 `make lint` |
 | `make milestone-check` | 里程碑收尾闸门：spec + harness + conventions + history + fmt-check + mod-check + vet + test |
 
 CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在**所有分支**的 push 与 PR 上跑同一组 recipe：`spec` / `test` / `milestone` / `history` / `lint` / `image` 六个 job，其中 `milestone` 就是一条 `make milestone-check`；检查项 × 本地 × CI × 是否可绕过的对照表见 [docs/testing.md](docs/testing.md#门禁矩阵票-29-实测2026-12-02)。

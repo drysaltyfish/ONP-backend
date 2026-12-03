@@ -1,11 +1,25 @@
-# golangci-lint v1 configuration. The version is pinned in CI
-# (.github/workflows/ci.yml, spec D13); moving to v2 rewrites this file and is
-# its own ticket.
-run:
-  timeout: 5m
+# golangci-lint v2 configuration (the "version: 2" schema below is required by v2).
+#
+# The version is pinned in CI (.github/workflows/ci.yml, lint job) and repeated
+# in the Makefile's lint comment for local runs (spec D13). Local and CI run the
+# same recipe:
+#
+#   golangci-lint run --timeout=10m
+#
+# Local reproduction of the pinned v2 tool needs Go 1.25.5: the checkout's Go
+# 1.27 makes the tool's bundled x/tools read export data it does not know.
+#
+#   GOTOOLCHAIN=go1.25.5 go install \
+#       github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.5.0
+#   GOTOOLCHAIN=go1.25.5 make lint
+#
+# This file was rewritten whole for v2: v1's "disable-all" is now
+# "default: none", exclusion rules moved under "linters.exclusions", and
+# gosimple/stylecheck were merged into staticcheck.
+version: "2"
 
 linters:
-  disable-all: true
+  default: none
   enable:
     # Type-aware correctness and dead code: the three the gate already had.
     - govet
@@ -16,13 +30,42 @@ linters:
     - errcheck
     # Wrapped-error misuse: comparisons and formatting that lose the cause.
     - errorlint
-    # The rest of staticcheck: deprecated APIs, unreachable code, simplifications.
+    # staticcheck's SA checks: deprecated APIs, unreachable code, discarded
+    # results. v2 also merged the S (gosimple), ST (stylecheck) and QF
+    # (quickfix) suites into this linter, but v1 ran those only when the
+    # separate gosimple/stylecheck linters were enabled, and this gate never
+    # enabled them. checks: [SA*] below is therefore v1-equivalent, not a
+    # relaxation: enabling S/ST/QF would widen the rule set and is its own
+    # ticket. The six pre-existing findings it would surface are:
+    #   internal/app/m2_harness_test.go:320 (S1005)
+    #   internal/audit/http.go:129 (S1016)
+    #   internal/fieldtype/decimal.go:17 (QF1003)
+    #   internal/identity/service_tenant.go:124 (QF1001)
+    #   internal/link/harness_test.go:454 (S1005)
+    #   internal/records/restore.go:74 (S1016)
     - staticcheck
-
-issues:
-  exclude-rules:
-    # Test code deliberately ignores errors on cleanup paths (defer Close) and
-    # reports them through t.Fatalf; errcheck there is noise, not a finding.
-    - path: _test\.go
-      linters:
-        - errcheck
+  settings:
+    staticcheck:
+      checks:
+        - SA*
+  exclusions:
+    # v1's default exclusions, carried over by the migration: generated code,
+    # the vendored-style paths, and the standard error-handling exclusion for
+    # errcheck on Fprintf/deferred Close. Keeping them is what makes this
+    # migration rule-for-rule rather than a quiet tightening.
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      # Test code deliberately ignores errors on cleanup paths (defer Close) and
+      # reports them through t.Fatalf; errcheck there is noise, not a finding.
+      - path: _test\.go
+        linters:
+          - errcheck
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
