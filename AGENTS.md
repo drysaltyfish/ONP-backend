@@ -36,11 +36,11 @@ JSON 端点必须走 `httpx.Endpoint`，路径参数、解码、分页、错误�
 
 ### Test harness
 
-服务装配只有 `app.Build` 一个来源，测试统一用 `testutil.NewStack`。详见 `docs/agents/test-harness.md`。
+服务装配只有 `app.Build` 一个来源，测试统一用 `testutil.NewStack`。详见 `docs/agents/test-harness.md`。本机没有 `make` 时，直接执行 Makefile 里该 recipe 的原文命令（如 `go test -timeout 30m ./...`、`go run ./scripts/harnessmetrics`、`bash scripts/gate.sh`）。
 
 ### Test database
 
-测试（单元、集成、契约）统一使用 **embedded-postgres** 启动临时 PostgreSQL，不依赖外部数据库或共享实例；生产与部署仍通过 `DATABASE_URL` 使用外部 PostgreSQL。详见 `docs/testing.md`。
+测试（单元、集成、契约）统一使用 **embedded-postgres** 启动临时 PostgreSQL，不依赖外部数据库或共享实例；生产与部署仍通过 `DATABASE_URL` 使用外部 PostgreSQL。详见 `docs/testing.md`。本机没有 `make` 时跑 recipe 原文（`go test -timeout 30m ./...`）；首次运行会下载并解压 embedded-postgres 16.4.0 二进制，属正常，不是卡住。
 
 ### Reference material
 
