@@ -142,6 +142,9 @@ cmd/onp/main.go
 | [0011](docs/adr/0011-record-links-source-of-truth.md) | `record_links` 是关系唯一事实源，jsonb 关联值是派生快照 |
 | [0012](docs/adr/0012-history-retention-and-restore.md) | 变更历史来自 `operations`，恢复是一次新的写入 |
 | [0013](docs/adr/0013-search-tokenizer-model.md) | 全表搜索用 gse 分词 + `simple` tsvector，不依赖扩展 |
+| [0014](docs/adr/0014-strategy-and-enforcement-in-one-layer.md) | 策略声明与执行必须在同一层，拒绝第三条判定路径 |
+| [0015](docs/adr/0015-table-restore-batching.md) | 表级恢复不分批：单事务原子回滚优先于进度颗粒度 |
+| [0016](docs/adr/0016-history-predicate-inversion.md) | 历史完整判据收在单元格级，行谓词改由 query 编译 |
 
 ## 8. 工程约定（横切）
 
