@@ -28,6 +28,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The ratchet guard compares HEAD with HEAD^ (scripts/check_ratchets.py):
+          # a depth-1 checkout makes that comparison impossible and the script
+          # exits non-zero instead of passing silently.
+          fetch-depth: 2
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25'
@@ -48,6 +53,11 @@ jobs:
       - name: Convention gate
         if: steps.probe.outputs.skip == 'false'
         run: python scripts/check_conventions.py
+      # The five frozen baselines may only go down; this step compares them with
+      # the parent commit, so a ticket cannot raise a budget to pass the gate.
+      - name: Ratchet guard
+        if: steps.probe.outputs.skip == 'false'
+        run: python scripts/check_ratchets.py
       - name: Vet
         if: steps.probe.outputs.skip == 'false'
         run: go vet ./...
