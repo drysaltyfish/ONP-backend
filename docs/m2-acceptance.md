@@ -394,7 +394,7 @@ M2 的 19 张票与九条端到端用例全部完成，但 refactor-07 收尾（
 |---|---|---|
 | 审计/告警游标 | 已签名并按 `(created_at, id)` 定序，但 payload 不绑定资源与筛选：`/admin/alerts` 的游标可在 `/admin/audit` 或换了筛选后被接受 | M2-20b：payload 加资源 + 筛选指纹，不匹配 422（兑现 FEATURES §5.4） |
 | 视图取数 | 视图侧已解析可见性与字段裁剪后，`query` 又从 tableID 解一次 `records.ReadScope` | M2-20c：照 `0818784` 的先例把已解析的 scope 传下去 |
-| 表级恢复 | 仍是单事务，10,000 条上限只为把事务压小；取消 = 全量回滚 | M2-20d：分批 + `jobs` 进度/租约，先裁决取消语义 |
+| 表级恢复 | 单事务；`RestoreRecordLimit`=10,000 是规格常量。分批会同时违反 F-CLB-005 的「单事务」与「取消 → 事务整体回滚」 | 已裁决 M2 不分批（[ADR-0015](adr/0015-table-restore-batching.md)）；M2-20h 修伴生的 `setProgress` 相位覆盖并补并发/失败证据 |
 | 表级历史行谓词 | `completeSince` + `cellsCovered` 是记录级 + 字段级的保守判据 | M2-20e：`records → query` 依赖倒置（spec A3），先写 ADR |
 | 门禁棘轮 | support 116,507 B（基线 153,600、目标 61,440）、构造点 29/29、`db.One` 值无关调用 87/87（零余量） | M2-20a：冻结到实测，加 `make gate` 与抬基线守卫 |
 | lint | 钉 v1.64.8（spec D13），v2 迁移另开票 | M2-20f |
