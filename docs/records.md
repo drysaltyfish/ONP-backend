@@ -287,7 +287,11 @@ type FieldValueCheck interface {
 （`details.current`/`details.limit`）。计数在排队之前同步完成，被拒绝的请求不产生 Job。
 
 **任务与广播**：表级恢复排队 `table_restore`，worker 在**单事务**内重放全部记录，进度按已重放记录数推进
-（`progress` + `phase=restoring`）；取消 → 事务整体回滚，Job 终态 `cancelled`，库里看不到任何写入。
+（`progress` + `phase=restoring`）。事务从重放第一条记录之前就持有该表的行锁（`SELECT … FOR UPDATE`），
+直到提交或回滚才释放，所以同一张表上的其它写事务（包括第二次恢复）在恢复期间排队。整段恢复是一个事务：
+取消或任何失败都整体回滚，Job 终态分别是 `cancelled` 与 `failed`，库里看不到任何写入——`operations`、
+`history.restore` 审计、`tables.seq` 与 `table_changed` 摘要帧都不存在，只剩任务行的终态与 `job.fail`/`job.cancel`
+审计。因此 `progress` 只表示「重放走到第几条记录」，不表示「已提交多少」；没有分批，也就没有「已提交条数」。
 记录级与表级恢复的 `operations` 都以 `broadcast_status=suppressed` 落库，提交后广播一条
 `table_changed{reason:"restore", records_changed, seq_from, seq_to, actor_id, at}` 摘要帧（客户端据此刷新，
 不逐条重放）；广播失败只记日志与告警，不回滚已提交的恢复。
@@ -298,7 +302,9 @@ type FieldValueCheck interface {
 
 **已知取舍**：受影响记录在排队时算一次、执行时再算一次（期间写入会让两次结果不同，执行侧以自己那次为准）；
 `limit.restore_records` 目前是常量 10,000（规格固定值），尚未注册成租户可覆盖的配置键；
-软删记录不参与表级恢复（删除是记录级事件，不是单元格历史）。
+软删记录不参与表级恢复（删除是记录级事件，不是单元格历史）；
+同一张表的两次并发恢复由表行锁串行化（而不是 `jobs.tenant_concurrency`）：第二个恢复在第一次提交或回滚之后
+才进入事务，重放到同一点后以 `records_changed=0` 的 succeeded 结束，客户端把 0 当作「无需恢复」，不需要 409。
 
 ### 迁移与广播状态
 
