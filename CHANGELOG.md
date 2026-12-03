@@ -85,6 +85,15 @@ M1 数据内核与实时协同，以及随后的六组行为保持型重构。
 - `records.broadcast` 告警源未登记导致归因退化为 `unclassified`。
 - 零值 `httpx.Result.Status` 与 nil body 的响应头行为。
 
+### M2 收口（2026-12-03，M2-20a–20k）
+
+- 门禁：新增 `scripts/gate.sh` + `make gate`（合并前按上次全绿点跑改动包）与 `scripts/check_ratchets.py`（棘轮只降不升，CI 拦抬高）；`scripts/check_conventions.py` 拆成 25 个检查模块（入口与输出不变）；CI 不再为备份 ref 跑全量。
+- 恢复：表级恢复的完整判据下沉到单元格——唯一保留写入在目标点之后的单元格不再被静默清空，不可回答的非空单元格逐条跳过并带 `field_id`（`history.incomplete`）；行谓词改由 query 编译成 SQL（`records.RowScopeCompiler`），表级恢复的行集只有一处产地；[ADR-0015](docs/adr/0015-table-restore-batching.md) 裁决 M2 不分批、[ADR-0016](docs/adr/0016-history-predicate-inversion.md) 记录判据与倒置。
+- 游标：审计与告警列表的游标绑定资源与筛选，跨列表/改筛选一律 422；改动前签发的游标一次性失效（预期破坏性变更，客户端从第一页重来）。
+- 视图取数：`query.Page` 拆成 `PrepareScope` + `PageInScope`，视图读一次解析读上下文。
+- 任务：`jobs.setProgress` 不再覆盖 `phase=cancelling`，长时间上报进度的任务在取消后不再显示回退的相位。
+- lint：golangci-lint 迁到 v2.5.0，`staticcheck` 钉 `SA*` 保持 v1 等价，本地与 CI 共用 `make lint`。
+- 棘轮冻结（合并态实测）：support 116,749 B、构造点 29、`errs.Internal` 26、自造 cause 8、值无关 `db.One` 87。
 ### Security
 
 - audit 旧的无签名游标失效一次（改为 HMAC 签名）；旧游标请求返回 422，属预期破坏性变更。
