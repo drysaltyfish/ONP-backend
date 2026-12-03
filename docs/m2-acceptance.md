@@ -392,7 +392,7 @@ M2 的 19 张票与九条端到端用例全部完成，但 refactor-07 收尾（
 
 | 项 | 现状 | 处置 |
 |---|---|---|
-| 审计/告警游标 | 已签名并按 `(created_at, id)` 定序，但 payload 不绑定资源与筛选：`/admin/alerts` 的游标可在 `/admin/audit` 或换了筛选后被接受 | M2-20b：payload 加资源 + 筛选指纹，不匹配 422（兑现 FEATURES §5.4） |
+| 审计/告警游标 | 已签名并按 `(created_at, id)` 定序；`M2-20b` 起 payload 再绑定资源与筛选指纹，跨列表/改筛选一律 422（兑现 FEATURES §5.4） | 已完成（`41a3ebf`）：旧游标一次性失效，客户端从第一页重来 |
 | 视图取数 | 视图侧已解析可见性与字段裁剪后，`query` 又从 tableID 解一次 `records.ReadScope` | M2-20c：照 `0818784` 的先例把已解析的 scope 传下去 |
 | 表级恢复 | 单事务；`RestoreRecordLimit`=10,000 是规格常量。分批会同时违反 F-CLB-005 的「单事务」与「取消 → 事务整体回滚」 | 已裁决 M2 不分批（[ADR-0015](adr/0015-table-restore-batching.md)）；M2-20h 修伴生的 `setProgress` 相位覆盖并补并发/失败证据 |
 | 表级历史行谓词 | 已裁决：完整判据下沉到单元格（去掉 `completeSince`/`cellsCovered` 两个代理指标），行谓词改由 query 编译、对 records 后置绑定 | [ADR-0016](adr/0016-history-predicate-inversion.md)；实现另票 M2-20j（未派单） |
