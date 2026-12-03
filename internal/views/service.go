@@ -30,8 +30,16 @@ import (
 // query service already applies the record action, the row predicate, the field
 // permission trimming and the pagination, and it compiles the aggregate the
 // group summary of a grouped read is built from.
+//
+// The page read is split into its two halves on purpose: the view read resolves
+// the read scope once (PrepareScope) and then reads inside it (PageInScope), so
+// the policy, the field catalogue and the row predicate of one request are
+// resolved once (ticket 20c). There is deliberately no table-id page entry in
+// this seam: a view read that could hand the table id down would let the page
+// entry resolve the same read context a second time.
 type RecordReader interface {
-	Page(ctx context.Context, tableID string, req query.Request) (query.Page, error)
+	PrepareScope(ctx context.Context, tableID string) (records.ReadScope, error)
+	PageInScope(ctx context.Context, scope records.ReadScope, req query.Request) (query.Page, error)
 	Aggregate(ctx context.Context, tableID string, req query.AggregateRequest) (query.AggregateResult, error)
 }
 
@@ -634,7 +642,15 @@ func (s *Service) readPage(ctx context.Context, located viewContext, form pagina
 	if len(plan.Group) > 0 {
 		request.GroupOrder = groupFieldIDs(plan.Group)
 	}
-	page, err := s.records.Page(ctx, located.table.ID, request)
+	// The read scope is resolved once, here, and the page entry reads inside it:
+	// the policy, the field catalogue and the row predicate are the expensive
+	// half of this request, so resolving them again inside the page entry would
+	// repeat the same work (ticket 20c).
+	scope, err := s.records.PrepareScope(ctx, located.table.ID)
+	if err != nil {
+		return Page{}, err
+	}
+	page, err := s.records.PageInScope(ctx, scope, request)
 	if err != nil {
 		return Page{}, err
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/bitnp/onp-backend/internal/configsvc"
 	"github.com/bitnp/onp-backend/internal/data"
 	"github.com/bitnp/onp-backend/internal/fieldtype"
+	"github.com/bitnp/onp-backend/internal/platform/errs"
 	"github.com/bitnp/onp-backend/internal/records"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -171,13 +172,42 @@ type Snapshot struct {
 // rather than widen (the write path takes the same position).
 var errPredicateUnevaluable = errors.New("query: the row predicate cannot be evaluated")
 
-// Page reads one page of the table the caller may read.
+// PrepareScope resolves the read context of one page read: the table the caller
+// authenticated, its active fields and the caller's effective authorization
+// (with the row predicate and the readable field set that come with it).
+//
+// It is the read half of Page and the entry a caller uses when it must resolve
+// the scope once and then read inside it: a view read already has the table and
+// the plan, and handing the table id to a page entry that resolved the scope
+// again would resolve the same read context twice in one request (ticket 20c).
+func (s *Service) PrepareScope(ctx context.Context, tableID string) (records.ReadScope, error) {
+	return s.records.ReadScope(ctx, tableID)
+}
+
+// PageInScope reads one page inside an already prepared read scope. It never
+// resolves the scope again, so a caller that prepared one scope for several
+// page reads (the view records read prepares it for its own read) keeps the same
+// policy, field catalogue and row predicate for all of them.
+//
+// A zero scope is refused as an internal error: it is a caller that forgot to
+// prepare, and reading with it would answer an empty page instead of naming the
+// defect (SnapshotPage takes the same position for its own entry).
+func (s *Service) PageInScope(ctx context.Context, scope records.ReadScope, req Request) (Page, error) {
+	if scope.Table.ID == "" {
+		return Page{}, errs.Internal(errors.New("query: page needs a prepared scope"))
+	}
+	return s.pageScope(ctx, s.pool, scope, req)
+}
+
+// Page reads one page of the table the caller may read. It is PrepareScope and
+// PageInScope composed, so a caller that only reads one page keeps the original
+// entry and its error codes.
 func (s *Service) Page(ctx context.Context, tableID string, req Request) (Page, error) {
-	scope, err := s.records.ReadScope(ctx, tableID)
+	scope, err := s.PrepareScope(ctx, tableID)
 	if err != nil {
 		return Page{}, err
 	}
-	return s.pageScope(ctx, s.pool, scope, req)
+	return s.PageInScope(ctx, scope, req)
 }
 
 // catalog builds the field catalogue of one read scope and narrows it to the
