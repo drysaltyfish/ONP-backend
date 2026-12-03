@@ -386,20 +386,20 @@ go test ./internal/views  -run '^$' -bench BenchmarkViewGrouped100k -benchtime=1
 - **导入/导出**：单次导入行数上限 100,000、文件上限 50 MiB；产物 7 天过期（410），任务记录 30 天。
 - **未实现（M3–M5）**：公开表单、公式引擎、工作流、仪表盘、完整通知中心、附件字段、AI、页面、OIDC。
 
-## 遗留与后续（M2 未收口项）
+## 遗留与后续（2026-12-03 收口）
 
-M2 的 19 张票与九条端到端用例全部完成，但 refactor-07 收尾（[retro](retro/2026-12-02-refactor-07.md) §8/§11）移交的开放项没有随里程碑关闭。它们属于 M2 的债，按 M2 跟踪（`M2-20`，票面在 `.scratch/m2-presentation/issues/20-m2-leftovers.md`），不并入 M3 的新功能范围。
+refactor-07 收尾移交的开放项已按 M2-20a–20k 全部收口，留档与复盘见 [retro/2026-12-03-m2-leftover-closeout.md](retro/2026-12-03-m2-leftover-closeout.md)：
 
-| 项 | 现状 | 处置 |
-|---|---|---|
-| 审计/告警游标 | 已签名并按 `(created_at, id)` 定序；`M2-20b` 起 payload 再绑定资源与筛选指纹，跨列表/改筛选一律 422（兑现 FEATURES §5.4） | 已完成（`41a3ebf`）：旧游标一次性失效，客户端从第一页重来 |
-| 视图取数 | 视图侧已解析可见性与字段裁剪后，`query` 又从 tableID 解一次 `records.ReadScope` | 已完成（`211ba3a`）：`Page` 拆成 `PrepareScope` + `PageInScope`，views 一次解析；分组取数与视图计划的残余记 20i |
-| 表级恢复 | 单事务；`RestoreRecordLimit`=10,000 是规格常量。分批会同时违反 F-CLB-005 的「单事务」与「取消 → 事务整体回滚」 | 已裁决 M2 不分批（[ADR-0015](adr/0015-table-restore-batching.md)）；`setProgress` 相位覆盖已修、取消/并发/失败证据已补（`9b84f44`） |
-| 表级历史行谓词 | 已裁决：完整判据下沉到单元格（去掉 `completeSince`/`cellsCovered` 两个代理指标），行谓词改由 query 编译、对 records 后置绑定 | 已完成（`846e3f8`，M2-20j）：判据收在单元格、`history.incomplete` 逐单元格并带 `field_id`；行谓词经 `records.RowScopeCompiler` 在恢复读的 SQL 里限定行集；见 [ADR-0016](adr/0016-history-predicate-inversion.md) |
-| 门禁棘轮 | support 116,749 B（合并态实测；目标 61,440）、构造点 29/29、`errs.Internal` 26、自造 cause 8、`db.One` 值无关调用 87（零余量） | 已冻结到实测（`a727541`）：新增 `scripts/check_ratchets.py`（抬高即红）、`make gate`、CI 排除备份 ref |
-| lint | 钉 v1.64.8（spec D13），v2 迁移另开票 | 已迁到 v2.5.0：`staticcheck` 钉 `SA*` 保持 v1 等价，本地与 CI 共用 `make lint`（`93e2d99`） |
+- **审计/告警游标**：payload 绑定资源与筛选指纹，跨列表/改筛选一律 422（`41a3ebf`）；改动前签发的游标一次性失效，客户端从第一页重来。
+- **视图取数**：`query.Page` 拆成 `PrepareScope` + `PageInScope`，视图读一次解析读上下文（`211ba3a`）。
+- **表级恢复**：裁决 M2 不分批（[ADR-0015](adr/0015-table-restore-batching.md)），`setProgress` 相位覆盖已修（`9b84f44`）；完整判据下沉到单元格、行谓词改由 query 编译（[ADR-0016](adr/0016-history-predicate-inversion.md)，`5a749dc`）。
+- **门禁棘轮**：冻结到合并态实测，新增 `scripts/check_ratchets.py`（抬高即红）与 `make gate`（`a727541`）。
+- **lint**：迁到 v2.5.0，`staticcheck` 钉 `SA*` 保持 v1 等价（`93e2d99`）。
+- **工具**：conventions 拆成 25 个检查模块（入口保留）、`clean-worktrees.sh`、合并协议补 CI 结论回写（`b8e8e00`）。
 
-已核销、不再跟踪：关系字段干跑 panic（`37f44a9`）、14 处 not-configured 守卫（refactor-08）、`m2-integration` 与 `main` 不同源（现同一 commit `544cb6d`）；不缓冲 body 的幂等指纹已作为已知限制写在 [api/overview.md](api/overview.md)。
+唯一不做：**20i**（分组取数与视图计划的二次解析）。属性能/一致性微调，会牵动 `EffectiveRead` 的字段语义（scope 只带「可读字段」而视图计划要「全部活动字段」），记录在 20c 的 Comments，留给后续性能专项。
+
+已核销、无需再跟：关系字段干跑 panic（`37f44a9`）、14 处 not-configured 守卫（refactor-08）、`m2-integration` 与 `main` 不同源（现同一 commit）、不缓冲 body 的幂等指纹（已知限制，见 [api/overview.md](api/overview.md)）。
 
 ## 与 M1 的差异
 
