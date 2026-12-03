@@ -27,6 +27,20 @@ func (h *harness) ageOperations(recordID string) {
 	}
 }
 
+// ageRecord moves one record's creation time outside the retention window. The
+// operation log alone is not enough: every operation of a record is at least as
+// new as the record, so a fixture that ages only the operations describes a
+// state the write path cannot reach (ADR-0016, 代价一). A record older than the
+// window is what lets the purge remove its creation writes.
+func (h *harness) ageRecord(recordID string) {
+	h.t.Helper()
+	if _, err := h.pool.Exec(context.Background(),
+		"UPDATE records SET created_at = created_at - interval '200 days' WHERE id=$1",
+		recordID); err != nil {
+		h.t.Fatalf("age the record %s: %v", recordID, err)
+	}
+}
+
 // ageFieldOperations moves the operations of one cell outside the retention
 // window. It reproduces the state the daily purge leaves behind for a field
 // that was written once and never again while the rest of the record kept
@@ -63,14 +77,58 @@ func errorCode(err error) string {
 
 // warningCodes lists the warning codes of a restore response.
 func warningCodes(res apiResponse) []string {
+	return warningValues(res, "code")
+}
+
+// warningFields lists the field IDs of the warnings of a restore response. A
+// per-cell history warning names its cell: the replay skipped that cell, not
+// the whole record (ADR-0016 decision 1).
+func warningFields(res apiResponse) []string {
+	return warningValues(res, "field_id")
+}
+
+// warningValues reads one string member of every warning entry.
+func warningValues(res apiResponse, member string) []string {
 	entries, _ := res.body["warnings"].([]any)
-	codes := make([]string, 0, len(entries))
+	values := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		item, _ := entry.(map[string]any)
-		code, _ := item["code"].(string)
-		codes = append(codes, code)
+		value, _ := item[member].(string)
+		values = append(values, value)
 	}
-	return codes
+	return values
+}
+
+// sameStrings reports whether two string lists hold the same entries, ignoring
+// order: a warning list is sorted deterministically, but the assertion is about
+// which warnings exist.
+func sameStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	counts := make(map[string]int, len(left))
+	for _, value := range left {
+		counts[value]++
+	}
+	for _, value := range right {
+		if counts[value] == 0 {
+			return false
+		}
+		counts[value]--
+	}
+	return true
+}
+
+// dropOperations removes the operation log of one record, reproducing the state
+// a purge leaves when the log no longer holds its cell writes. It is what makes
+// the "record created inside the window" evidence observable: the replay has to
+// answer from records.created_at instead of the operations.
+func (h *harness) dropOperations(recordID string) {
+	h.t.Helper()
+	if _, err := h.pool.Exec(context.Background(),
+		"DELETE FROM operations WHERE record_id=$1", recordID); err != nil {
+		h.t.Fatalf("drop the operations of %s: %v", recordID, err)
+	}
 }
 
 // TestRecordRestoreKeepsCellsWhoseHistoryWasPurged is the P0 of the review: a
@@ -89,6 +147,7 @@ func TestRecordRestoreKeepsCellsWhoseHistoryWasPurged(t *testing.T) {
 	// that keeps the table history inside the window.
 	stale := h.mustCreate(tableID, map[string]any{title.ID: "old", alpha.ID: "a"}, tenant, owner)
 	fresh := h.mustCreate(tableID, map[string]any{title.ID: "new", alpha.ID: "b"}, tenant, owner)
+	h.ageRecord(stale.str("id"))
 	h.ageOperations(stale.str("id"))
 	h.purgeOperations(2)
 	if res := h.patch("/v1/tables/"+tableID+"/records/"+fresh.str("id"),
@@ -113,9 +172,16 @@ func TestRecordRestoreKeepsCellsWhoseHistoryWasPurged(t *testing.T) {
 	if got := h.operationCount(tableID); got != before {
 		t.Fatalf("the restore wrote %d operations", got-before)
 	}
+	// Every non-empty cell of the stale record is unanswerable, so the replay
+	// reports one warning per cell (ADR-0016 decision 1) and still leaves the
+	// record alone.
 	codes := warningCodes(restored)
-	if len(codes) != 1 || codes[0] != records.RestoreHistoryIncomplete {
-		t.Fatalf("warnings = %v, want one %q: %s", codes, records.RestoreHistoryIncomplete, restored.raw)
+	wantCodes := []string{records.RestoreHistoryIncomplete, records.RestoreHistoryIncomplete}
+	if !sameStrings(codes, wantCodes) {
+		t.Fatalf("warnings = %v, want two %q: %s", codes, records.RestoreHistoryIncomplete, restored.raw)
+	}
+	if fields := warningFields(restored); !sameStrings(fields, []string{alpha.ID, title.ID}) {
+		t.Fatalf("warning fields = %v, want [%s %s]: %s", fields, alpha.ID, title.ID, restored.raw)
 	}
 }
 
@@ -138,7 +204,10 @@ func TestRecordRestoreKeepsCellsWithoutRetainedWrites(t *testing.T) {
 	id := created.str("id")
 	// 甲 was written once, 200 days ago, and never again; 乙 and 标题 keep the
 	// record's retained span inside the window, which is exactly what the
-	// record-level check mistook for "the whole record is recoverable".
+	// record-level check mistook for "the whole record is recoverable". The
+	// record itself has to be old too: a record inside the window answers every
+	// cell from its creation time (ADR-0016 decision 1).
+	h.ageRecord(id)
 	h.ageFieldOperations(id, alpha.ID)
 	h.purgeOperations(1)
 	if res := h.patch("/v1/tables/"+tableID+"/records/"+id,
@@ -166,9 +235,14 @@ func TestRecordRestoreKeepsCellsWithoutRetainedWrites(t *testing.T) {
 	if got := h.operationCount(tableID); got != before {
 		t.Fatalf("the restore wrote %d operations", got-before)
 	}
+	// Only 甲 is unanswerable: 乙 and 标题 have retained writes at or before the
+	// target point, so they are answered and rewritten normally.
 	codes := warningCodes(restored)
 	if len(codes) != 1 || codes[0] != records.RestoreHistoryIncomplete {
 		t.Fatalf("warnings = %v, want one %q: %s", codes, records.RestoreHistoryIncomplete, restored.raw)
+	}
+	if fields := warningFields(restored); !sameStrings(fields, []string{alpha.ID}) {
+		t.Fatalf("warning fields = %v, want [%s]: %s", fields, alpha.ID, restored.raw)
 	}
 }
 
@@ -191,6 +265,7 @@ func TestTableRestoreSkipsRecordsWhoseHistoryWasPurged(t *testing.T) {
 		map[string]any{"data": map[string]any{alpha.ID: "b2"}, "version": 1}, tenant, owner); res.status != http.StatusOK {
 		t.Fatalf("update status = %d body %s", res.status, res.raw)
 	}
+	h.ageRecord(stale.str("id"))
 	h.ageOperations(stale.str("id"))
 	h.purgeOperations(2)
 
@@ -204,8 +279,9 @@ func TestTableRestoreSkipsRecordsWhoseHistoryWasPurged(t *testing.T) {
 	if result["records_changed"] != float64(1) {
 		t.Fatalf("records_changed = %v, want 1: %s", result["records_changed"], job.raw)
 	}
-	if result["warning_count"] != float64(1) {
-		t.Fatalf("warning_count = %v, want 1: %s", result["warning_count"], job.raw)
+	if result["warning_count"] != float64(2) {
+		// One warning per unanswerable non-empty cell: 标题 and 甲 (ADR-0016).
+		t.Fatalf("warning_count = %v, want 2: %s", result["warning_count"], job.raw)
 	}
 	stored := h.recordData(stale.str("id"))
 	if stored[alpha.ID] != "a" || stored[title.ID] != "old" {
@@ -213,6 +289,140 @@ func TestTableRestoreSkipsRecordsWhoseHistoryWasPurged(t *testing.T) {
 	}
 	if got := h.recordData(fresh.str("id"))[alpha.ID]; got != "b" {
 		t.Fatalf("the complete record restored %v, want b", got)
+	}
+}
+
+// TestRecordRestoreClearsCellsOfARecordCreatedInsideTheWindow is the gap the
+// proxy judgement could not close (ADR-0016 decision 1). A record created inside
+// the retention window answers for every one of its cells from
+// records.created_at alone: every write of such a record is younger than its
+// creation, so none of them can have been purged, and a cell without a retained
+// write at the target point is empty there. The replay therefore clears the
+// record's cells instead of skipping it.
+//
+// The fixture drops the record's cell writes so the answer can only come from
+// records.created_at; that is the evidence the decision turns on.
+func TestRecordRestoreClearsCellsOfARecordCreatedInsideTheWindow(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	_, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+
+	// The keeper holds the table window open at its creation sequence, so the
+	// target point below stays a legal one.
+	h.mustCreate(tableID, map[string]any{title.ID: "keep"}, tenant, owner)
+	created := h.mustCreate(tableID, map[string]any{title.ID: "t", alpha.ID: "a"}, tenant, owner)
+	id := created.str("id")
+	target := h.maxSeq(tableID)
+	h.dropOperations(id)
+	before := h.operationCount(tableID)
+
+	restored := h.post("/v1/records/"+id+"/history:restore", map[string]any{"to_seq": target}, tenant, owner)
+	if restored.status != http.StatusOK {
+		t.Fatalf("restore status = %d body %s", restored.status, restored.raw)
+	}
+	stored := h.recordData(id)
+	for _, field := range []data.Field{title, alpha} {
+		if _, present := stored[field.ID]; present {
+			t.Fatalf("field %q survived a target point it did not exist at: %v", field.Name, stored)
+		}
+	}
+	if got := restored.number("version"); got != 2 {
+		t.Fatalf("version = %d, want 2: the record must be written", got)
+	}
+	if got := h.operationCount(tableID); got != before+2 {
+		t.Fatalf("the restore wrote %d operations, want 2", got-before)
+	}
+	if warnings, present := restored.body["warnings"]; present {
+		t.Fatalf("clearing an answerable cell must not warn: %v", warnings)
+	}
+}
+
+// TestRecordRestoreKeepsCellsWhoseOnlyRetainedWriteIsAfterTheTargetPoint is the
+// dangerous direction the field-level proxy opened (ADR-0016 context): a cell
+// whose only retained write is newer than the target point and whose earlier
+// write the purge removed looks "covered" to a check that only asks whether some
+// write exists, and the replay reads the empty target as "clear it". The exact
+// per-cell judgement keeps the value and reports the cell instead.
+func TestRecordRestoreKeepsCellsWhoseOnlyRetainedWriteIsAfterTheTargetPoint(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	_, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+
+	created := h.mustCreate(tableID, map[string]any{title.ID: "t", alpha.ID: "old"}, tenant, owner)
+	id := created.str("id")
+	// The record and its creation writes leave the window, so the write that set
+	// 甲 to "old" is gone.
+	h.ageRecord(id)
+	h.ageOperations(id)
+	h.purgeOperations(2)
+	// 标题 gets a retained write inside the window, so the record still has a
+	// retained span; 甲 then gets its only retained write after the target point.
+	if res := h.patch("/v1/tables/"+tableID+"/records/"+id,
+		map[string]any{"data": map[string]any{title.ID: "t2"}, "version": 1}, tenant, owner); res.status != http.StatusOK {
+		t.Fatalf("title update status = %d body %s", res.status, res.raw)
+	}
+	target := h.maxSeq(tableID)
+	if res := h.patch("/v1/tables/"+tableID+"/records/"+id,
+		map[string]any{"data": map[string]any{alpha.ID: "new"}, "version": 2}, tenant, owner); res.status != http.StatusOK {
+		t.Fatalf("alpha update status = %d body %s", res.status, res.raw)
+	}
+	before := h.operationCount(tableID)
+
+	restored := h.post("/v1/records/"+id+"/history:restore", map[string]any{"to_seq": target}, tenant, owner)
+	if restored.status != http.StatusOK {
+		t.Fatalf("restore status = %d body %s", restored.status, restored.raw)
+	}
+	stored := h.recordData(id)
+	if stored[alpha.ID] != "new" {
+		t.Fatalf("a cell whose only retained write is after the target point was cleared: %v", stored)
+	}
+	if stored[title.ID] != "t2" {
+		t.Fatalf("the answered cell changed: %v", stored)
+	}
+	if got := restored.number("version"); got != 3 {
+		t.Fatalf("version = %d, want 3: the record must not be written", got)
+	}
+	if got := h.operationCount(tableID); got != before {
+		t.Fatalf("the restore wrote %d operations", got-before)
+	}
+	if fields := warningFields(restored); !sameStrings(fields, []string{alpha.ID}) {
+		t.Fatalf("warning fields = %v, want [%s]: %s", fields, alpha.ID, restored.raw)
+	}
+}
+
+// TestOperationsAreNeverOlderThanTheirRecord pins the invariant the cell
+// judgement relies on (ADR-0016 decision 1): every operation of a record is at
+// least as new as the record itself, so a record created inside the window
+// cannot have lost writes to the purge. It is a write-path fact, asserted on the
+// rows a normal create/update/restore cycle leaves behind.
+func TestOperationsAreNeverOlderThanTheirRecord(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	_, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+
+	created := h.mustCreate(tableID, map[string]any{title.ID: "t", alpha.ID: "a"}, tenant, owner)
+	id := created.str("id")
+	for version := int64(1); version <= 2; version++ {
+		if res := h.patch("/v1/tables/"+tableID+"/records/"+id,
+			map[string]any{"data": map[string]any{alpha.ID: "v" + string(rune('0'+version))}, "version": version}, tenant, owner); res.status != http.StatusOK {
+			t.Fatalf("update status = %d body %s", res.status, res.raw)
+		}
+	}
+	if res := h.post("/v1/records/"+id+"/history:restore", map[string]any{"to_seq": h.maxSeq(tableID)}, tenant, owner); res.status != http.StatusOK {
+		t.Fatalf("restore status = %d body %s", res.status, res.raw)
+	}
+	if got := h.countRows("SELECT count(*) FROM operations op JOIN records r ON r.id = op.record_id " +
+		"WHERE op.created_at < r.created_at"); got != 0 {
+		t.Fatalf("%d operations are older than their record", got)
 	}
 }
 

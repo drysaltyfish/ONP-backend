@@ -591,3 +591,180 @@ func TestFailedTableRestoreLeavesNoWritesAndNoResult(t *testing.T) {
 		t.Fatalf("table_restore jobs = %d, want the failed one and its retry", got)
 	}
 }
+
+// scopedRestorer binds a caller that may restore the table and only sees the
+// rows its stored predicate selects. The table-level restore reads its row set
+// through that predicate (ADR-0016 decision 2), so the fixture is what proves
+// the SQL fragment, not the in-process filter, decides which rows are replayed.
+func scopedRestorer(h *harness, tenantID, adminID, appID, tableID, userID string, predicate map[string]any) {
+	h.t.Helper()
+	h.roleWithScope(tenantID, adminID, appID, tableID, userID,
+		map[string][]string{"table": {"manage"}, "record": {"read", "update"}},
+		predicate, nil)
+}
+
+// TestTableRestoreReplaysOnlyRowsInsideTheRowPredicate is the row-set half of
+// ADR-0016 decision 2: the stored row predicate is compiled into the read that
+// selects the records, so a row outside the caller's scope is neither replayed
+// nor cleared, and the summary counts only the rows inside it.
+func TestTableRestoreReplaysOnlyRowsInsideTheRowPredicate(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	scoped := h.user(tenant, "scoped")
+	appID, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+	status := h.addField(tenant, owner, tableID, data.FieldInput{
+		Name: "状态", Type: fieldtype.SingleSelect,
+		Options: []fieldtype.Option{{ID: "o1", Name: "Open"}, {ID: "o2", Name: "Closed"}},
+	})
+	scopedRestorer(h, tenant, owner, appID, tableID, scoped,
+		map[string]any{"field": status.ID, "op": "eq", "value": "o1"})
+
+	inside := h.mustCreate(tableID, map[string]any{title.ID: "in", alpha.ID: "a", status.ID: "o1"}, tenant, owner)
+	outside := h.mustCreate(tableID, map[string]any{title.ID: "out", alpha.ID: "b", status.ID: "o2"}, tenant, owner)
+	target := h.maxSeq(tableID)
+	for _, tc := range []struct {
+		record apiResponse
+		value  string
+	}{{inside, "a2"}, {outside, "b2"}} {
+		if res := h.patch("/v1/tables/"+tableID+"/records/"+tc.record.str("id"),
+			map[string]any{"data": map[string]any{alpha.ID: tc.value}, "version": 1}, tenant, owner); res.status != http.StatusOK {
+			t.Fatalf("update status = %d body %s", res.status, res.raw)
+		}
+	}
+	before := h.operationCount(tableID)
+
+	queued := h.post("/v1/tables/"+tableID+"/history:restore", map[string]any{"to_seq": target}, tenant, scoped)
+	if queued.status != http.StatusAccepted {
+		t.Fatalf("submit status = %d body %s", queued.status, queued.raw)
+	}
+	h.startJobs()
+	job := h.waitJob(queued.str("id"), tenant, scoped, func(res apiResponse) bool { return res.str("status") == "succeeded" })
+	result := job.obj("result")
+	if result["records_changed"] != float64(1) {
+		t.Fatalf("records_changed = %v, want 1: %s", result["records_changed"], job.raw)
+	}
+	if got := h.recordData(inside.str("id"))[alpha.ID]; got != "a" {
+		t.Fatalf("the in-scope row restored %v, want a", got)
+	}
+	if got := h.recordData(outside.str("id"))[alpha.ID]; got != "b2" {
+		t.Fatalf("a row outside the predicate changed to %v, want b2", got)
+	}
+	// One changed cell of the in-scope row: the out-of-scope row is not read at
+	// all, so it contributes no operation.
+	if got := h.operationCount(tableID); got != before+1 {
+		t.Fatalf("the restore wrote %d operations, want 1", got-before)
+	}
+}
+
+// TestTableRestoreCountsOnlyPredicateRowsAgainstTheLimit pins the other half of
+// the row set: the 10,000 bound counts the rows the predicate keeps, so a table
+// with more rows than the bound restores normally when the caller only sees a
+// few of them.
+func TestTableRestoreCountsOnlyPredicateRowsAgainstTheLimit(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	scoped := h.user(tenant, "scoped")
+	appID, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+	status := h.addField(tenant, owner, tableID, data.FieldInput{
+		Name: "状态", Type: fieldtype.SingleSelect,
+		Options: []fieldtype.Option{{ID: "o1", Name: "Open"}, {ID: "o2", Name: "Closed"}},
+	})
+	scopedRestorer(h, tenant, owner, appID, tableID, scoped,
+		map[string]any{"field": status.ID, "op": "eq", "value": "o1"})
+
+	// Every hidden row is affected at the target point: if the bound counted
+	// them, the plan would be a 422 instead of a small job.
+	cells := make([]map[string]any, 0, records.RestoreRecordLimit+1)
+	for index := 0; index <= records.RestoreRecordLimit; index++ {
+		cells = append(cells, map[string]any{title.ID: "hidden", alpha.ID: "hidden", status.ID: "o2"})
+	}
+	h.batchCreateRecords(tableID, tenant, owner, cells)
+	inside := h.mustCreate(tableID, map[string]any{title.ID: "in", alpha.ID: "a", status.ID: "o1"}, tenant, owner)
+	target := h.maxSeq(tableID)
+	// Move every hidden value without an operation, so every hidden record is
+	// affected at the target point: if the bound counted them, the plan would be
+	// a 422 instead of a one-record job.
+	if _, err := h.pool.Exec(context.Background(),
+		"UPDATE records SET data = data || jsonb_build_object($2::text, $3::text) "+
+			"WHERE table_id=$1 AND data->>$4 = $5",
+		tableID, alpha.ID, "changed", status.ID, "o2"); err != nil {
+		t.Fatalf("move the hidden values: %v", err)
+	}
+	if res := h.patch("/v1/tables/"+tableID+"/records/"+inside.str("id"),
+		map[string]any{"data": map[string]any{alpha.ID: "a2"}, "version": 1}, tenant, owner); res.status != http.StatusOK {
+		t.Fatalf("update status = %d body %s", res.status, res.raw)
+	}
+
+	queued := h.post("/v1/tables/"+tableID+"/history:restore", map[string]any{"to_seq": target}, tenant, scoped)
+	if queued.status != http.StatusAccepted {
+		t.Fatalf("submit status = %d body %s: the bound must count only the rows in scope", queued.status, queued.raw)
+	}
+	h.startJobs()
+	job := h.waitJob(queued.str("id"), tenant, scoped, func(res apiResponse) bool { return res.str("status") == "succeeded" })
+	if got := job.obj("result")["records_changed"]; got != float64(1) {
+		t.Fatalf("records_changed = %v, want 1: %s", got, job.raw)
+	}
+	if got := h.recordData(inside.str("id"))[alpha.ID]; got != "a" {
+		t.Fatalf("the in-scope row restored %v, want a", got)
+	}
+	// A row outside the predicate was not replayed: its moved value is still
+	// there.
+	var hiddenAlpha any
+	if err := h.pool.QueryRow(context.Background(),
+		"SELECT data->>$2 FROM records WHERE table_id=$1 AND data->>$3 = $4 LIMIT 1",
+		tableID, alpha.ID, status.ID, "o2").Scan(&hiddenAlpha); err != nil {
+		t.Fatalf("read a hidden record: %v", err)
+	}
+	if hiddenAlpha != "changed" {
+		t.Fatalf("a row outside the predicate changed to %v, want changed", hiddenAlpha)
+	}
+}
+
+// TestTableRestoreTreatsAnUnevaluableRowPredicateAsNoRows is the deny direction
+// of the compiler contract: a predicate this compiler cannot evaluate becomes
+// FALSE, not an empty fragment, so the restore replays no row instead of every
+// row of the table.
+func TestTableRestoreTreatsAnUnevaluableRowPredicateAsNoRows(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	scoped := h.user(tenant, "scoped")
+	appID, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+	checkbox := h.addField(tenant, owner, tableID, data.FieldInput{Name: "勾选", Type: fieldtype.Checkbox})
+	// contains is not declared for a checkbox: the predicate cannot be evaluated
+	// by either adapter.
+	scopedRestorer(h, tenant, owner, appID, tableID, scoped,
+		map[string]any{"field": checkbox.ID, "op": fieldtype.OpContains, "value": "x"})
+
+	created := h.mustCreate(tableID, map[string]any{title.ID: "t", alpha.ID: "a"}, tenant, owner)
+	target := h.maxSeq(tableID)
+	if res := h.patch("/v1/tables/"+tableID+"/records/"+created.str("id"),
+		map[string]any{"data": map[string]any{alpha.ID: "a2"}, "version": 1}, tenant, owner); res.status != http.StatusOK {
+		t.Fatalf("update status = %d body %s", res.status, res.raw)
+	}
+	before := h.operationCount(tableID)
+
+	queued := h.post("/v1/tables/"+tableID+"/history:restore", map[string]any{"to_seq": target}, tenant, scoped)
+	if queued.status != http.StatusAccepted {
+		t.Fatalf("submit status = %d body %s", queued.status, queued.raw)
+	}
+	h.startJobs()
+	job := h.waitJob(queued.str("id"), tenant, scoped, func(res apiResponse) bool { return res.str("status") == "succeeded" })
+	if got := job.obj("result")["records_changed"]; got != float64(0) {
+		t.Fatalf("records_changed = %v, want 0: an unevaluable predicate must not widen: %s", got, job.raw)
+	}
+	if got := h.recordData(created.str("id"))[alpha.ID]; got != "a2" {
+		t.Fatalf("an unevaluable predicate replayed the table: %v", got)
+	}
+	if got := h.operationCount(tableID); got != before {
+		t.Fatalf("an unevaluable predicate wrote %d operations", got-before)
+	}
+}
