@@ -273,7 +273,7 @@ func (s *Service) ListAlerts(ctx context.Context, f AlertFilter, form pagination
 	where, args := alertWhere(f, nil)
 
 	if form.Keyset {
-		at, id, err := decodeAuditCursor(s.codec, form.Cursor)
+		at, id, err := decodeAuditCursor(s.codec, cursorResourceAlerts, f, form.Cursor)
 		if err != nil {
 			return pagination.Page[AlertEntry]{}, err
 		}
@@ -289,7 +289,7 @@ func (s *Service) ListAlerts(ctx context.Context, f AlertFilter, form pagination
 		next := ""
 		if len(items) > limit {
 			last := items[limit-1]
-			encoded, err := encodeAuditCursor(s.codec, last.LastSeenAt, last.ID)
+			encoded, err := encodeAuditCursor(s.codec, cursorResourceAlerts, f, last.LastSeenAt, last.ID)
 			if err != nil {
 				return pagination.Page[AlertEntry]{}, err
 			}
