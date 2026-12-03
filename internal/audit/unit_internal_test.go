@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/base64"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -110,29 +111,75 @@ func TestAggregateAlertsGroupsByWindowAndFingerprint(t *testing.T) {
 func TestCursorRoundTripAndRejection(t *testing.T) {
 	codec := pagination.NewCodec([]byte("0123456789abcdef0123456789abcdef"))
 	at := time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)
-	encoded, err := encodeAuditCursor(codec, at, "id-1")
+	filter := Filter{TenantID: "tenant-a", Action: "group.create"}
+	encoded, err := encodeAuditCursor(codec, cursorResourceAudit, filter, at, "id-1")
 	if err != nil || encoded == "" {
 		t.Fatalf("encode = %q %v", encoded, err)
 	}
-	gotAt, gotID, err := decodeAuditCursor(codec, encoded)
+	gotAt, gotID, err := decodeAuditCursor(codec, cursorResourceAudit, filter, encoded)
 	if err != nil || !gotAt.Equal(at) || gotID != "id-1" {
 		t.Fatalf("decode = %v %q %v", gotAt, gotID, err)
 	}
 	// An empty cursor is the first page, not a failure.
-	if _, _, err := decodeAuditCursor(codec, ""); err != nil {
+	if _, _, err := decodeAuditCursor(codec, cursorResourceAudit, filter, ""); err != nil {
 		t.Fatalf("empty cursor = %v, want the first page", err)
 	}
+	// A token minted by another list is refused even though the signature is genuine.
+	_, _, err = decodeAuditCursor(codec, cursorResourceAlerts, filter, encoded)
+	assertCursorBelongsError(t, err, "another list")
+	// A token minted under another filter of the same list is refused too.
+	_, _, err = decodeAuditCursor(codec, cursorResourceAudit, Filter{TenantID: "tenant-a", Action: "user.update"}, encoded)
+	assertCursorBelongsError(t, err, "another filter")
 	// The old unsigned base64 body is no longer a cursor.
 	unsigned := base64.RawURLEncoding.EncodeToString([]byte(`{"at":"2025-03-01T09:00:00Z","id":"id-1"}`))
-	if _, _, err := decodeAuditCursor(codec, unsigned); err == nil {
+	if _, _, err := decodeAuditCursor(codec, cursorResourceAudit, filter, unsigned); err == nil {
 		t.Fatal("an unsigned position must not decode")
 	}
-	if _, _, err := decodeAuditCursor(codec, "not-a-cursor"); err == nil {
+	if _, _, err := decodeAuditCursor(codec, cursorResourceAudit, filter, "not-a-cursor"); err == nil {
 		t.Fatal("a token outside the wire format must fail")
 	}
-	typed, ok := errs.As(func() error { _, _, err := decodeAuditCursor(codec, "not-a-cursor"); return err }())
+	typed, ok := errs.As(func() error {
+		_, _, err := decodeAuditCursor(codec, cursorResourceAudit, filter, "not-a-cursor")
+		return err
+	}())
 	if !ok || typed.Code != "validation.invalid" {
 		t.Fatalf("cursor error = %v, want validation.invalid", typed)
+	}
+}
+
+// assertCursorBelongsError pins the rejection of a cursor replayed against
+// another list or filter to the historical 422 validation.invalid shape.
+func assertCursorBelongsError(t *testing.T, err error, reason string) {
+	t.Helper()
+	typed, ok := errs.As(err)
+	if !ok || typed.Code != "validation.invalid" || typed.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("cursor of %s = %v, want 422 validation.invalid", reason, err)
+	}
+	fields, _ := typed.Details["fields"].([]map[string]any)
+	if len(fields) == 0 || fields[0]["field"] != "cursor" {
+		t.Fatalf("cursor of %s details = %v, want a cursor field", reason, typed.Details)
+	}
+}
+
+// TestCursorFilterFingerprintIsCanonical pins the fingerprint to the WHERE
+// inputs only: the same instant in another zone must not split a cursor, and
+// different filters must not collide into one.
+func TestCursorFilterFingerprintIsCanonical(t *testing.T) {
+	instant := time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)
+	local := instant.In(time.FixedZone("UTC+8", 8*3600))
+	if got, want := (Filter{TenantID: "tenant-a", From: local}).cursorFingerprint(),
+		(Filter{TenantID: "tenant-a", From: instant}).cursorFingerprint(); got != want {
+		t.Fatal("the same instant in another zone fingerprints differently")
+	}
+	if (Filter{TenantID: "tenant-a"}).cursorFingerprint() == (Filter{TenantID: "tenant-b"}).cursorFingerprint() {
+		t.Fatal("filters of different tenants must not share a fingerprint")
+	}
+	open, acknowledged := false, true
+	if (AlertFilter{Acknowledged: &open}).cursorFingerprint() == (AlertFilter{Acknowledged: &acknowledged}).cursorFingerprint() {
+		t.Fatal("the two acknowledgement filters must not share a fingerprint")
+	}
+	if (AlertFilter{}).cursorFingerprint() == (AlertFilter{Acknowledged: &open}).cursorFingerprint() {
+		t.Fatal("an unset acknowledgement filter must differ from a set one")
 	}
 }
 

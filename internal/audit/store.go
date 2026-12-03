@@ -102,7 +102,7 @@ func listAudit(ctx context.Context, pool *pgxpool.Pool, codec pagination.Codec, 
 	where, args := auditWhere(f, nil)
 
 	if form.Keyset {
-		at, id, err := decodeAuditCursor(codec, form.Cursor)
+		at, id, err := decodeAuditCursor(codec, cursorResourceAudit, f, form.Cursor)
 		if err != nil {
 			return pagination.Page[Entry]{}, err
 		}
@@ -118,7 +118,7 @@ func listAudit(ctx context.Context, pool *pgxpool.Pool, codec pagination.Codec, 
 		next := ""
 		if len(items) > limit {
 			last := items[limit-1]
-			encoded, err := encodeAuditCursor(codec, last.At, last.ID)
+			encoded, err := encodeAuditCursor(codec, cursorResourceAudit, f, last.At, last.ID)
 			if err != nil {
 				return pagination.Page[Entry]{}, err
 			}

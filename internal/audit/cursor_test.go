@@ -1,6 +1,7 @@
 package audit_test
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -179,4 +180,80 @@ func equalEntryIDs(got, want []string) bool {
 		}
 	}
 	return true
+}
+
+// TestAuditCursorIsBoundToItsList keeps a cursor inside the list that issued
+// it: a position minted by the alert stream must not page the audit log, or a
+// tenant administrator could walk rows the alert filters never selected.
+func TestAuditCursorIsBoundToItsList(t *testing.T) {
+	h := newAPIHarness(t)
+	seedAuditRows(h, 3)
+	ctx := context.Background()
+	h.svc.Emit(ctx, ports.AlertEvent{TenantID: "tenant-a", Level: "error", Source: audit.SourceDBWrite, Summary: "first"})
+	h.svc.Emit(ctx, ports.AlertEvent{TenantID: "tenant-a", Level: "error", Source: audit.SourceDBWrite, Summary: "second"})
+	h.svc.FlushAlerts(ctx)
+
+	alerts := h.do(http.MethodGet, "/v1/admin/alerts?limit=1", "tenant-a")
+	if alerts.status != http.StatusOK {
+		t.Fatalf("alerts first page = %d %s", alerts.status, alerts.body)
+	}
+	cursor, _ := alerts.json(t)["next_cursor"].(string)
+	if cursor == "" {
+		t.Fatalf("alerts first page carries no next_cursor: %s", alerts.body)
+	}
+
+	res := h.do(http.MethodGet, "/v1/admin/audit?limit=1&cursor="+url.QueryEscape(cursor), "tenant-a")
+	if res.status != http.StatusUnprocessableEntity || res.code(t) != "validation.invalid" {
+		t.Fatalf("alert cursor on the audit list = %d %q %s, want 422 validation.invalid", res.status, res.code(t), res.body)
+	}
+	assertAuditCursorField(t, res)
+}
+
+// TestAuditCursorIsBoundToItsFilter keeps a cursor on the filter that minted
+// it: continuing a page with another action must not silently skip or repeat
+// rows outside that action.
+func TestAuditCursorIsBoundToItsFilter(t *testing.T) {
+	h := newAPIHarness(t)
+	h.seed(
+		ports.AuditEvent{TenantID: "tenant-a", Action: "group.create", ResourceType: "group", ResourceID: "g1"},
+		ports.AuditEvent{TenantID: "tenant-a", Action: "group.create", ResourceType: "group", ResourceID: "g2"},
+		ports.AuditEvent{TenantID: "tenant-a", Action: "user.update", ResourceType: "user", ResourceID: "u1"},
+	)
+
+	first := h.do(http.MethodGet, "/v1/admin/audit?limit=1&action=group.create", "tenant-a")
+	if first.status != http.StatusOK {
+		t.Fatalf("first page = %d %s", first.status, first.body)
+	}
+	cursor, _ := first.json(t)["next_cursor"].(string)
+	if cursor == "" {
+		t.Fatalf("first page carries no next_cursor: %s", first.body)
+	}
+
+	res := h.do(http.MethodGet, "/v1/admin/audit?limit=1&action=user.update&cursor="+url.QueryEscape(cursor), "tenant-a")
+	if res.status != http.StatusUnprocessableEntity || res.code(t) != "validation.invalid" {
+		t.Fatalf("reused cursor with another action = %d %q %s, want 422 validation.invalid", res.status, res.code(t), res.body)
+	}
+	assertAuditCursorField(t, res)
+
+	// The same token with the filter that minted it still pages.
+	accepted := h.do(http.MethodGet, "/v1/admin/audit?limit=1&action=group.create&cursor="+url.QueryEscape(cursor), "tenant-a")
+	if accepted.status != http.StatusOK {
+		t.Fatalf("cursor with its own filter = %d %s", accepted.status, accepted.body)
+	}
+}
+
+// assertAuditCursorField checks the rejection points at the cursor parameter
+// in the historical details shape.
+func assertAuditCursorField(t *testing.T, res apiResult) {
+	t.Helper()
+	envelope, _ := res.json(t)["error"].(map[string]any)
+	details, _ := envelope["details"].(map[string]any)
+	fields, _ := details["fields"].([]any)
+	if len(fields) == 0 {
+		t.Fatalf("cursor error carries no fields: %s", res.body)
+	}
+	first, _ := fields[0].(map[string]any)
+	if first["field"] != "cursor" {
+		t.Fatalf("cursor error field = %v, want cursor: %s", first["field"], res.body)
+	}
 }
