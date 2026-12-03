@@ -65,6 +65,19 @@ AST 为 `and`/`or`/`not` 组合，叶子是 `{field, op, value}`；深度 ≤ 5�
 
 行谓词来自 03 的 `Description.RowPredicate`，以 AND 叠加在调用方筛选之上；谓词引用不可读字段仍参与编译（否则范围会被放宽），谓词无法求值时按“无行命中”处理并记一条 warning（与写路径一致，宁可拒绝不放宽）。
 
+行谓词编译成 SQL 的唯一入口是 `catalog.scopeClause`。ADR-0016 起同一编译器经 `Service.RowScopeClause` 导出为
+`records.RowScopeCompiler` 端口（`records` 后置绑定，`Ready()` 缺绑定即启动失败），表级恢复用它在
+`restoreRecordsOf` 的语句里把行集下推到 SQL。端口契约：
+
+- 片段只作为 `WHERE` 的 AND 项使用；外层关系必须原样叫 `records`（lookup 片段用 `records.id` 关联，
+  内层 `data` 指目标行别名 `t`）。
+- 值只经参数传递；占位符从调用方传入的 `firstArg` 起编号，`Args` 顺序对应。
+- `Restricts()` 为假 ⇒ 空片段（不加 AND 项），与列表查询一致。
+- 谓词无法求值（未知字段、算子不适用、比较值非法）⇒ 编译成 `FALSE`，不是空片段、不是 500：
+  空片段等于「放行所有行」。
+- 差分口径：`predicate_parity_test.go` 的矩阵同样跑这个入口（SQL 片段选出的行与进程内解释器一致），
+  另有与列表页同谓词、同字段目录的一致性用例。
+
 空对象与 `nil` 同义：`records.RowPredicate.Restricts()` 为假表示“不设限”，**不是**“全放行”。授权层若要表达“没有可读角色”，必须自己拒绝这次读取，不能下发一个空谓词——读写两条路径都会把空谓词当成一条不存在的边界。
 
 ## 排序与分页
