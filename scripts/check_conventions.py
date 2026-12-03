@@ -26,7 +26,7 @@ from pathlib import Path
 # The gate must leave the working tree clean: writing __pycache__ under scripts/
 # would add untracked files to every agent's git status, and this repository has
 # no __pycache__ ignore rule (.gitignore is outside this ticket's write scope).
-# Re-importing 26 small modules costs milliseconds; a dirty tree costs a review.
+# Re-importing these small modules costs milliseconds; a dirty tree costs a review.
 sys.dont_write_bytecode = True
 
 # Running as a script already puts this directory on sys.path[0]; resolve it
