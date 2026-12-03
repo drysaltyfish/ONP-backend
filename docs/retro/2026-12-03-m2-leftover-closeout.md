@@ -77,5 +77,23 @@
 ## 6. 边界
 
 - 未 push；远端 CI 结论需在推送后用 `gh run list` 收回（合并协议已写）。
-- 未做里程碑历史线性化：按 `docs/agents/git-history.md`，那是 milestone 的最后一步。
-- `.scratch/m2-presentation/` 的票面仍在本机；按 `docs/agents/issue-tracker.md` 的生命周期，M2 关闭时清空，稳定结论已沉淀到 `docs/adr/0015`、`docs/adr/0016`、`docs/m2-acceptance.md` 与本文件。
+- 历史已线性化（见 §7）：648 个提交 / 102 个 merge → 2 列，tree 不变；备份 ref 保留，未 push。
+- `.scratch/m2-presentation/` 的票面已按 `docs/agents/issue-tracker.md` 的生命周期清空；稳定结论沉淀在 `docs/adr/0015`、`docs/adr/0016`、`docs/m2-acceptance.md` 与本文件。
+## 7. 历史线性化（2026-12-03）
+
+按 [git-history.md](../agents/git-history.md) 的清单执行：先镜像 clone 演练，再在主仓实跑。
+
+| 项 | 重写前 | 重写后 |
+|---|---|---|
+| 提交总数 | 648 | 648 |
+| merge commit | 102 | 102（全部按原 merge 树重建，消除 0） |
+| 非 merge 提交 | 546 | 546（不 squash、不丢） |
+| 最大并行轨道 | 4 列 | **2 列** |
+| 最终 tree | `9432b950d4a6bdf822b9109492876b64d16eb162` | 同左 |
+
+- 备份：`pre-flatten/2026-12-03`（tag，指向 `3daaf3f`）与 `history/pre-flatten-2026-12-03`（branch）。
+- 脚本输出：`merges_rebuilt=102 merges_eliminated=0 picks=545 conflicts=1`、`tree_match=YES`、`graph_columns=2`。演练与主仓实跑逐项一致。
+- 校验：`git rev-parse HEAD^{tree} pre-flatten/2026-12-03^{tree}` 一致；`--no-merges` 的 `an|ad|s` 多重集 diff 为空；含 committer 全字段（`an|ae|aD|cn|ce|cD|s`）的多重集 diff 也为空；`flatten-history.sh --check` = 2 列。
+- 本次没有「被消除的 merge」可列：10 张票的合入都带第二父侧提交，102 个 merge 全部按原 merge 树重建；`conflicts=1` 的那一个提交的 patch hunk 有重锚定（tree 一致保证内容等价）。
+- 分支归位：`main` = `m2-integration` = `4599696`；`origin/main` 仍是旧历史。**未 push**，force-push 属团队决定。本留档的补记提交都在新历史之上，`--check` 仍为 2 列。
+
