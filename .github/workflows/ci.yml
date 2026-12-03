@@ -3,8 +3,19 @@ name: ci
 # Every branch runs the gate. The previous filter was `push: [main]`, so the
 # integration branches (m2-integration, refactor-07/integration) never ran CI at
 # all — the branch that collects everyone's work was the one nobody checked.
+#
+# The two ignores below are not a return to that filter: they exclude only the
+# archived backup refs written by the history rewrite (tag pre-flatten/<date>,
+# branch refactor-07/pre-flatten-<date>). Pushing those used to start the full
+# suite twice more, for a commit nobody was going to merge
+# (retro 2026-12-02-refactor-07 §11.6). Every other branch and every other tag
+# still runs the gate, so the integration branches stay covered.
 on:
   push:
+    branches-ignore:
+      - 'refactor-07/pre-flatten-*'
+    tags-ignore:
+      - 'pre-flatten/*'
   pull_request:
 
 concurrency:
