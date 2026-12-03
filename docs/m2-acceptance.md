@@ -395,7 +395,7 @@ M2 的 19 张票与九条端到端用例全部完成，但 refactor-07 收尾（
 | 审计/告警游标 | 已签名并按 `(created_at, id)` 定序；`M2-20b` 起 payload 再绑定资源与筛选指纹，跨列表/改筛选一律 422（兑现 FEATURES §5.4） | 已完成（`41a3ebf`）：旧游标一次性失效，客户端从第一页重来 |
 | 视图取数 | 视图侧已解析可见性与字段裁剪后，`query` 又从 tableID 解一次 `records.ReadScope` | 已完成（`211ba3a`）：`Page` 拆成 `PrepareScope` + `PageInScope`，views 一次解析；分组取数与视图计划的残余记 20i |
 | 表级恢复 | 单事务；`RestoreRecordLimit`=10,000 是规格常量。分批会同时违反 F-CLB-005 的「单事务」与「取消 → 事务整体回滚」 | 已裁决 M2 不分批（[ADR-0015](adr/0015-table-restore-batching.md)）；`setProgress` 相位覆盖已修、取消/并发/失败证据已补（`9b84f44`） |
-| 表级历史行谓词 | 已裁决：完整判据下沉到单元格（去掉 `completeSince`/`cellsCovered` 两个代理指标），行谓词改由 query 编译、对 records 后置绑定 | [ADR-0016](adr/0016-history-predicate-inversion.md)；实现另票 M2-20j（未派单） |
+| 表级历史行谓词 | 已裁决：完整判据下沉到单元格（去掉 `completeSince`/`cellsCovered` 两个代理指标），行谓词改由 query 编译、对 records 后置绑定 | 已完成（`846e3f8`，M2-20j）：判据收在单元格、`history.incomplete` 逐单元格并带 `field_id`；行谓词经 `records.RowScopeCompiler` 在恢复读的 SQL 里限定行集；见 [ADR-0016](adr/0016-history-predicate-inversion.md) |
 | 门禁棘轮 | support 116,749 B（合并态实测；目标 61,440）、构造点 29/29、`errs.Internal` 26、自造 cause 8、`db.One` 值无关调用 87（零余量） | 已冻结到实测（`a727541`）：新增 `scripts/check_ratchets.py`（抬高即红）、`make gate`、CI 排除备份 ref |
 | lint | 钉 v1.64.8（spec D13），v2 迁移另开票 | 已迁到 v2.5.0：`staticcheck` 钉 `SA*` 保持 v1 等价，本地与 CI 共用 `make lint`（`93e2d99`） |
 
