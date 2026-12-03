@@ -194,7 +194,11 @@ func (s *Service) PrepareScope(ctx context.Context, tableID string) (records.Rea
 // defect (SnapshotPage takes the same position for its own entry).
 func (s *Service) PageInScope(ctx context.Context, scope records.ReadScope, req Request) (Page, error) {
 	if scope.Table.ID == "" {
-		return Page{}, errs.Internal(errors.New("query: page needs a prepared scope"))
+		// A caller that skipped PrepareScope broke the port's contract, so the
+		// fault names the seam (errs.Port) instead of joining the generic
+		// errs.Internal ratchet: a new Internal site would raise a budget that may
+		// only shrink (M2-20a).
+		return Page{}, errs.Port(errors.New("query: page needs a prepared scope"))
 	}
 	return s.pageScope(ctx, s.pool, scope, req)
 }
