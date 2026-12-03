@@ -318,7 +318,7 @@ func TestTableRestoreJobCanBeCancelledWhileRunning(t *testing.T) {
 	// a cancelled restore writes no operations, so an already-cancelled row satisfies
 	// it; every other status still fails.
 	if cancelled.status != http.StatusOK {
-		if cancelled.status != http.StatusConflict || cancelled.str("error.details.status") != "cancelled" {
+		if cancelled.status != http.StatusConflict || cancelled.errorStatus() != "cancelled" {
 			t.Fatalf("cancel status = %d body %s", cancelled.status, cancelled.raw)
 		}
 		// Already cancelled: no wait needed, and the write check below still applies.
@@ -422,7 +422,7 @@ func assertCancelRefused(t *testing.T, res apiResponse, wantStatus string) {
 	if got := res.code(); got != "job.not_cancellable" {
 		t.Fatalf("cancel error code = %q, want job.not_cancellable: %s", got, res.raw)
 	}
-	if got := res.str("error.details.status"); got != wantStatus {
+	if got := res.errorStatus(); got != wantStatus {
 		t.Fatalf("error.details.status = %q, want %q: %s", got, wantStatus, res.raw)
 	}
 }
