@@ -164,18 +164,23 @@ jobs:
         id: probe
         run: |
           if [ ! -f go.mod ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; else echo 'skip=false' >> "$GITHUB_OUTPUT"; fi
-      # Pinned (spec D13), but built with THIS toolchain rather than downloaded: the
-      # published v1.64.8 binary is built with Go 1.24, and Go refuses to load a
-      # config whose target (go.mod says 1.25) is newer than the tool that parses it
-      # ("can't load config: the Go language version (go1.24) ... is lower than the
-      # targeted Go version (1.25)"). goinstall compiles the same pinned version
-      # with the setup-go toolchain, so the pin holds and the version check passes.
+      # Pinned (spec D13) at v2.5.0, the same version the Makefile's lint comment
+      # names. Installed from source with this job's Go toolchain (rather than a
+      # prebuilt release binary), so the binary reads the export data the same
+      # toolchain produced.
       - name: Install pinned golangci-lint
         if: steps.probe.outputs.skip == 'false'
-        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
-      - name: Run golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.5.0
+      # goinstall drops the binary in $(go env GOPATH)/bin, which setup-go does not
+      # put on PATH; adding it here lets the job run the same recipe as local.
+      - name: Put golangci-lint on PATH
         if: steps.probe.outputs.skip == 'false'
-        run: $(go env GOPATH)/bin/golangci-lint run --timeout=10m
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      # Same command as local (spec D13): the flags and the version live in the
+      # Makefile/comment, never copied into the workflow.
+      - name: make lint
+        if: steps.probe.outputs.skip == 'false'
+        run: make lint
   image:
     name: Docker build
     runs-on: ubuntu-latest
