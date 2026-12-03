@@ -44,6 +44,27 @@ red() {
 	exit 1
 }
 
+# One gate per machine at a time. Two concurrent suites share the
+# embedded-postgres instances and the CPU, and the run that loses the race can
+# time out in an unrelated package: during the M2 close-out that produced a
+# false red (collab i/o timeout at 335s, green at 141s on an idle machine).
+# mkdir is the atomic exclusive create that also works under Windows/MSYS;
+# flock is not guaranteed there.
+LOCK_DIR="$STATE_DIR/lock"
+mkdir -p "$STATE_DIR" 2>/dev/null
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+	OWNER=$(head -n 1 "$LOCK_DIR/owner" 2>/dev/null | tr -d '[:space:]')
+	if [ -n "$OWNER" ] && kill -0 "$OWNER" 2>/dev/null; then
+		say "gate: another gate is running on this machine (pid $OWNER); wait for it or stop it, then retry"
+		exit 2
+	fi
+	say "gate: clearing a stale lock (pid ${OWNER:-unknown}, no live process)"
+	rm -rf "$LOCK_DIR"
+	mkdir "$LOCK_DIR" 2>/dev/null || { say 'gate: cannot take the gate lock'; exit 2; }
+fi
+printf '%s\n' "$$" > "$LOCK_DIR/owner"
+trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+
 LAST=""
 if [ -f "$STATE" ]; then
 	LAST=$(head -n 1 "$STATE" | tr -d '[:space:]')
