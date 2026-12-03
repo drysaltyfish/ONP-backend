@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -216,4 +217,87 @@ func TestTenantConcurrencyKeepsOneJobRunning(t *testing.T) {
 	close(release)
 	h.waitStatus(first.ID, jobs.StatusSucceeded)
 	h.waitStatus(second.ID, jobs.StatusSucceeded)
+}
+
+// TestProgressKeepsTheCancellingPhase pins the companion fix of ADR-0015
+// decision 6: the cancel request is stored as phase=cancelling first, and a
+// progress write that lands afterwards still records the progress but leaves the
+// phase alone. It must not report a lost lease either, because the row is still
+// running under this worker; reporting ErrLeaseLost there would turn a normal
+// cancellation into a lease recovery.
+//
+// The handler parks on the test's own channel after it observed the
+// cancellation, so the order "cancel stored, then progress" is a state the test
+// decides instead of a race: the write happens only after the cancel response
+// was read back from the row.
+func TestProgressKeepsTheCancellingPhase(t *testing.T) {
+	h := newHarness(t)
+	started := make(chan struct{})
+	cancelStored := make(chan struct{})
+	progressed := make(chan error, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	h.svc.Register(jobs.KindExport, func(ctx context.Context, run *jobs.Run) (map[string]any, error) {
+		close(started)
+		<-ctx.Done()
+		// The cancellation is observable through the context before the cancel
+		// request finished its own write; wait for the row to carry the phase. The
+		// timeout only keeps a failed assertion from parking this handler through
+		// the pool's teardown.
+		select {
+		case <-cancelStored:
+		case <-time.After(waitBudget(5 * time.Second)):
+			return nil, ctx.Err()
+		}
+		// A fresh context on purpose: the attempt is winding down, and the window
+		// under test is the progress write itself, not the cancelled handler
+		// context. The lease is the only gate that decides whether this may write.
+		progressed <- run.Lease().Progress(context.Background(), 42, "restoring")
+		<-release
+		return nil, ctx.Err()
+	})
+	h.start()
+	t.Cleanup(unblock)
+	job := h.submit(jobs.SubmitInput{Type: jobs.KindExport})
+	h.waitStatus(job.ID, jobs.StatusRunning)
+	<-started
+
+	res := h.do(http.MethodPost, "/v1/jobs/"+job.ID+"/cancel")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("cancel = %d, want 200", res.StatusCode)
+	}
+	if phase := decodeJob(t, res).Phase; phase != "cancelling" {
+		t.Fatalf("phase = %q, want cancelling after the cancel request", phase)
+	}
+	close(cancelStored)
+
+	var progressErr error
+	select {
+	case progressErr = <-progressed:
+	case <-time.After(waitBudget(5 * time.Second)):
+		t.Fatal("the handler never reported progress")
+	}
+	if progressErr != nil {
+		t.Fatalf("a progress write the owner still owns returned %v, want nil", progressErr)
+	}
+	parked, err := h.svc.Get(h.ctx(), job.ID)
+	if err != nil {
+		t.Fatalf("get job %s: %v", job.ID, err)
+	}
+	if parked.Progress != 42 {
+		t.Fatalf("progress = %d, want the written 42", parked.Progress)
+	}
+	if parked.Phase != "cancelling" {
+		t.Fatalf("phase = %q, want cancelling to survive the progress write", parked.Phase)
+	}
+	if parked.Status != jobs.StatusRunning {
+		t.Fatalf("status = %s, want running while the handler winds down", parked.Status)
+	}
+
+	unblock()
+	cancelled := h.waitStatus(job.ID, jobs.StatusCancelled)
+	if cancelled.Phase != "cancelled" {
+		t.Fatalf("terminal phase = %q, want cancelled", cancelled.Phase)
+	}
 }
