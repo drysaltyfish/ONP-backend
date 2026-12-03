@@ -91,7 +91,7 @@ go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./.
 | 默认测试门禁 | `go test -timeout 30m ./...`（= `make test`） | 本票只跑受影响包（并行代理期间不跑全量）：`search` / `policy` / `jobs` / `io` / `app` 单包 `-count=1` 见票 29 回复 | `milestone` job（`make milestone-check` 的一步） | 否：不指定 `-p`，就是默认并发度 `GOMAXPROCS` |
 | race 测试门禁 | `make test-race` | 本机无 gcc，未跑（spec §13：CI 已有 `-race -p 1`，本轮不新增本地要求） | `test` 的 Test 步骤 | 否 |
 | 覆盖率 | `go tool cover -func=coverage.out` | 由 race 门禁产出 | `test` 的 Coverage gate（< 70% 红） | 否 |
-| lint | `golangci-lint run --timeout=5m`（v1.64.8） | 版本钉住；本机 Go 1.27 需 `GOTOOLCHAIN=go1.25.5` 才能跑（v1.64.8 内置 x/tools 读不了 1.27 的 export data） | `lint` job（`version: v1.64.8`） | 否：版本钉住；迁 v2 另开票 |
+| lint | `golangci-lint run --timeout=10m`（v2.5.0） | 版本钉住；本机 Go 1.27 需 `GOTOOLCHAIN=go1.25.5` 才能跑（v2.5.0 内置 x/tools 读不了 1.27 的 export data） | `lint` job（`v2.5.0`，直接 `make lint`） | 否：版本钉住；本地与 CI 同一条 recipe |
 | Docker 镜像 | `make image` | 本机无 Docker，未跑 | `image` job | 是：仓库没有 Dockerfile 时自动跳过 |
 | 文档链接 | `check_conventions.py` 的 `docs-links` | 57 个 md、0 断链 | `test` / `milestone` | 否：全部 md（以前只查 8 个） |
 
