@@ -174,8 +174,17 @@ type Lease interface {
 - 多实例部署（M2 之外）：当前租约与取消依赖「同一进程」，跨实例需要共享发布者与分布式
   队列；本里程碑不提供。
 
-## 已知窗口：进度写入会盖掉 `cancelling`
+## 已消除的窗口：进度写入曾会盖掉 `cancelling`
 
-任务在取消请求之后、真正退出之前若仍调用 `run.Progress`，那条 `UPDATE jobs … WHERE ownedRunning` 会把 `phase` 覆盖回进度阶段，于是长收尾任务对外看不到「取消中」。当前用例覆盖的是 handler 停在收尾、不再上报进度的形态；要彻底消掉这个窗口，需要在 `setProgress` 的 UPDATE 里排除 `phase='cancelling'`（或让进度写入判断当前 phase）。
+任务在取消请求之后、真正退出之前若仍调用 `run.Progress`，旧实现的那条 `UPDATE jobs … WHERE ownedRunning`
+会把 `phase` 覆盖回进度阶段，长收尾任务对外就看不到「取消中」。ADR-0015 决定 6 消掉了这个窗口：
+`setProgress` 现在写成 `progress=$3, phase = CASE WHEN phase='cancelling' THEN phase ELSE $4 END`，
+**进度照写、`phase` 让位给已落库的取消请求**。影响 0 行仍然只有一个含义——这一行不再属于本 worker（丢租约）——
+不能把「phase 被保留」当成丢租约，否则一次正常取消会被误报成租约丢失。长收尾任务因此可以继续上报进度，
+而对外的 `phase` 一直是 `cancelling`，直到 worker 写入终态；`internal/platform/jobs/worker_test.go` 的
+`TestProgressKeepsTheCancellingPhase` 守着这条规则。
 
-同理，`cancelJob` 的 200 响应是对同一行的回读：worker 的终态写若抢在 `markCancelling` 之前提交，做 owner 谓词就会命中 0 行而返回 409。这两个窗口同源（取消、终态、回读三者竞争），修复要一起做。
+取消与终态的另一个窗口保持现状，而且它是有意的取舍而不是缺陷：`cancelJob` 的 200 响应是对同一行的回读，
+worker 的终态写若抢在 `markCancelling` 之前提交，owner 谓词就会命中 0 行，接口返回 `409 job.not_cancellable`，
+调用方按「已经结束」处理。表级恢复的 `TestTableRestoreJobCanBeCancelledWhileRunning` 明确容忍这个 409，
+实现不得为了「取消必回 200」去掉这段容忍。
