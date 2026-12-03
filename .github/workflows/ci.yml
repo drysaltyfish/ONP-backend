@@ -3,8 +3,19 @@ name: ci
 # Every branch runs the gate. The previous filter was `push: [main]`, so the
 # integration branches (m2-integration, refactor-07/integration) never ran CI at
 # all — the branch that collects everyone's work was the one nobody checked.
+#
+# The two ignores below are not a return to that filter: they exclude only the
+# archived backup refs written by the history rewrite (tag pre-flatten/<date>,
+# branch refactor-07/pre-flatten-<date>). Pushing those used to start the full
+# suite twice more, for a commit nobody was going to merge
+# (retro 2026-12-02-refactor-07 §11.6). Every other branch and every other tag
+# still runs the gate, so the integration branches stay covered.
 on:
   push:
+    branches-ignore:
+      - 'refactor-07/pre-flatten-*'
+    tags-ignore:
+      - 'pre-flatten/*'
   pull_request:
 
 concurrency:
@@ -28,6 +39,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The ratchet guard compares HEAD with HEAD^ (scripts/check_ratchets.py):
+          # a depth-1 checkout makes that comparison impossible and the script
+          # exits non-zero instead of passing silently.
+          fetch-depth: 2
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25'
@@ -48,6 +64,11 @@ jobs:
       - name: Convention gate
         if: steps.probe.outputs.skip == 'false'
         run: python scripts/check_conventions.py
+      # The five frozen baselines may only go down; this step compares them with
+      # the parent commit, so a ticket cannot raise a budget to pass the gate.
+      - name: Ratchet guard
+        if: steps.probe.outputs.skip == 'false'
+        run: python scripts/check_ratchets.py
       - name: Vet
         if: steps.probe.outputs.skip == 'false'
         run: go vet ./...
