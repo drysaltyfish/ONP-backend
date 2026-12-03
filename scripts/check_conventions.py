@@ -232,25 +232,30 @@ RAW_INTERNAL_ERROR_SOURCES = {
 # errs.Internal( is the generic constructor. Its count is a ratchet: a new
 # server-fault source must name itself (IO / Codec / Port) instead.
 #
-# 56 was the count when ticket 10 landed; the merge of ticket 02 (text-cell
-# applyText) took it to 57 with one site in internal/collab/text.go that
-# re-wraps an already classified store error. That file belongs to ticket 02,
-# so it is registered here instead of edited: the follow-up is db.Classify(err)
-# (or returning the typed error unchanged), after which this number goes back
-# to 56. Never raise it for a new site: name the source instead.
-INTERNAL_TOTAL_BUDGET = 56
+# M2-20a froze the measured count: 26. It only shrinks from here; a new site
+# must name its source instead of raising this number (scripts/check_ratchets.py
+# fails a commit that raises any of these three budgets).
+INTERNAL_TOTAL_BUDGET = 26
 
 # A call site that invents the cause (errs.Internal(fmt.Errorf(...)) /
 # errs.Internal(errors.New(...))) names no source: the reason is fabricated
 # where the fault is classified, so it can be neither mapped to IO/Codec/Port
 # nor explained later. New code wraps an existing error or uses a named
 # constructor; the residual count only shrinks.
-INVENTED_INTERNAL_CAUSE_BUDGET = 38
+#
+# M2-20a froze the measured count: 8.
+INVENTED_INTERNAL_CAUSE_BUDGET = 8
 
 # db.One is the single-row read; list reads, counts and DML results go through
 # db.Classify, because a failed set read is not resource.not_found. The tell of
 # a value-free use is discarding the value, which is what the gate counts. The
 # total only shrinks: the sites still there are slices that have not moved yet.
+#
+# M2-20a froze the measured count: 87 value-free sites, all of them under
+# internal/, which ticket 20a may not edit. This budget has zero headroom: the
+# next commit that touches any of these call sites must lower it, and no commit
+# may raise it (scripts/check_ratchets.py rejects a raise). Clearing one site to
+# freeze at 86 is left to the ticket that owns internal/.
 DB_ONE_VALUE_FREE_BUDGET = 87
 
 
