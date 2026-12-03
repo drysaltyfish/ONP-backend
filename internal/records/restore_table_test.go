@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -205,6 +206,10 @@ func TestTableRestoreRequiresTableManage(t *testing.T) {
 // TestTableRestoreRollsBackWhenTheAttemptIsCancelled drives the same seam the
 // worker uses: the progress callback refuses on the second record, so the whole
 // transaction rolls back and nothing is written.
+//
+// The case guards two facts at once, and ADR-0015 decision 2 needs both: the
+// replay is one transaction, and a cancelled attempt rolls the whole of it back,
+// including the restore audit and the table sequence.
 func TestTableRestoreRollsBackWhenTheAttemptIsCancelled(t *testing.T) {
 	h := newHarness(t)
 	tenant := h.tenant("acme")
@@ -228,6 +233,7 @@ func TestTableRestoreRollsBackWhenTheAttemptIsCancelled(t *testing.T) {
 		}
 	}
 	before := h.operationCount(tableID)
+	beforeSeq := h.tableRow(tableID).Seq
 
 	_, err := h.records.TableRestore(h.ctx(tenant, owner), tableID, records.RestoreInput{ToSeq: &target},
 		func(done, total int) error {
@@ -250,12 +256,20 @@ func TestTableRestoreRollsBackWhenTheAttemptIsCancelled(t *testing.T) {
 	if len(h.publisher.summaryList()) != 0 {
 		t.Fatalf("a cancelled restore published a summary")
 	}
+	if got := h.restoreAudits(tableID); got != 0 {
+		t.Fatalf("a cancelled restore wrote %d history.restore audits", got)
+	}
+	if got := h.tableRow(tableID).Seq; got != beforeSeq {
+		t.Fatalf("a cancelled restore advanced tables.seq from %d to %d", beforeSeq, got)
+	}
 }
 
 // TestTableRestoreJobCanBeCancelledWhileRunning cancels the running job while it
 // waits for the table lock, which is deterministic: the attempt cannot have
 // written anything, the cancellation rolls its transaction back and the job ends
-// cancelled.
+// cancelled. A cancelled attempt leaves no result behind (ADR-0015 decision 2:
+// job.result exists exactly when a write committed), so the client never reads a
+// partial "records_changed" out of a restore that wrote nothing.
 func TestTableRestoreJobCanBeCancelledWhileRunning(t *testing.T) {
 	h := newHarness(t)
 	tenant := h.tenant("acme")
@@ -290,6 +304,14 @@ func TestTableRestoreJobCanBeCancelledWhileRunning(t *testing.T) {
 	}
 	h.startJobs()
 	h.waitJob(jobID, tenant, owner, func(res apiResponse) bool { return res.str("status") == "running" })
+	// A cancelled attempt produces no result: the framework stores the column as
+	// NULL, so "result" is present and null on the wire.
+	assertNoResult := func(res apiResponse) {
+		value, present := res.body["result"]
+		if !present || value != nil {
+			t.Fatalf("a cancelled restore left a result: %s", res.raw)
+		}
+	}
 	cancelled := h.post("/v1/jobs/"+jobID+"/cancel", nil, tenant, owner)
 	// A duplicate cancel (the worker already observed the request and finished the
 	// attempt) answers 409 with the terminal status. The invariant under test is that
@@ -300,12 +322,13 @@ func TestTableRestoreJobCanBeCancelledWhileRunning(t *testing.T) {
 			t.Fatalf("cancel status = %d body %s", cancelled.status, cancelled.raw)
 		}
 		// Already cancelled: no wait needed, and the write check below still applies.
+		assertNoResult(h.get("/v1/jobs/"+jobID, tenant, owner))
 		if got := h.operationCount(tableID); got != before {
 			t.Fatalf("a cancelled restore wrote %d operations", got-before)
 		}
 		return
 	}
-	h.waitJob(jobID, tenant, owner, func(res apiResponse) bool { return res.str("status") == "cancelled" })
+	assertNoResult(h.waitJob(jobID, tenant, owner, func(res apiResponse) bool { return res.str("status") == "cancelled" }))
 	if got := h.operationCount(tableID); got != before {
 		t.Fatalf("a cancelled restore wrote %d operations", got-before)
 	}
@@ -365,5 +388,206 @@ func TestTableRestoreToATimeRestoresTheSharedPoint(t *testing.T) {
 	summaries := h.publisher.summaryList()
 	if len(summaries) != 1 || summaries[0].RecordsChanged != 10 {
 		t.Fatalf("summary frames = %+v, want one frame for ten records", summaries)
+	}
+}
+
+// tableRestoreOutcome is one goroutine's answer to TableRestore, kept off
+// t.Fatalf because only the test goroutine may fail the test.
+type tableRestoreOutcome struct {
+	result records.TableRestoreResult
+	err    error
+}
+
+// waitTableRestore receives one restore outcome, failing instead of hanging.
+func waitTableRestore(t *testing.T, ch <-chan tableRestoreOutcome, name string) tableRestoreOutcome {
+	t.Helper()
+	select {
+	case out := <-ch:
+		return out
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the %s restore did not return", name)
+		return tableRestoreOutcome{}
+	}
+}
+
+// TestTableRestoreSerialisesOnTheTableRowLock is the concurrency invariant of
+// ADR-0015 decision 4: two restores of one table are serialised by the table row
+// lock (SELECT ... FOR UPDATE), not by jobs.tenant_concurrency. The first
+// restore is parked inside its transaction by its progress callback while the
+// second one starts: the second cannot enter the transaction, so it writes
+// nothing while it waits, and once the first commits, the second replays the
+// same point and succeeds with zero changed records.
+//
+// The 300ms window is what makes "blocked" observable: the second restore never
+// returns during it and the operation log stays at the pre-restore count. The
+// final assertions then prove the outcome of the queued second transaction.
+func TestTableRestoreSerialisesOnTheTableRowLock(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	_, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+
+	ids := make([]string, 0, 2)
+	for index := 0; index < 2; index++ {
+		created := h.mustCreate(tableID, map[string]any{
+			title.ID: "t" + string(rune('0'+index)), alpha.ID: "a" + string(rune('0'+index)),
+		}, tenant, owner)
+		ids = append(ids, created.str("id"))
+	}
+	target := h.maxSeq(tableID)
+	for index, id := range ids {
+		if res := h.patch("/v1/tables/"+tableID+"/records/"+id,
+			map[string]any{"data": map[string]any{alpha.ID: "b" + string(rune('0'+index))}, "version": 1}, tenant, owner); res.status != http.StatusOK {
+			t.Fatalf("update status = %d body %s", res.status, res.raw)
+		}
+	}
+	before := h.operationCount(tableID)
+
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	first := make(chan tableRestoreOutcome, 1)
+	go func() {
+		result, err := h.records.TableRestore(h.ctx(tenant, owner), tableID, records.RestoreInput{ToSeq: &target},
+			func(done, total int) error {
+				if done == 1 {
+					// Park after the first record was replayed: the transaction and its
+					// table row lock are held while the test starts the second restore.
+					close(inside)
+					<-release
+				}
+				return nil
+			})
+		first <- tableRestoreOutcome{result: result, err: err}
+	}()
+	select {
+	case <-inside:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first restore never reached its progress callback")
+	}
+
+	secondStarted := make(chan struct{})
+	second := make(chan tableRestoreOutcome, 1)
+	go func() {
+		close(secondStarted)
+		result, err := h.records.TableRestore(h.ctx(tenant, owner), tableID, records.RestoreInput{ToSeq: &target}, nil)
+		second <- tableRestoreOutcome{result: result, err: err}
+	}()
+	<-secondStarted
+	select {
+	case got := <-second:
+		t.Fatalf("the second restore did not wait for the table row lock: %+v", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if got := h.operationCount(tableID); got != before {
+		t.Fatalf("the blocked second restore wrote %d operations", got-before)
+	}
+
+	unblock()
+	firstOut := waitTableRestore(t, first, "first")
+	if firstOut.err != nil {
+		t.Fatalf("first restore: %v", firstOut.err)
+	}
+	if firstOut.result.RecordsChanged != 2 {
+		t.Fatalf("first restore changed %d records, want 2", firstOut.result.RecordsChanged)
+	}
+	secondOut := waitTableRestore(t, second, "second")
+	if secondOut.err != nil {
+		t.Fatalf("second restore: %v", secondOut.err)
+	}
+	if secondOut.result.RecordsChanged != 0 {
+		t.Fatalf("the serialised second restore changed %d records, want 0", secondOut.result.RecordsChanged)
+	}
+	if got := h.operationCount(tableID); got != before+2 {
+		t.Fatalf("operations = %d, want the first restore's two only", got-before)
+	}
+}
+
+// TestFailedTableRestoreLeavesNoWritesAndNoResult pins ADR-0015 decision 5: any
+// failure rolls the whole transaction back, so a failed job leaves no
+// operations, no history.restore audit, no table_changed summary and an empty
+// result; the job is retryable because nothing was committed.
+//
+// The failure is a real one from the replay, and it lands after the transaction
+// already replayed two records: the third record's historical value was taken
+// by a record created after the target point, so the unique check fails inside
+// the transaction. The two earlier writes have to disappear with the rollback,
+// which is what "no partial restore" means. The plan counts four affected
+// records, so the job is queued (the 10,000 limit is not the failure here).
+func TestFailedTableRestoreLeavesNoWritesAndNoResult(t *testing.T) {
+	h := newHarness(t)
+	tenant := h.tenant("acme")
+	owner := h.user(tenant, "owner")
+	_, tableID := h.newApp(tenant, owner, "app")
+	title := h.fieldByName(tenant, owner, tableID, "标题")
+	alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+	code := h.addField(tenant, owner, tableID, data.FieldInput{Name: "编号", Type: fieldtype.Text, Unique: true})
+
+	ids := make([]string, 0, 3)
+	for index := 0; index < 3; index++ {
+		created := h.mustCreate(tableID, map[string]any{
+			title.ID: "t" + string(rune('0'+index)), alpha.ID: "a" + string(rune('0'+index)),
+			code.ID: string(rune('a' + index)),
+		}, tenant, owner)
+		ids = append(ids, created.str("id"))
+	}
+	target := h.maxSeq(tableID)
+	for index, id := range ids {
+		if res := h.patch("/v1/tables/"+tableID+"/records/"+id,
+			map[string]any{"data": map[string]any{alpha.ID: "b" + string(rune('0'+index)), code.ID: string(rune('u' + index))}, "version": 1}, tenant, owner); res.status != http.StatusOK {
+			t.Fatalf("update status = %d body %s", res.status, res.raw)
+		}
+	}
+	// This record owns the third record's historical unique value ("c"), so the
+	// replay of the first two records succeeds and the third one collides.
+	h.mustCreate(tableID, map[string]any{title.ID: "t3", alpha.ID: "a3", code.ID: "c"}, tenant, owner)
+
+	before := h.operationCount(tableID)
+	beforeSeq := h.tableRow(tableID).Seq
+	queued := h.post("/v1/tables/"+tableID+"/history:restore", map[string]any{"to_seq": target}, tenant, owner)
+	if queued.status != http.StatusAccepted {
+		t.Fatalf("submit status = %d body %s", queued.status, queued.raw)
+	}
+	jobID := queued.str("id")
+	h.startJobs()
+	failed := h.waitJob(jobID, tenant, owner, func(res apiResponse) bool { return res.str("status") == "failed" })
+	if jobErr, ok := failed.body["error"].(map[string]any); !ok || jobErr["code"] != "validation.duplicate_value" {
+		t.Fatalf("failed job error = %v, want the replay's unique conflict: %s", failed.body["error"], failed.raw)
+	}
+	if value, present := failed.body["result"]; !present || value != nil {
+		t.Fatalf("a failed restore left a result: %s", failed.raw)
+	}
+	if got := h.operationCount(tableID); got != before {
+		t.Fatalf("a failed restore wrote %d operations", got-before)
+	}
+	if got := h.restoreAudits(tableID); got != 0 {
+		t.Fatalf("a failed restore wrote %d history.restore audits", got)
+	}
+	if got := h.tableRow(tableID).Seq; got != beforeSeq {
+		t.Fatalf("a failed restore advanced tables.seq from %d to %d", beforeSeq, got)
+	}
+	if frames := h.publisher.summaryList(); len(frames) != 0 {
+		t.Fatalf("a failed restore published %d summary frames", len(frames))
+	}
+
+	// A failed attempt that wrote nothing is retryable: retry queues a new job
+	// with the same parameters and leaves the original record alone.
+	retried := h.post("/v1/jobs/"+jobID+"/retry", nil, tenant, owner)
+	if retried.status != http.StatusOK {
+		t.Fatalf("retry status = %d body %s", retried.status, retried.raw)
+	}
+	if retried.str("id") == jobID {
+		t.Fatalf("retry returned the original job: %s", retried.raw)
+	}
+	if retried.str("type") != "table_restore" {
+		t.Fatalf("retried job type = %q, want table_restore", retried.str("type"))
+	}
+	if got := h.countRows("SELECT count(*) FROM jobs WHERE type=$1", "table_restore"); got != 2 {
+		t.Fatalf("table_restore jobs = %d, want the failed one and its retry", got)
 	}
 }
