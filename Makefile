@@ -34,8 +34,12 @@ mod-check:
 vet:
 	go vet ./...
 
-# 版本由 CI 钉住（golangci-lint v1.64.8，spec D13）。本地装同一版本再跑，
-# 否则规则集可能不同。迁 v2 需要整体重写 .golangci.yml，另开票。
+# 版本由 CI 的 lint job 钉住（golangci-lint v2.5.0，spec D13），CI 与本地跑
+# 同一条 recipe（CI 直接 make lint），参数只有这里一处。本地安装同一版本：
+#   GOTOOLCHAIN=go1.25.5 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.5.0
+# GOTOOLCHAIN=go1.25.5 不是 install 的选项而是整条命令的前提：本机 Go 1.27 产出的
+# export data 超出 v2.5.0 内置 x/tools 的解析范围，钉回 go.mod 声明的 1.25.5 才能跑。
+# 规则集见 .golangci.yml（v2 格式；六个 linter 与 v1 相同，staticcheck 显式钉 SA*）。
 lint:
 	golangci-lint run --timeout=10m
 
@@ -68,7 +72,7 @@ cover:
 	go tool cover -func=coverage.out | tail -1
 
 # 与 ci.yml 的 job 集合一致：spec / test / milestone / history / lint / image。
-# lint 不在 ci 里，因为它需要本地安装 golangci-lint（版本见上）；CI 单独跑。
+# lint 不在 ci 里，因为它需要本地安装 golangci-lint（版本见上）；CI 的 lint job 单独跑。
 ci: spec harness conventions history fmt-check mod-check vet test-race
 
 image:
