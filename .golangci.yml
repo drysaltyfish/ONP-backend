@@ -24,6 +24,10 @@ linters:
     # Type-aware correctness and dead code: the three the gate already had.
     - govet
     - ineffassign
+    # unused only counts symbol references (U1000): an exported cross-package
+    # API and an "A calls B but A itself is unreachable" chain stay invisible.
+    # Whole-program reachability is `make deadcode` (x/tools deadcode); see
+    # docs/agents/dead-code.md. Neither check replaces the other.
     - unused
     # Silent failures: an error returned and dropped is the defect class the
     # review kept finding by hand (ignored writes, dropped rollbacks).
@@ -43,6 +47,8 @@ linters:
     #   internal/identity/service_tenant.go:124 (QF1001)
     #   internal/link/harness_test.go:454 (S1005)
     #   internal/records/restore.go:74 (S1016)
+    # SA4020 (unreachable type switch case) is one in-function shape only; the
+    # cross-function chain is what `make deadcode` adds.
     - staticcheck
   settings:
     staticcheck:

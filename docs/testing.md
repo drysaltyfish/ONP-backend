@@ -59,6 +59,7 @@
 | harness 度量 | `go run ./scripts/harnessmetrics` | `make harness` |
 | 约定检查 | `python scripts/check_conventions.py` | `make conventions` |
 | 历史线性化 | `bash scripts/flatten-history.sh --check` | `make history` |
+| 全程序死代码 | `python scripts/deadcode.py`（必须 0 个未登记发现） | `make deadcode` |
 | 默认测试门禁 | `go test -timeout 30m ./...` | `make test`（也是 `make milestone-check` 的一步） |
 | race 测试门禁 | `go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...` | `make test-race`（CI 的 `Test` 步骤执行的就是它） |
 
@@ -85,19 +86,34 @@ go test -race -p 1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./.
 | gofmt | `gofmt -l .` | 无输出 | `test` 的 Gofmt 步骤；`milestone` 的 fmt-check | 否 |
 | 依赖整洁 | `go mod tidy -diff` | 无输出 | `test` 的 Module tidy；`milestone` 的 mod-check | 否 |
 | harness ratchet | `go run ./scripts/harnessmetrics` | support=116,391 B（并入集成分支后实测）/ 基线 153,600 B；seams 30/30、duplicates=0 → OK | `test` 的 Test harness ratchet；`milestone` 的 harness | 改文件名不再绕过（票 29 把 support 改成跨测试文件引用口径） |
-| 约定门禁 | `python scripts/check_conventions.py` | 27 条检查全 OK（5 条文档/体量 + 13 条命名 + 6 条结构；docs-links 覆盖 57 个 md、0 断链） | `test` 的 Convention gate；`milestone` 的 conventions | 换标识符名不再绕过：3 条结构检查 + 同文件重复装配守门 |
+| 约定门禁 | `python scripts/check_conventions.py` | 27 条检查全 OK（5 条文档/体量 + 13 条命名 + 6 条结构；docs-links 覆盖 62 个 md、0 断链） | `test` 的 Convention gate；`milestone` 的 conventions | 换标识符名不再绕过：3 条结构检查 + 同文件重复装配守门 |
 | 历史线性化 | `bash scripts/flatten-history.sh --check` | `graph_columns=10` → **红**（线性化是票 32 的收尾） | `history` job；`milestone` 的 history | 否：直接读 `git log --graph` |
 | vet | `go vet ./...` | 无输出 | `test` 的 Vet；`milestone` 的 vet | 否 |
+| 全程序死代码 | `python scripts/deadcode.py`（= `make deadcode`，x/tools deadcode v0.49.0，`-json -test`） | 0 个未登记发现；允许清单只减不增 | `test` 的 Dead code；`milestone` 的 `make milestone-check` | 否：新增发现必须分类/删除，见 [docs/agents/dead-code.md](agents/dead-code.md) |
 | 默认测试门禁 | `go test -timeout 30m ./...`（= `make test`） | 本票只跑受影响包（并行代理期间不跑全量）：`search` / `policy` / `jobs` / `io` / `app` 单包 `-count=1` 见票 29 回复 | `milestone` job（`make milestone-check` 的一步） | 否：不指定 `-p`，就是默认并发度 `GOMAXPROCS` |
 | race 测试门禁 | `make test-race` | 本机无 gcc，未跑（spec §13：CI 已有 `-race -p 1`，本轮不新增本地要求） | `test` 的 Test 步骤 | 否 |
 | 覆盖率 | `go tool cover -func=coverage.out` | 由 race 门禁产出 | `test` 的 Coverage gate（< 70% 红） | 否 |
-| lint | `golangci-lint run --timeout=10m`（v2.5.0） | 版本钉住；本机 Go 1.27 需 `GOTOOLCHAIN=go1.25.5` 才能跑（v2.5.0 内置 x/tools 读不了 1.27 的 export data） | `lint` job（`v2.5.0`，直接 `make lint`） | 否：版本钉住；本地与 CI 同一条 recipe |
+| lint | `golangci-lint run --timeout=10m`（v2.5.0；staticcheck `checks: [SA*]`，含 SA4020） | 版本钉住；本机 Go 1.27 需 `GOTOOLCHAIN=go1.25.5` 才能跑（v2.5.0 内置 x/tools 读不了 1.27 的 export data） | `lint` job（`v2.5.0`，直接 `make lint`） | 否：版本钉住；本地与 CI 同一条 recipe |
 | Docker 镜像 | `make image` | 本机无 Docker，未跑 | `image` job | 是：仓库没有 Dockerfile 时自动跳过 |
-| 文档链接 | `check_conventions.py` 的 `docs-links` | 57 个 md、0 断链 | `test` / `milestone` | 否：全部 md（以前只查 8 个） |
+| 文档链接 | `check_conventions.py` 的 `docs-links` | 62 个 md、0 断链 | `test` / `milestone` | 否：全部 md（以前只查 8 个） |
 
 **触发范围**：`.github/workflows/ci.yml` 的 `push` 不再过滤分支，集成分支的每个提交都会跑；`pull_request` 保留。以前只有 `push: [main]`，`m2-integration` 这类集成分支从未跑过 CI——「门禁守不住质量」的第一层原因就在这里。
 
 **历史 job 现在红是预期的**：本分支 `graph_columns=10`，线性化是票 32 的收尾工作；票 29 保证这一步真的在 CI 里（以前完全不在），票 32 之后转绿。
+
+## 冒烟脚本（curl + jq）
+
+M1/M2 的验收脚本仍是 [docs/m1-acceptance.md](m1-acceptance.md) 与 [docs/m2-acceptance.md](m2-acceptance.md) 里可直接复制的 curl + jq 序列，对着已启动的服务手动跑，不进 CI（CI 的契约门禁由 OpenAPI 校验与路由差集覆盖）。**2026-12-03 决定：暂时保留 curl + jq，不迁移到 Hurl 或 runn。**
+
+理由：这些脚本的读者是验收者，需要「复制即跑」；引入第二种 DSL 或二进制会把版本钉住、许可登记与本地安装再扩一层，而当前收益只是可读性。Hurl/runn 解决的是「场景化 + CI 报告」，不是现在缺的东西。
+
+只有出现下列信号之一，才开票评估迁移（先做 PoC，保留 curl 脚本作 backstop）：
+
+1. **需要 CI 可解析的报告**（JUnit/JSON/SARIF）并把冒烟作为门禁：curl + jq 只能靠 shell 退出码，报告要靠日志拼。
+2. **scenario 需要同时断言 DB 状态**：例如「导入回滚后库里没有部分行」，curl 只能看 API，DB 断言要另接 psql，脚本开始跨两套东西。
+3. **shell 复用逻辑变得脆弱**：TOKEN 刷新、参数、jq 表达式在多个步骤重复，改一处漏一处。
+
+迁移时的候选顺序：Hurl（文本格式、内建断言与报告）→ runn（Go、可编程、适合复杂场景）。无论选哪个，都要把版本与许可写进 [docs/third-party.md](third-party.md)，并保留 curl 版本；新增/修改验收脚本仍直接写进 `docs/m<n>-acceptance.md`。
 
 ## 覆盖率门禁
 

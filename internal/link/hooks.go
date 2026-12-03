@@ -26,13 +26,6 @@ type FieldValidator struct{}
 // NewFieldValidator builds the definition-time validator.
 func NewFieldValidator() *FieldValidator { return &FieldValidator{} }
 
-// Hooks returns the data-model hooks of the link slice. Root composition merges
-// this value with the other slices' hooks field by field, so installing link
-// never removes the default-view hooks of ticket 09.
-func (v *FieldValidator) Hooks() data.Hooks {
-	return data.Hooks{ValidateField: v.ValidateField}
-}
-
 // ValidateField rejects a relation field whose target table is missing, deleted,
 // from another tenant or from another application. Other field types pass
 // through untouched.

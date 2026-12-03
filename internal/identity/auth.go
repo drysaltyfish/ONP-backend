@@ -122,10 +122,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (server.
 		return server.Principal{}, errTenantSuspended()
 	}
 	return server.Principal{
-		UserID:    entry.UserID,
-		TenantID:  derefString(entry.TenantID),
-		Scopes:    nonNilStrings(entry.Scopes),
-		AuthEpoch: entry.Epoch,
+		UserID:   entry.UserID,
+		TenantID: derefString(entry.TenantID),
+		Scopes:   nonNilStrings(entry.Scopes),
 	}, nil
 }
 

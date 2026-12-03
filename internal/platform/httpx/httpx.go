@@ -399,6 +399,3 @@ func HashIP(ip string) string {
 	sum := sha256.Sum256([]byte(ip))
 	return hex.EncodeToString(sum[:16])
 }
-
-// AuditRequestID is a convenience for handlers emitting audit events.
-func AuditRequestID(ctx context.Context) string { return reqctx.RequestID(ctx) }

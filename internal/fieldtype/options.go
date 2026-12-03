@@ -74,14 +74,3 @@ func FindOption(options []Option, id string) (Option, bool) {
 	}
 	return Option{}, false
 }
-
-// OptionNames joins the labels of the given option IDs in order.
-func OptionNames(options []Option, ids []string) []string {
-	out := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if option, ok := FindOption(options, id); ok {
-			out = append(out, option.Name)
-		}
-	}
-	return out
-}

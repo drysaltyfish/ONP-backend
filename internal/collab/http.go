@@ -55,7 +55,6 @@ func (s *Service) handleHandshake(w http.ResponseWriter, r *http.Request) {
 	ctx := reqctx.WithTenantID(r.Context(), principal.TenantID)
 	ctx = reqctx.WithUserID(ctx, principal.UserID)
 	ctx = reqctx.WithScopes(ctx, principal.Scopes)
-	ctx = reqctx.WithAuthEpoch(ctx, principal.AuthEpoch)
 	table, err := s.data.GetTable(ctx, tableID)
 	if err != nil {
 		errs.Write(w, r, handshakeTableError(err))
@@ -75,7 +74,7 @@ func (s *Service) handleHandshake(w http.ResponseWriter, r *http.Request) {
 	}
 	sess := newSession(s, conn, table, sessionPrincipal{
 		UserID: principal.UserID, TenantID: principal.TenantID, Scopes: principal.Scopes,
-		AuthEpoch: principal.AuthEpoch, RequestID: reqctx.RequestID(ctx),
+		RequestID: reqctx.RequestID(ctx),
 	}, table.Seq, s.limitsFor(principal.TenantID))
 	if !s.addSession(sess) {
 		sess.closeWith(CloseGoingAway, "server shutting down", "", "")

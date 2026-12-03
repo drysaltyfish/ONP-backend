@@ -9,7 +9,6 @@ const (
 	tenantIDKey
 	userIDKey
 	scopesKey
-	authEpochKey
 	idempotencyKey
 )
 
@@ -56,15 +55,6 @@ func HasScope(ctx context.Context, scope string) bool {
 		}
 	}
 	return false
-}
-
-func WithAuthEpoch(ctx context.Context, epoch int64) context.Context {
-	return context.WithValue(ctx, authEpochKey, epoch)
-}
-
-func AuthEpoch(ctx context.Context) int64 {
-	v, _ := ctx.Value(authEpochKey).(int64)
-	return v
 }
 
 type IdempotencyState struct {

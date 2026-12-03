@@ -19,10 +19,9 @@ import (
 
 // Principal is the authenticated caller.
 type Principal struct {
-	UserID    string
-	TenantID  string
-	Scopes    []string
-	AuthEpoch int64
+	UserID   string
+	TenantID string
+	Scopes   []string
 }
 
 // Authenticator validates a bearer token and returns the caller.
@@ -157,7 +156,6 @@ func authMiddleware(a Authenticator, public func(*http.Request) bool) func(http.
 			ctx := reqctx.WithUserID(r.Context(), p.UserID)
 			ctx = reqctx.WithTenantID(ctx, p.TenantID)
 			ctx = reqctx.WithScopes(ctx, p.Scopes)
-			ctx = reqctx.WithAuthEpoch(ctx, p.AuthEpoch)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

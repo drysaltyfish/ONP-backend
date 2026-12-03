@@ -60,7 +60,6 @@ func newSession(svc *Service, conn *websocket.Conn, table data.Table, principal 
 	ctx = reqctx.WithTenantID(ctx, principal.TenantID)
 	ctx = reqctx.WithUserID(ctx, principal.UserID)
 	ctx = reqctx.WithScopes(ctx, principal.Scopes)
-	ctx = reqctx.WithAuthEpoch(ctx, principal.AuthEpoch)
 	if principal.RequestID != "" {
 		ctx = reqctx.WithRequestID(ctx, principal.RequestID)
 	}
@@ -85,7 +84,6 @@ type sessionPrincipal struct {
 	UserID    string
 	TenantID  string
 	Scopes    []string
-	AuthEpoch int64
 	RequestID string
 }
 

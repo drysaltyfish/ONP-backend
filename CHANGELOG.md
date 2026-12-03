@@ -21,6 +21,8 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 - `docs/agents/git-history.md` 与 `scripts/flatten-history.sh`：milestone 收尾线性化历史（≤3 列、不 squash、保留元数据）。
 - `scripts/check_conventions.py` 与 `make conventions`：机械约定门禁；CI 增加 Convention gate。
 - `docs/agents/agent-delegation.md`：代理派单模板（tree/task、写范围、验收、合并协议）。
+- 不可达代码治理：`make deadcode`（x/tools deadcode v0.49.0，`-json -test`）接入 `milestone-check`、`make ci` 与 CI 的 test job；结果按 [docs/agents/dead-code.md](docs/agents/dead-code.md) 分类，误报/保留接缝只进 `scripts/deadcode-allow.txt`（只减不增）；`go vet`、staticcheck SA4020 与全程序可达性的分工写入同一文档。
+- 冒烟脚本决策（[docs/testing.md](docs/testing.md)）：M1/M2 验收的 curl + jq 序列暂不迁移 Hurl/runn，并列出三个迁移触发信号。
 
 ### Changed
 
@@ -37,6 +39,7 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 
 ### Removed
 
+- 删除全程序分析确认不可达的 4 个 helper（`fieldtype.OptionNames`、`link.FieldValidator.Hooks`、`httpx.AuditRequestID`、`records.OperatorRule.TakesRange`）与 `reqctx` 的 AuthEpoch 上下文写读接缝（令牌纪元校验仍在 `identity.Authenticator`）。
 - 删除 `configsvc.RequireFeature` 中间件（零生产调用方，D15）：F-PLT-003 的「关闭时相关端点 501」语义改为随 M3+ 首个需要门控的端点一起交付；开关的读写、生效值与变更审计全部保留（见 FEATURES §20 F-PLT-003）。
 
 ### Fixed

@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: help spec harness conventions history milestone-check fmt fmt-check mod-check vet lint test test-race gate perf cover ci image
+.PHONY: help spec harness conventions history milestone-check fmt fmt-check mod-check vet deadcode lint test test-race gate perf cover ci image
 
 help:
 	@grep -E '^[a-zA-Z_-]+:' $(MAKEFILE_LIST) | awk -F: '{printf "%-14s\n", $$1}'
@@ -20,7 +20,7 @@ conventions:
 	$(PYTHON) scripts/check_conventions.py
 	$(PYTHON) scripts/check_ratchets.py
 
-milestone-check: spec harness conventions history fmt-check mod-check vet test
+milestone-check: spec harness conventions history fmt-check mod-check vet deadcode test
 
 fmt:
 	go fmt ./...
@@ -33,6 +33,13 @@ mod-check:
 
 vet:
 	go vet ./...
+
+# 全程序不可达代码：x/tools deadcode 从 main 与测试二进制出发做 RTA，能发现
+# 「A 调用 B，但 A 本身不可达」；go vet 与 staticcheck 只看单个函数（SA4020 只覆盖
+# 类型 switch 的不可达分支）。版本、白名单与分类规则只在 scripts/deadcode.py /
+# scripts/deadcode-allow.txt 一处，流程见 docs/agents/dead-code.md。
+deadcode:
+	$(PYTHON) scripts/deadcode.py
 
 # 版本由 CI 的 lint job 钉住（golangci-lint v2.5.0，spec D13），CI 与本地跑
 # 同一条 recipe（CI 直接 make lint），参数只有这里一处。本地安装同一版本：
@@ -73,7 +80,7 @@ cover:
 
 # 与 ci.yml 的 job 集合一致：spec / test / milestone / history / lint / image。
 # lint 不在 ci 里，因为它需要本地安装 golangci-lint（版本见上）；CI 的 lint job 单独跑。
-ci: spec harness conventions history fmt-check mod-check vet test-race
+ci: spec harness conventions history fmt-check mod-check vet deadcode test-race
 
 image:
 	docker build -t onp-backend:dev .

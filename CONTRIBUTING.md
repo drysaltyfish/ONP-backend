@@ -42,10 +42,11 @@ go test ./... -count=1              # 波次/合并前跑全量
 | `make history` | `git log --graph` 并行轨道数检查（≤3） |
 | `make fmt-check` / `make mod-check` | `gofmt -l` 与 `go mod tidy -diff` 必须无输出 |
 | `make vet` / `make test` / `make test-race` | vet / 默认并发度全量测试 / `-race -p 1`（CI 的 Test 步骤就是它） |
+| `make deadcode` | 全程序不可达代码（x/tools deadcode v0.49.0，`-test`；本机无 make 时 `python scripts/deadcode.py`）；分类、误报与允许清单见 [docs/agents/dead-code.md](docs/agents/dead-code.md) |
 | `make lint` | golangci-lint v2.5.0（spec D13）；CI 的 lint job 钉同一版本并直接跑 `make lint` |
-| `make milestone-check` | 里程碑收尾闸门：spec + harness + conventions + history + fmt-check + mod-check + vet + test |
+| `make milestone-check` | 里程碑收尾闸门：spec + harness + conventions + history + fmt-check + mod-check + vet + deadcode + test |
 
-CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在**所有分支**的 push 与 PR 上跑同一组 recipe：`spec` / `test` / `milestone` / `history` / `lint` / `image` 六个 job，其中 `milestone` 就是一条 `make milestone-check`；检查项 × 本地 × CI × 是否可绕过的对照表见 [docs/testing.md](docs/testing.md#门禁矩阵票-29-实测2026-12-02)。
+CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在**所有分支**的 push 与 PR 上跑同一组 recipe：`spec` / `test` / `milestone` / `history` / `lint` / `image` 六个 job，其中 `test` 额外跑 Dead code 步骤，`milestone` 就是一条 `make milestone-check`；检查项 × 本地 × CI × 是否可绕过的对照表见 [docs/testing.md](docs/testing.md#门禁矩阵票-29-实测2026-12-02)。
 
 ## 5. 代码约定
 
@@ -56,6 +57,7 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在**所有分支**�
 - 分页：`pagination.Offset`/`Keyset`/`ForBoth` + `Page[T]`；不支持的形态返回 422。见 [ADR-0007](docs/adr/0007-pagination-shape.md)。
 - 默认值：`clock.Or`/`idgen.Or`/`ports.AuditOr`/`ports.AlertOr`，不要在构造函数里复制 `if nil`；没有可用默认的依赖（如 `identity.Deps.Signer`）在构造期失败，不把 nil 留到请求期。
 - 新路由必须进入切片的 `Routes()`，并同步 `docs/api/openapi.yaml` 的 operation 与 `x-milestone`；`go test ./internal/app -run TestRoutes` 会做双向差集。
+- 不可达代码：合并前跑 `make deadcode`；先分类再删（路由/反射误报或有 ADR 依据的接缝进允许清单，且只减不增）。不要只靠 `unused`/U1000，见 [docs/agents/dead-code.md](docs/agents/dead-code.md)。
 
 ## 6. 提交与 PR
 

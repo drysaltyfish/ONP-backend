@@ -72,6 +72,14 @@ jobs:
       - name: Vet
         if: steps.probe.outputs.skip == 'false'
         run: go vet ./...
+      # Whole-program reachability: vet and staticcheck inspect one function at a
+      # time, while deadcode walks call paths from main and every test executable,
+      # so "A calls B but A itself is unreachable" is caught. The version, the
+      # allowlist and the classification rules live in scripts/deadcode.py and
+      # docs/agents/dead-code.md; this step is the same recipe as local.
+      - name: Dead code
+        if: steps.probe.outputs.skip == 'false'
+        run: make deadcode
       # embedded-postgres downloads its 16.4.0 binaries from Maven on first use; a
       # runner without the cache fails every package at setup with "no version found"
       # when that fetch flakes. The cache makes the download a one-time cost.

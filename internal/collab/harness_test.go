@@ -321,7 +321,6 @@ func (h *harness) authMiddleware() func(http.Handler) http.Handler {
 			ctx := reqctx.WithUserID(r.Context(), principal.UserID)
 			ctx = reqctx.WithTenantID(ctx, principal.TenantID)
 			ctx = reqctx.WithScopes(ctx, principal.Scopes)
-			ctx = reqctx.WithAuthEpoch(ctx, principal.AuthEpoch)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

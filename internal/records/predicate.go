@@ -190,9 +190,6 @@ func (r OperatorRule) Negate() bool { return r.negate }
 // TakesValue reports whether the operator carries a comparison value.
 func (r OperatorRule) TakesValue() bool { return r.prim != PrimEmpty && r.prim != PrimNotEmpty }
 
-// TakesRange reports whether the comparison value is a pair of bounds.
-func (r OperatorRule) TakesRange() bool { return r.prim == PrimBetween }
-
 // The value-kind families the table is keyed by. A field type maps to its kind
 // through the registry, so a new field type inherits the semantics of its kind
 // instead of re-implementing them.

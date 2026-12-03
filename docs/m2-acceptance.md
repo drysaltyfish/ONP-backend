@@ -90,6 +90,8 @@ go test ./internal/app -run 'TestM2Step' -count=1 -v
 - 解析用 `jq`（没有 jq 时用任意 JSON 工具取同名字段）；
 - 导入是 multipart，导出与任务查询是 JSON；产物下载是流式响应。
 
+> 这些脚本暂时保留 curl + jq，不迁移 Hurl/runn；迁移触发条件见 [docs/testing.md](testing.md)。
+
 ```bash
 BASE=http://127.0.0.1:8080
 TOKEN=$(curl -s -X POST $BASE/v1/auth/login -H 'content-type: application/json' \
