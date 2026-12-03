@@ -274,10 +274,20 @@ type FieldValueCheck interface {
 5. 不可恢复的字段**跳过并进 `warnings`**（`{code, record_id?, field_id, message}`）：
    `field.deleted`（字段已删除）、`field.readonly`（服务端维护字段）、`field.forbidden`（调用者不可写）、
    `field.required`（目标为空但字段必填）、`field.invalid`（历史值对当前字段定义不合法，例如改过类型或收紧上限）。
-6. **历史不完整的记录整条跳过**（`history.incomplete`）：`operations` 只保留 `history.retention_days`（默认 180 天），
-   清理任务按天删除过期行，所以重放前要做两级检查：记录级看「该记录最早一条仍保留的 `cell_write` 是否还在窗口内」，字段级看「每个当前非空的单元格是否都有仍保留的写入」。任一级不满足就整条跳过并返回 `history.incomplete`——宁可少恢复一条，也不能把读不到的历史读成空值（2026-12 评审修复：只有记录级判据时，A 字段的写入在窗口外、B 字段今天写过，A 会被静默清空）。
-   不完整时该记录**不写任何单元格**并进 `warnings`——「没有保留的写入」不等于「目标值为空」，否则一次合法请求
-   就会把 180 天没被写过的记录清空。目标点在窗口内只说明请求合法，不说明每条记录都答得出来。
+6. **逐单元格判定历史可回答性**（`history.incomplete`）：`operations` 只保留 `history.retention_days`（默认 180 天），
+   清理任务按天删除过期行，所以重放前对每个要重放或要清零的单元格判「目标点及之前答不答得出来」（ADR-0016 决定 1）：
+   回放读在该单元格返回了一条 ≤ 目标点的保留写入，**或**该记录的 `records.created_at` 不早于保留窗口下界
+   （记录生在窗口内 ⇒ 它的每条写入都晚于创建时间，不可能被清理）。两条事实分别来自回放读与记录行，
+   判据不再对 `operations` 做第二次分组扫描。
+   - 不可回答的单元格**逐个跳过**并给一条带 `field_id` 的 `history.incomplete`；同一记录其余可回答的
+     单元格照常重放（不再是「整条跳过」）。
+   - 当前为空、目标不可回答的单元格不告警：它本来没有东西会被清掉。
+   - 记录生在窗口内、目标点之前没有该单元格的写入 ⇒ 目标值为空 ⇒ **照常清零**（「恢复到创建前」依赖这条）。
+   - 「没有保留的写入」不等于「目标值为空」：判不出来就跳过，不能静默清空。
+   - 判据依赖一条写路径不变量：每条 `operations.created_at` 不早于其记录的 `records.created_at`
+     （`TestOperationsAreNeverOlderThanTheirRecord` 断言）；所以夹具不能只把 operation 推老。
+   - 目标点在窗口内不只是请求合法性：`restorePointOf` 的 422 保证 `T ≥ cutoff`，上面第二条才成立。
+     告警形态是「每个不可回答的非空单元格一条」，`WarningTotal` 仍是真实计数，`warnings` 仍截断到 100 条。
 
 **保留窗口**：目标早于 `history.retention_days` 或早于最早保留的 `seq` → 422
 `validation.history_unavailable`，`details` 复用 04 的 `earliest_restorable_at`/`earliest_restorable_seq`/
@@ -285,6 +295,11 @@ type FieldValueCheck interface {
 
 **表级上限**：恢复会改动超过 10,000 条记录 → 422 `limit.restore_records_exceeded`
 （`details.current`/`details.limit`）。计数在排队之前同步完成，被拒绝的请求不产生 Job。
+
+**表级恢复的行集**：由调用者的行谓词在 SQL 里限定（ADR-0016 决定 2）：`records` 声明 `RowScopeCompiler` 端口，
+`query` 的 `RowScopeClause` 用同一份谓词编译器产出 `WHERE` 片段，`restoreRecordsOf` 把它 AND 进自己的语句。
+谓词外的行既不读也不改，10,000 上限也只数谓词内的记录；谓词无法求值时片段是 `FALSE`，恢复 0 条而不是全表。
+单记录恢复、写时校验、评论、导入仍用进程内解释器（「行谓词语义」的两个 adapter 不变）。
 
 **任务与广播**：表级恢复排队 `table_restore`，worker 在**单事务**内重放全部记录，进度按已重放记录数推进
 （`progress` + `phase=restoring`）。事务从重放第一条记录之前就持有该表的行锁（`SELECT … FOR UPDATE`），
