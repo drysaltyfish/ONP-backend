@@ -337,6 +337,96 @@ func TestTableRestoreJobCanBeCancelledWhileRunning(t *testing.T) {
 	}
 }
 
+// TestTableRestoreJobCancelAfterTerminalStateAnswers409 drives the other half of
+// the cancel contract: a restore that already reached a terminal status refuses
+// the cancel with 409, names that status in error.details.status and writes
+// nothing. The running case above always answers 200, so this is the only test
+// that can prove the 409 arm is reachable and tolerated at all.
+func TestTableRestoreJobCancelAfterTerminalStateAnswers409(t *testing.T) {
+	// setup builds one table whose single record moved from "a" to "b", so a
+	// restore to the returned target has exactly one cell to replay.
+	setup := func(t *testing.T) (*harness, string, string, string, int64) {
+		t.Helper()
+		h := newHarness(t)
+		tenant := h.tenant("acme")
+		owner := h.user(tenant, "owner")
+		_, tableID := h.newApp(tenant, owner, "app")
+		title := h.fieldByName(tenant, owner, tableID, "标题")
+		alpha := h.addField(tenant, owner, tableID, data.FieldInput{Name: "甲", Type: fieldtype.Text})
+		created := h.mustCreate(tableID, map[string]any{title.ID: "t", alpha.ID: "a"}, tenant, owner)
+		target := h.maxSeq(tableID)
+		if res := h.patch("/v1/tables/"+tableID+"/records/"+created.str("id"),
+			map[string]any{"data": map[string]any{alpha.ID: "b"}, "version": 1}, tenant, owner); res.status != http.StatusOK {
+			t.Fatalf("update status = %d body %s", res.status, res.raw)
+		}
+		return h, tenant, owner, tableID, target
+	}
+	queueRestore := func(h *harness, tableID, tenant, owner string, target int64) string {
+		t.Helper()
+		queued := h.post("/v1/tables/"+tableID+"/history:restore", map[string]any{"to_seq": target}, tenant, owner)
+		if queued.status != http.StatusAccepted {
+			t.Fatalf("submit status = %d body %s", queued.status, queued.raw)
+		}
+		return queued.str("id")
+	}
+
+	t.Run("cancelled", func(t *testing.T) {
+		h, tenant, owner, tableID, target := setup(t)
+		jobID := queueRestore(h, tableID, tenant, owner, target)
+		// The worker pool is not started, so the job cannot leave pending: the
+		// first cancel is what commits the terminal status the second one meets.
+		cancelled := h.post("/v1/jobs/"+jobID+"/cancel", nil, tenant, owner)
+		if cancelled.status != http.StatusOK || cancelled.str("status") != "cancelled" {
+			t.Fatalf("first cancel = %d body %s", cancelled.status, cancelled.raw)
+		}
+		beforeOps, beforeSeq := h.operationCount(tableID), h.tableRow(tableID).Seq
+
+		refused := h.post("/v1/jobs/"+jobID+"/cancel", nil, tenant, owner)
+		assertCancelRefused(t, refused, "cancelled")
+		if got := h.operationCount(tableID); got != beforeOps {
+			t.Fatalf("a refused cancel wrote %d operations", got-beforeOps)
+		}
+		if got := h.tableRow(tableID).Seq; got != beforeSeq {
+			t.Fatalf("a refused cancel advanced tables.seq from %d to %d", beforeSeq, got)
+		}
+	})
+
+	t.Run("succeeded", func(t *testing.T) {
+		h, tenant, owner, tableID, target := setup(t)
+		jobID := queueRestore(h, tableID, tenant, owner, target)
+		h.startJobs()
+		job := h.waitJob(jobID, tenant, owner, func(res apiResponse) bool { return res.str("status") == "succeeded" })
+		if result := job.obj("result"); result["records_changed"] != float64(1) {
+			t.Fatalf("job result = %v: %s", result, job.raw)
+		}
+		beforeOps, beforeSeq := h.operationCount(tableID), h.tableRow(tableID).Seq
+
+		refused := h.post("/v1/jobs/"+jobID+"/cancel", nil, tenant, owner)
+		assertCancelRefused(t, refused, "succeeded")
+		if got := h.operationCount(tableID); got != beforeOps {
+			t.Fatalf("a refused cancel wrote %d operations", got-beforeOps)
+		}
+		if got := h.tableRow(tableID).Seq; got != beforeSeq {
+			t.Fatalf("a refused cancel advanced tables.seq from %d to %d", beforeSeq, got)
+		}
+	})
+}
+
+// assertCancelRefused checks the 409 shape of a refused cancel: the conflict
+// names the terminal status the job had already reached.
+func assertCancelRefused(t *testing.T, res apiResponse, wantStatus string) {
+	t.Helper()
+	if res.status != http.StatusConflict {
+		t.Fatalf("cancel after the terminal status = %d, want 409: %s", res.status, res.raw)
+	}
+	if got := res.code(); got != "job.not_cancellable" {
+		t.Fatalf("cancel error code = %q, want job.not_cancellable: %s", got, res.raw)
+	}
+	if got := res.str("error.details.status"); got != wantStatus {
+		t.Fatalf("error.details.status = %q, want %q: %s", got, wantStatus, res.raw)
+	}
+}
+
 // TestTableRestoreToATimeRestoresTheSharedPoint is the acceptance shape of the
 // table restore: ten records go back to one common instant of their history, and
 // the subscribers get a single summary for the ten rows.
