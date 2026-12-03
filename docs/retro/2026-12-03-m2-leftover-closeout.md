@@ -22,7 +22,7 @@
 | 20g | conventions 拆 25 个检查模块（入口保留）、`clean-worktrees.sh`、合并协议补 `gh run` 回写 | `b8e8e00` |
 | 20h | `setProgress` 保留 `cancelling`；取消/行锁串行化/失败无痕三组证据 | `9b84f44` |
 | 20j | 判据下沉实现 + `RowScopeCompiler` 端口；删 `historySpan`/`recordHistories`/`completeSince`/`covers` | `5a749dc` |
-| 20k | 恢复取消用例的 409 分支修复（`harness.str` 只读顶层键导致该分支是死的） | 见 §5 |
+| 20k | 恢复取消用例的 409 分支修复（`harness.str` 只读顶层键导致该分支是死的） | `4e99846` |
 
 ## 2. 三个裁决
 
@@ -57,7 +57,15 @@
 
 ## 5. 收口后的状态与遗留
 
-（20k 合入后补：main 的最终 SHA、20k 的 commit、验收表状态。）
+`main` = `4e99846`（20k 合并；本留档在其后一次 docs 提交）。验收表的「遗留与后续」已从待办表改成收口记录，20a–20k 全部落地（20i 除外，见 §2.3）。
+
+收口时的门禁状态（全部实跑）：
+
+- `bash scripts/gate.sh` → GREEN at `4e99846`（changed: `./internal/records` 137s；vet/build 全模块）。
+- `py scripts/check_conventions.py` → `OK`（docs-links 61 个 md、file-length 最长 995）。
+- `py scripts/check_ratchets.py` → `OK`（五项只降不升）。
+- `GOTOOLCHAIN=go1.25.5 golangci-lint run --timeout=10m` → `0 issues.`
+- `go test ./... -count=1 -timeout 40m`（20j 合并态 `5a749dc`）→ 32 个包 ok、0 FAIL。
 
 收口后仍成立、但不属本轮范围的项：
 
