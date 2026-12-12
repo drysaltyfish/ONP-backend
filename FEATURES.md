@@ -429,8 +429,8 @@ gantt
 
 ### F-REC-002 读取记录
 - 里程碑：M1
-- 行为：按 ID 取单条；按字段级权限裁剪输出（无权限字段整体省略，不返回 null）。
-- 验收：Given 用户对字段 F 无权限，Then 响应中无 F 键且元数据标记 `fields_omitted`；Given 显式 `fields=F`，Then 403 `field.forbidden`。
+- 行为：按 ID 取单条；按字段级权限裁剪输出（无权限字段整体省略，不返回 null）；同时下发**可写性**：`can_write`（持有 `record:update` 且该行当前值命中行谓词）与 `fields_writable`（可写字段 ID，升序，已排除服务端维护字段），两者总是存在（ADR-0017）。
+- 验收：Given 用户对字段 F 无权限，Then 响应中无 F 键且元数据标记 `fields_omitted`；Given 显式 `fields=F`，Then 403 `field.forbidden`；Given 用户只有 `record:read`，Then `can_write=false` 且 `fields_writable=[]`；Given 字段不可写，Then 该字段不在 `fields_writable` 中且写入返回 403 `field.forbidden`。
 - API：`GET /v1/tables/{table_id}/records/{record_id}`｜数据：`records`｜权限：`record:read`｜错误：`field.forbidden`
 
 ### F-REC-003 更新记录
@@ -455,7 +455,7 @@ gantt
 - 里程碑：M1
 - 行为：JSON DSL 表达条件（`and/or/not` 嵌套，叶子为 `field/op/value`），算子按字段类型开放（文本 `eq/contains/starts_with`、数字 `gt/gte/lt/lte/between`、日期区间、人员 `has_member`、选项 `has_any/has_all`）；服务端编译为 SQL，禁止客户端传原始 SQL。
 - 验收：Given 条件嵌套 3 层，Then 结果正确且 p95 ≤ 200 ms（10 万行）；Given 字段类型不支持该算子，Then 422 `validation.operator_not_supported`。
-- API：`POST /v1/tables/{table_id}/records:query`｜数据：`records`｜权限：`record:read`（自动叠加行级谓词）
+- API：`POST /v1/tables/{table_id}/records:query`｜数据：`records`｜权限：`record:read`（自动叠加行级谓词）；响应中的每条记录同 F-REC-002 带 `can_write` / `fields_writable`
 
 ### F-REC-007 排序与分页
 - 里程碑：M1

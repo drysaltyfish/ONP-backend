@@ -4196,6 +4196,13 @@ components:
         updated_at: { type: string, format: date-time }
         deleted_at: { type: string, format: date-time, nullable: true }
         fields_omitted: { type: array, items: { type: string }, description: '因权限被裁剪的字段 ID' }
+        can_write:
+          type: boolean
+          description: '当前主体能否更新这一行：持有 record:update 且该行当前值命中合并后的行谓词。按当前值判定，改谓词引用字段致出界仍会被 403 perm.row_forbidden 拒绝；总是下发，false 表示只读而不是“未计算”（ADR-0017）'
+        fields_writable:
+          type: array
+          items: { type: string }
+          description: '当前主体可写的字段 ID，升序。已排除服务端维护字段（自动编号、创建时间、创建人、更新时间、更新人），与写路径的接受集合相同；总是下发，空数组表示没有可写字段'
     RecordWrite:
       type: object
       required: [data]

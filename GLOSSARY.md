@@ -206,6 +206,13 @@ _Avoid_: 心跳、在线列表、光标同步
 代码标识：`records.BroadcastSuppressed`（落库为 `operations.broadcast_status`）。
 _Avoid_: 静默写入、不广播、批量跳过
 
+**可写性（Writability）**：
+读响应里对「这个主体能不能改这一行、能改哪些字段」的回答：`can_write` 是行级（持有 `record:update` 且该行
+当前值命中合并行谓词），`fields_writable` 是字段级（可写字段 ID，升序，已排除服务端维护字段）。两者都按当前
+值算出、总是下发，且不预告「改谓词引用字段后出界」的拒绝；不做服务端缓存。
+代码标识：`records.Writability`、`records.Record.CanWrite`、`records.Record.FieldsWritable`、ADR-0017。
+_Avoid_: 可编辑、只读标记、试写、预检写
+
 **行谓词语义（Row Predicate Semantics）**：
 一条存储的行谓词在「字段类型 × 算子 × 比较值」上「是否接受、如何判定、比较值如何规范化」的唯一答案。读路径把它编译成 SQL、写路径在进程内求值，两边是同一张语义表的两个 adapter，新增算子只改语义表与字段类型声明；谓词无法求值时两条路径都按「无行命中」处理，绝不放宽。零值表示「不设限」而不是「全放行」，消费点用 `Restricts()` 显式区分。
 代码标识：`records.RowPredicate`、`records.Resolve`、`records.NormalizeOperand`、`records.MatchCell`（进程内 adapter）、`query.compileLeaf`（SQL adapter）、`query.GroupableType`（分组白名单唯一来源）。

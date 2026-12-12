@@ -107,6 +107,13 @@ AST 为 `and`/`or`/`not` 组合，叶子是 `{field, op, value}`；深度 ≤ 5�
 - `fields` 显式选择：格式非法 422；不存在或不可读统一 403 `field.forbidden`，且不返回任何部分数据。
 - 09 传视图可见集合用 `Request.Mask`（宽松交集，不报错，也不放宽可读集合）。
 
+## 可写性（can_write / fields_writable）
+
+投影会在每条记录上填 `can_write` 与 `fields_writable`（ADR-0017）：前者是「主体持有 `record:update` 且该行
+当前值命中合并行谓词」，后者是「主体可写字段 ID（升序，已排除服务端维护字段）」。判定在**投影之前**、用未裁剪
+的存储值做：行谓词读到调用者不可读的字段时也要答对。`Page`、`GetRecord`、`SnapshotPage` 与全表搜索共用
+这一处，所以四条读路径不会给出不同的可写性。
+
 ## 供 09/10 的接口
 
 ```go

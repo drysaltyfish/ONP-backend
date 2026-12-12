@@ -23,6 +23,10 @@ M2 把 M1 的「单表内核」扩成「可呈现、可协作、可进出」的�
 - `docs/agents/agent-delegation.md`：代理派单模板（tree/task、写范围、验收、合并协议）。
 - 不可达代码治理：`make deadcode`（x/tools deadcode v0.49.0，`-json -test`）接入 `milestone-check`、`make ci` 与 CI 的 test job；结果按 [docs/agents/dead-code.md](docs/agents/dead-code.md) 分类，误报/保留接缝只进 `scripts/deadcode-allow.txt`（只减不增）；`go vet`、staticcheck SA4020 与全程序可达性的分工写入同一文档。
 - 冒烟脚本决策（[docs/testing.md](docs/testing.md)）：M1/M2 验收的 curl + jq 序列暂不迁移 Hurl/runn，并列出三个迁移触发信号。
+- 记录可写性下发：读响应（列表、`:query`、单条、视图取数、协同快照与搜索）与写入响应在 `Record` 上带
+  `can_write`（行级，按当前值判定）与 `fields_writable`（字段级，升序，已排除服务端维护字段），前端因此能在
+  编辑前区分可写/行只读/字段只读/无权限；见 [ADR-0017](docs/adr/0017-record-writability.md) 与
+  [docs/records.md](docs/records.md)。
 
 ### Changed
 
