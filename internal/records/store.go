@@ -39,6 +39,10 @@ func scanRecord(row rowScanner) (Record, error) {
 	record.DeletedAt = deleted
 	record.CreatedBy = createBy
 	record.UpdatedBy = updateBy
+	// The capability members are always arrays/bools in the payload: a row
+	// scanned but never stamped must still serialize as "nothing writable"
+	// rather than as null (the read projection stamps the real answer).
+	record.FieldsWritable = []string{}
 	record.Data = map[string]any{}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &record.Data); err != nil {

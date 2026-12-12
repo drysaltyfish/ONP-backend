@@ -51,7 +51,8 @@ func (s *Service) pageScope(ctx context.Context, q db.Querier, scope records.Rea
 		s.log.WarnContext(ctx, "record query sorts an unindexed field",
 			"table_id", scope.Table.ID, "fields", built.degraded)
 	}
-	page, err := s.run(ctx, q, built, cat, selection, mask)
+	page, err := s.run(ctx, q, built, cat, selection, mask,
+		records.NewWritability(s.registry, scope.Fields, scope.Desc))
 	if err != nil {
 		return Page{}, err
 	}

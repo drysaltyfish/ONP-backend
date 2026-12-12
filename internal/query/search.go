@@ -189,11 +189,13 @@ func (s *Service) runSearch(ctx context.Context, scope records.ReadScope, cat *c
 		return nil, false, err
 	}
 	defer rows.Close()
+	capability := records.NewWritability(s.registry, scope.Fields, scope.Desc)
 	fetched, err := db.Collect(rows, func(row pgx.Rows) (records.Record, error) {
 		record, err := records.ScanRecord(row)
 		if err != nil {
 			return records.Record{}, err
 		}
+		record.CanWrite, record.FieldsWritable = capability.Of(record.Data)
 		return project(cat, record, selection, nil), nil
 	})
 	if _, err := db.One("record", fetched, err); err != nil {

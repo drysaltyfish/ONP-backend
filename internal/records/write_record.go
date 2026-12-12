@@ -813,6 +813,10 @@ func (sess *writeSession) render(record Record) Record {
 	}
 	sort.Strings(omitted)
 	out.FieldsOmitted = omitted
+	// The capability is computed on the stored values, before the trim above,
+	// so a row predicate that reads a field this caller may not read still
+	// answers correctly.
+	out.CanWrite, out.FieldsWritable = sess.capability().Of(record.Data)
 	return out
 }
 
