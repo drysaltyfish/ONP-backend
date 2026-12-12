@@ -145,6 +145,7 @@ cmd/onp/main.go
 | [0014](docs/adr/0014-strategy-and-enforcement-in-one-layer.md) | 策略声明与执行必须在同一层，拒绝第三条判定路径 |
 | [0015](docs/adr/0015-table-restore-batching.md) | 表级恢复不分批：单事务原子回滚优先于进度颗粒度 |
 | [0016](docs/adr/0016-history-predicate-inversion.md) | 历史完整判据收在单元格级，行谓词改由 query 编译 |
+| [0017](docs/adr/0017-record-writability.md) | 记录读响应内联可写性（`can_write` / `fields_writable`），行级按当前值判定、不下发谓词 |
 
 ## 8. 工程约定（横切）
 

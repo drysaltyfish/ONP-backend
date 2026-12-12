@@ -68,7 +68,7 @@ Upgrade: websocket
 | `error` | `{code, message, id?, details?}` | 单条帧失败，连接保持（协议级错误除外） |
 | `ops` | `{ops[], has_more}` | `resume` 的增量分块，每块 ≤ 500 条 |
 | `snapshot_required` | `{since, oldest_seq}` | 增量已超出保留窗口，随后发送分块快照 |
-| `snapshot` | `{records[], seq, chunk, total_chunks}` | 分块快照，`seq` 是快照基线 |
+| `snapshot` | `{records[], seq, chunk, total_chunks}` | 分块快照，`seq` 是快照基线；`records[]` 与 REST 记录同形（含 `can_write` / `fields_writable`，ADR-0017） |
 | `text_update` | `{record_id, field_id, update, state_vector, seq, version, warnings?}` | `text_state` 的增量答复；空的 `update` 表示已是最新 |
 | `text_snapshot` | `{record_id, field_id, update, state_vector, seq, version, warnings?}` | `text_state` 的全量答复，客户端应以它**替换**本地文档 |
 | `presence` | `{users[{user_id, state}], at}` | 在线状态聚合，仅在变化时广播 |
