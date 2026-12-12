@@ -272,7 +272,7 @@ func (h *harness) roleWithScope(tenantID, adminID, appID, tableID, userID string
 	ctx := reqctx.WithTenantID(context.Background(), tenantID)
 	ctx = reqctx.WithUserID(ctx, adminID)
 	ctx = reqctx.WithRequestID(ctx, "req-"+testIDs.New())
-	in := policy.RoleInput{Name: "scoped-" + testIDs.New()[:8], Permissions: permissions}
+	in := policy.RoleInput{Name: "scoped-" + testIDs.New(), Permissions: permissions}
 	if predicate != nil {
 		raw, err := json.Marshal(predicate)
 		if err != nil {

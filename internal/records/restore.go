@@ -540,7 +540,7 @@ func (s *Service) replayChanges(ctx context.Context, q db.Querier, scope restore
 	var warnings []RestoreWarning
 	for fieldID, current := range record.Data {
 		field, known := scope.set.byID[fieldID]
-		if !known || field.System || s.registry.IsServerAssigned(field.Type) {
+		if !known || serverMaintainedField(s.registry, field) {
 			// A server-assigned cell is never part of a replay: it is neither
 			// restorable nor worth a warning when the current record holds one.
 			continue

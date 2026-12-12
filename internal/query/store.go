@@ -13,8 +13,10 @@ import (
 
 // run executes one compiled plan and projects the rows. It fetches one row more
 // than the page size so it can tell whether a next page exists without a second
-// count query.
-func (s *Service) run(ctx context.Context, q db.Querier, built plan, cat *catalog, selection, mask map[string]struct{}) (Page, error) {
+// count query. capability stamps each row before project trims it: the row
+// predicate reads stored values, so it must see the untrimmed data.
+func (s *Service) run(ctx context.Context, q db.Querier, built plan, cat *catalog,
+	selection, mask map[string]struct{}, capability records.Writability) (Page, error) {
 	statement := "SELECT " + records.RecordColumns + " FROM records WHERE " + built.where + " ORDER BY " + built.order
 	args := append([]any(nil), built.args...)
 	statement += fmt.Sprintf(" LIMIT $%d", len(args)+1)
@@ -34,6 +36,7 @@ func (s *Service) run(ctx context.Context, q db.Querier, built plan, cat *catalo
 		if err != nil {
 			return records.Record{}, err
 		}
+		record.CanWrite, record.FieldsWritable = capability.Of(record.Data)
 		return project(cat, record, selection, mask), nil
 	})
 	if _, err := db.One("record", fetched, err); err != nil {

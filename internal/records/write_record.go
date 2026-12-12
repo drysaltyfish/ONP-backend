@@ -433,7 +433,7 @@ func (sess *writeSession) checkCellField(fieldID string) error {
 			fieldDiagnostic(fieldID, "field does not exist"),
 		})
 	}
-	if field.System || sess.s.registry.IsServerAssigned(field.Type) {
+	if serverMaintainedField(sess.s.registry, field) {
 		return errReadOnlyField([]string{fieldID})
 	}
 	if _, ok := sess.writable[fieldID]; !ok {
@@ -813,6 +813,10 @@ func (sess *writeSession) render(record Record) Record {
 	}
 	sort.Strings(omitted)
 	out.FieldsOmitted = omitted
+	// The capability is computed on the stored values, before the trim above,
+	// so a row predicate that reads a field this caller may not read still
+	// answers correctly.
+	out.CanWrite, out.FieldsWritable = sess.writeCapability().Of(record.Data)
 	return out
 }
 

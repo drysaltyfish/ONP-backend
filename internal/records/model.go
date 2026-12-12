@@ -26,6 +26,16 @@ type Record struct {
 	// completes the read-side trimming contract; the write responses already
 	// honour it so a writer never sees a field it cannot read.
 	FieldsOmitted []string `json:"fields_omitted,omitempty"`
+	// CanWrite reports whether the caller may update this row as it currently
+	// stands: it holds record:update and the row is inside the merged row
+	// predicate. It is always serialized, so false means "read-only" and never
+	// "not computed". An update that moves a predicate field can still be
+	// refused; the next read publishes the new answer (ADR-0017).
+	CanWrite bool `json:"can_write"`
+	// FieldsWritable lists the field IDs the caller may submit, sorted. It is
+	// the set the write path accepts, so a server-assigned field never appears.
+	// It is always serialized as an array, empty when no field is writable.
+	FieldsWritable []string `json:"fields_writable"`
 
 	TenantID  string  `json:"-"`
 	CreatedBy *string `json:"-"`

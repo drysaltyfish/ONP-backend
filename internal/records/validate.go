@@ -27,6 +27,16 @@ func newFieldSet(fields []data.Field) fieldSet {
 	return fieldSet{list: fields, byID: byID}
 }
 
+// serverMaintainedField reports whether the server writes the value of this
+// field, so a client submission is 422 field.readonly rather than a permission
+// question. The normalization buckets, the single-cell write and the read
+// path's fields_writable list share this one decision: a field can never be
+// advertised as writable and then be rejected as read-only (ADR-0014,
+// ADR-0017).
+func serverMaintainedField(registry *fieldtype.Registry, field data.Field) bool {
+	return field.System || registry.IsServerAssigned(field.Type)
+}
+
 // IDs lists every active field ID.
 func (f fieldSet) IDs() []string {
 	out := make([]string, 0, len(f.list))
@@ -76,7 +86,7 @@ func (n *normalizer) normalize(ctx context.Context, q db.Querier, tenantID strin
 			out.Diagnostics = append(out.Diagnostics, fieldDiagnostic(fieldID, "field does not exist"))
 			continue
 		}
-		if field.System || n.registry.IsServerAssigned(field.Type) {
+		if serverMaintainedField(n.registry, field) {
 			out.ReadOnly = append(out.ReadOnly, fieldID)
 			continue
 		}

@@ -53,6 +53,11 @@ type writeSession struct {
 	autoPool []int64
 
 	writable map[string]struct{}
+	// capability is the writable-row and writable-field evaluator of this
+	// session's authorization view, built on first use by writeCapability: a
+	// batch of 1,000 rendered records must not rebuild the field index once per
+	// record.
+	capability *Writability
 	// seqFrom and seqTo are the first and last sequence the transaction
 	// allocated; the caller of a bulk write broadcasts them as the range the
 	// summary frame stands for.
@@ -206,6 +211,17 @@ func (sess *writeSession) normalizer() *normalizer {
 		writable:  sess.writable,
 		textLimit: sess.s.textLimit(sess.sub.TenantID),
 	}
+}
+
+// writeCapability returns the capability evaluator of this session, building it
+// on first use. render stamps every payload with it, so the read and write
+// responses answer the same question from the same description (ADR-0017).
+func (sess *writeSession) writeCapability() Writability {
+	if sess.capability == nil {
+		built := NewWritability(sess.s.registry, sess.set.list, sess.desc)
+		sess.capability = &built
+	}
+	return *sess.capability
 }
 
 // matchesRow reports whether the record falls inside the caller's writable row

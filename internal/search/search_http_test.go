@@ -139,6 +139,17 @@ func TestSearchStaysInsideTheFieldAndRowPermissions(t *testing.T) {
 	if _, leaked := dataOfRecord(record)[h.secret]; leaked {
 		t.Fatalf("the search leaked an unreadable field: %s", visible.raw)
 	}
+	// The search shares the record projection, so it publishes the capability
+	// too: this caller may create records but not update, so the hit is
+	// read-only and the field list still names the cells a create may write.
+	if canWrite, ok := record["can_write"].(bool); !ok || canWrite {
+		t.Fatalf("search can_write = %v, want false for a caller without record:update", record["can_write"])
+	}
+	if fields, ok := record["fields_writable"].([]any); !ok {
+		t.Fatalf("search fields_writable = %v, want an array", record["fields_writable"])
+	} else if len(fields) == 0 {
+		t.Fatalf("search fields_writable is empty, want the fields a create may write")
+	}
 
 	// A term that only lives in the unreadable field never matches, so search
 	// cannot be used to probe it.
@@ -161,8 +172,18 @@ func TestSearchStaysInsideTheFieldAndRowPermissions(t *testing.T) {
 		t.Fatalf("explicit unreadable field = %d %s, want 403 field.forbidden", forbidden.status, forbidden.raw)
 	}
 	// The owner still finds both rows: the fixture is not globally broken.
-	if ids := recordIDs(h.search("唯一标记S", h.admin)); len(ids) != 1 || ids[0] != otherRow.ID {
+	ownerRes := h.search("唯一标记S", h.admin)
+	if ids := recordIDs(ownerRes); len(ids) != 1 || ids[0] != otherRow.ID {
 		t.Fatalf("owner search = %v, want %s", ids, otherRow.ID)
+	}
+	// The owner may update, so the same projection publishes a writable row.
+	ownerItems, _ := ownerRes.body["items"].([]any)
+	ownerRecord, _ := ownerItems[0].(map[string]any)
+	if canWrite, ok := ownerRecord["can_write"].(bool); !ok || !canWrite {
+		t.Fatalf("owner search can_write = %v, want true", ownerRecord["can_write"])
+	}
+	if fields, ok := ownerRecord["fields_writable"].([]any); !ok || len(fields) == 0 {
+		t.Fatalf("owner search fields_writable = %v, want a non-empty array", ownerRecord["fields_writable"])
 	}
 }
 

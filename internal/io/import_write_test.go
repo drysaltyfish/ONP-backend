@@ -254,3 +254,208 @@ func TestImportDetailIsTenantAndTypeScoped(t *testing.T) {
 		t.Fatalf("export detail through /imports status = %d, want 404", wrongType.StatusCode)
 	}
 }
+
+// recordPage is one page of the record list as the import contract reads it.
+type recordPage struct {
+	Items []struct {
+		ID             string   `json:"id"`
+		CanWrite       *bool    `json:"can_write"`
+		FieldsWritable []string `json:"fields_writable"`
+	} `json:"items"`
+	Total int `json:"total"`
+}
+
+// holdsField reports whether fields holds fieldID.
+func holdsField(fields []string, fieldID string) bool {
+	for _, candidate := range fields {
+		if candidate == fieldID {
+			return true
+		}
+	}
+	return false
+}
+
+// createRecordAs creates one record through the API as one principal and
+// returns its id.
+func (h *harness) createRecordAs(userID string, data map[string]any) string {
+	h.t.Helper()
+	res := h.doAsUser(userID, http.MethodPost, "/v1/tables/"+h.tableID()+"/records", map[string]any{"data": data})
+	if res.StatusCode != http.StatusCreated {
+		h.t.Fatalf("create record = %d %s, want 201", res.StatusCode, readAll(h.t, res))
+	}
+	var record struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(readAll(h.t, res), &record); err != nil {
+		h.t.Fatalf("decode record: %v", err)
+	}
+	return record.ID
+}
+
+// listRecordsAs reads one page of the fixture table as one principal.
+func (h *harness) listRecordsAs(userID string) recordPage {
+	h.t.Helper()
+	res := h.doAsUser(userID, http.MethodGet, "/v1/tables/"+h.tableID()+"/records", nil)
+	if res.StatusCode != http.StatusOK {
+		h.t.Fatalf("list records = %d %s", res.StatusCode, readAll(h.t, res))
+	}
+	var page recordPage
+	if err := json.Unmarshal(readAll(h.t, res), &page); err != nil {
+		h.t.Fatalf("decode record page: %v", err)
+	}
+	return page
+}
+
+// TestImportDryRunAgreesWithWritability is the cross-path invariant: the
+// capability the list publishes, the batch update and the import dry run are
+// one decision, so a client that greys a row out from the list never meets a
+// different answer on the write path.
+//
+// The ticket asked for "a listed row with can_write=false whose batchUpdate
+// answers perm.row_forbidden". That row cannot exist: the read and write paths
+// share one merged predicate, so a row that appears in the list is inside the
+// writable scope by construction. The test therefore states the reachable form:
+// a visible row is writable and both write paths accept it; an out-of-scope
+// input is refused with perm.row_forbidden by the dry run and by the batch; and
+// a can_write=false row exists only when the caller lacks record:update, where
+// the refusal is the action-level perm.denied (see ADR-0017).
+func TestImportDryRunAgreesWithWritability(t *testing.T) {
+	h := newHarness(t)
+	tableID := h.tableID()
+	editor := h.newUser("writable")
+	h.grantRole(editor, map[string][]string{"record": {"read", "create", "update"}},
+		map[string]any{"field": h.note.FieldID, "op": "eq", "value": "keep"}, nil)
+	admin := h.tenant.UserID
+
+	insideID := h.createRecordAs(admin, map[string]any{h.name.FieldID: "inside", h.note.FieldID: "keep"})
+	outsideID := h.createRecordAs(admin, map[string]any{h.name.FieldID: "outside", h.note.FieldID: "drop"})
+
+	// The list is the capability source: the visible row is writable, the
+	// out-of-scope row is invisible rather than read-only.
+	page := h.listRecordsAs(editor)
+	if len(page.Items) != 1 || page.Items[0].ID != insideID {
+		t.Fatalf("editor list = %+v, want only %s", page.Items, insideID)
+	}
+	item := page.Items[0]
+	if item.CanWrite == nil || !*item.CanWrite {
+		t.Fatalf("the visible row publishes can_write = %v, want true", item.CanWrite)
+	}
+	// The fixture table carries the primary field plus the four columns of the
+	// import half; every one of them is writable for this role, and the
+	// server-maintained fields are not.
+	if !holdsField(item.FieldsWritable, h.name.FieldID) || !holdsField(item.FieldsWritable, h.note.FieldID) {
+		t.Fatalf("fields_writable = %v, want it to hold %s and %s", item.FieldsWritable, h.name.FieldID, h.note.FieldID)
+	}
+	for _, fieldID := range item.FieldsWritable {
+		if fieldID == "" {
+			t.Fatalf("fields_writable holds an empty id: %v", item.FieldsWritable)
+		}
+	}
+
+	// The batch update agrees with the published capability.
+	update := map[string]any{"records": []map[string]any{{
+		"id": insideID, "data": map[string]any{h.name.FieldID: "renamed"}, "version": float64(1),
+	}}}
+	res := h.doAsUser(editor, http.MethodPost, "/v1/tables/"+tableID+"/records:batchUpdate", update)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("batch update of the writable row = %d %s, want 200", res.StatusCode, readAll(t, res))
+	}
+
+	// The out-of-scope row is refused by the row predicate, both through the
+	// batch path and through the dry run: the same code for the same input.
+	res = h.doAsUser(editor, http.MethodPost, "/v1/tables/"+tableID+"/records:batchUpdate", map[string]any{
+		"records": []map[string]any{{"id": outsideID, "data": map[string]any{h.name.FieldID: "x"}, "version": float64(1)}},
+	})
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("batch update outside the scope = %d %s, want 403", res.StatusCode, readAll(t, res))
+	}
+	if got := decodeError(t, res).Error.Code; got != "perm.row_forbidden" {
+		t.Fatalf("batch update code = %q, want perm.row_forbidden", got)
+	}
+
+	file := csvOf("名称,备注", "ok,keep", "bad,drop")
+	job := jobOf(t, h.post(tableID, editor, uploadRequest{file: file, dryRun: true}))
+	done := h.waitStatus(job.ID, editor, jobs.StatusSucceeded)
+	report := parseReport(t, h.artifact(done, editor))
+	if len(report) != 1 {
+		t.Fatalf("report = %v, want exactly the out-of-scope row", report)
+	}
+	if report[0]["row"] != "2" || report[0]["code"] != "perm.row_forbidden" {
+		t.Fatalf("report row = %v, want row 2 perm.row_forbidden", report[0])
+	}
+
+	// The field-level half of the same invariant: the published field set, the
+	// batch update and the dry-run report are one decision as well.
+	fieldScoped := h.newUser("fieldwritable")
+	h.grantRole(fieldScoped, map[string][]string{"record": {"read", "create", "update"}}, nil,
+		map[string]any{h.note.FieldID: map[string]any{"write": false}})
+	fieldPage := h.listRecordsAs(fieldScoped)
+	fieldSeen := false
+	for _, row := range fieldPage.Items {
+		if row.ID != insideID {
+			continue
+		}
+		fieldSeen = true
+		if row.CanWrite == nil || !*row.CanWrite {
+			t.Fatalf("field-scoped list can_write = %v, want true", row.CanWrite)
+		}
+		if !holdsField(row.FieldsWritable, h.name.FieldID) || holdsField(row.FieldsWritable, h.note.FieldID) {
+			t.Fatalf("fields_writable = %v, want the name and not the denied note", row.FieldsWritable)
+		}
+	}
+	if !fieldSeen {
+		t.Fatalf("the field-scoped reader does not see the row %s", insideID)
+	}
+	res = h.doAsUser(fieldScoped, http.MethodPost, "/v1/tables/"+tableID+"/records:batchUpdate", map[string]any{
+		"records": []map[string]any{{"id": insideID, "data": map[string]any{h.note.FieldID: "x"}, "version": float64(2)}},
+	})
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("batch update of a denied field = %d %s, want 403", res.StatusCode, readAll(t, res))
+	}
+	if got := decodeError(t, res).Error.Code; got != "field.forbidden" {
+		t.Fatalf("batch update code = %q, want field.forbidden", got)
+	}
+	fieldJob := jobOf(t, h.post(tableID, fieldScoped, uploadRequest{file: csvOf("名称,备注", "another,secret"), dryRun: true}))
+	fieldDone := h.waitStatus(fieldJob.ID, fieldScoped, jobs.StatusSucceeded)
+	fieldReport := parseReport(t, h.artifact(fieldDone, fieldScoped))
+	if len(fieldReport) != 1 || fieldReport[0]["code"] != "field.forbidden" {
+		t.Fatalf("field report = %v, want one field.forbidden row", fieldReport)
+	}
+
+	// A can_write=false row is the missing-action case, and its write is
+	// refused by the action check before the row predicate is consulted: the
+	// capability never claims a row the write path would judge differently.
+	viewer := h.newUser("viewer")
+	h.grantRole(viewer, map[string][]string{"record": {"read"}}, nil, nil)
+	viewed := h.listRecordsAs(viewer)
+	if len(viewed.Items) == 0 {
+		t.Fatalf("the read-only viewer sees no rows")
+	}
+	seen := false
+	for _, row := range viewed.Items {
+		if row.CanWrite == nil {
+			t.Fatalf("row %s carries no can_write", row.ID)
+		}
+		if *row.CanWrite {
+			t.Fatalf("read-only viewer: row %s publishes can_write = true", row.ID)
+		}
+		if len(row.FieldsWritable) != 0 {
+			t.Fatalf("read-only viewer: row %s publishes fields_writable = %v", row.ID, row.FieldsWritable)
+		}
+		if row.ID == insideID {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatalf("read-only viewer does not see the in-scope row %s", insideID)
+	}
+	res = h.doAsUser(viewer, http.MethodPost, "/v1/tables/"+tableID+"/records:batchUpdate", map[string]any{
+		"records": []map[string]any{{"id": insideID, "data": map[string]any{h.name.FieldID: "y"}, "version": float64(2)}},
+	})
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("read-only batch update = %d %s, want 403", res.StatusCode, readAll(t, res))
+	}
+	if got := decodeError(t, res).Error.Code; got != "perm.denied" {
+		t.Fatalf("read-only batch update code = %q, want perm.denied", got)
+	}
+}
